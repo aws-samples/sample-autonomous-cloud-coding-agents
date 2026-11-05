@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2034  # the variables set here are read by the sourced script's functions
+# Tests for the pure pieces of scripts/abca-onboard.sh: sourcing it defines the functions without
+# running anything. Run with `mise run test:onboard` (or `bash scripts/test/abca-onboard.test.sh`).
+# Needs only bash 3.2+, node and git; never touches AWS (aws calls are replaced by stubs).
+set -uo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT="$HERE/../abca-onboard.sh"
+ROOT="$(cd "$HERE/../.." && pwd)"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/abca-onboard-test.XXXXXX")"
+trap 'rm -rf "$TMP"' EXIT
+export HOME="$TMP/home"; mkdir -p "$HOME"
+
+PASS=0; FAILS=0
+pass() { PASS=$((PASS + 1)); }
+failt() { FAILS=$((FAILS + 1)); printf 'FAIL: %s\n' "$*" >&2; }
+expect_eq() { [ "$2" = "$3" ] && pass || failt "$1: expected '$3', got '$2'"; }
+expect_ok() { if "${@:2}"; then pass; else failt "$1"; fi; }
+expect_fail() { if "${@:2}"; then failt "$1"; else pass; fi; }
+
+# shellcheck source=../abca-onboard.sh
+source "$SCRIPT"
+set +e  # the script turns on -e; the tests check exit codes themselves
+
+# --- production guard ---
+for name in prod prd production acme-production productionadmin awsreservedsso_prodadmin_abc acmeprod teamprod proddeployrole product-prod; do
+  expect_ok "looks_like_prod '$name'" looks_like_prod "$name"
+done
+# Substring match on purpose (errs towards stopping): "reproducer" is blocked too.
+for name in productengineer product-team "admin/dev-user abca-111122223333" sandbox-dev; do
+  expect_fail "looks_like_prod '$name' should be allowed" looks_like_prod "$name"
+done
+
+# --- stack name: only names the least-privilege bootstrap allows ---
+out="$(bash "$SCRIPT" --stack-name my-stack --no-aws 2>&1)"; code=$?
+expect_eq "bad --stack-name exits 1" "$code" 1
+case "$out" in *"must be 'backgroundagent-dev'"*) pass ;; *) failt "bad --stack-name message: $out" ;; esac
+out="$(bash "$SCRIPT" --stack-name 'bad_name' --teardown 2>&1)"; code=$?
+expect_eq "invalid CloudFormation name exits 1" "$code" 1
+expect_eq "deploy: default name" "$(stack_name_problem backgroundagent-dev 0)" ""
+expect_eq "deploy: prefixed name" "$(stack_name_problem backgroundagent-dev-pr988 0)" ""
+case "$(stack_name_problem old-name 0)" in *"must be 'backgroundagent-dev'"*) pass ;; *) failt "deploy rejects names outside the bootstrap scope" ;; esac
+expect_eq "teardown: an older script's name is still removable" "$(stack_name_problem old-name 1)" ""
+case "$(stack_name_problem bad_name 1)" in *"not a valid CloudFormation stack name"*) pass ;; *) failt "teardown still checks the CloudFormation pattern" ;; esac
+out="$(bash "$SCRIPT" --bogus 2>&1)"; code=$?
+expect_eq "unknown option exits 1" "$code" 1
+out="$(bash "$SCRIPT" --help)"; code=$?
+expect_eq "--help exits 0" "$code" 0
+case "$out" in *"--teardown"*"Requires the macOS default bash"*) pass ;; *) failt "--help prints the whole header" ;; esac
+
+# --- set_blueprint_repo keeps the file's formatting ---
+f="$TMP/cdk.json"
+printf '{\n    "app": "x",\n    "context": {\n        "blueprintRepo": "old/repo",\n        "k": 1\n    }\n}\n' >"$f"; cp "$f" "$f.orig"
+set_blueprint_repo "$f" me/game
+expect_eq "existing key: one line changes" "$(diff "$f.orig" "$f" | grep -c '^[<>]')" 2
+expect_eq "existing key: value" "$(node -e 'process.stdout.write(require(process.argv[1]).context.blueprintRepo)' "$f")" me/game
+printf '{ "context": {} }\n' >"$f"; set_blueprint_repo "$f" me/game
+expect_eq "empty context" "$(node -e 'process.stdout.write(require(process.argv[1]).context.blueprintRepo)' "$f")" me/game
+printf '{ "app": "x" }\n' >"$f"; set_blueprint_repo "$f" me/game
+expect_eq "no context" "$(node -e 'process.stdout.write(require(process.argv[1]).context.blueprintRepo)' "$f")" me/game
+cp "$ROOT/cdk/cdk.json" "$f"; set_blueprint_repo "$f" me/game
+expect_eq "real cdk.json: one line added or changed" "$(diff "$ROOT/cdk/cdk.json" "$f" | grep -c '^>')" 1
+
+# --- settings round trip, private file ---
+PROFILE=p1 REGION=us-west-2 TARGET_REPO=me/game EMAIL=a@b.c LOCAL_DEV=1
+SAVED_DEPLOY_DIR=/x SAVED_ACCOUNT_ID=111122223333 SAVED_TARGET=111122223333/us-west-2/backgroundagent-dev
+DRY_RUN=0 save_settings
+# ls, not stat: BSD and GNU stat take different flags (and GNU `stat -f` means something else).
+expect_eq "settings file is 600" "$(ls -ld "$SETTINGS_FILE" | cut -c1-10)" "-rw-------"
+SAVED_PROFILE="" SAVED_REGION="" SAVED_TARGET="" TARGET_REPO="" EMAIL="" LOCAL_DEV=""
+load_settings
+expect_eq "PROFILE" "$SAVED_PROFILE" p1
+expect_eq "REGION" "$SAVED_REGION" us-west-2
+expect_eq "TARGET_REPO" "$TARGET_REPO" me/game
+expect_eq "EMAIL" "$EMAIL" a@b.c
+expect_eq "LAST_TARGET" "$SAVED_TARGET" 111122223333/us-west-2/backgroundagent-dev
+expect_eq "state dir is 700" "$(ls -ld "$STATE_DIR" | cut -c1-10)" "drwx------"
+
+# --- same target: account, Region and stack all count ---
+ACCOUNT_ID=111122223333 REGION=us-west-2 STACK_NAME=backgroundagent-dev
+expect_ok "same target" same_target_as_last_deploy
+REGION=us-east-1; expect_fail "another Region is not the same target" same_target_as_last_deploy
+REGION=us-west-2; STACK_NAME=backgroundagent-dev-2; expect_fail "another stack is not the same target" same_target_as_last_deploy
+STACK_NAME=backgroundagent-dev
+
+# --- lock: a second run stops; a stale or reused pid is taken over ---
+lock_test() {  # lock_test NAME → a dir with a child script that runs take_lock in a child named like the script, so lock_holder_alive recognises it
+  local dir="$TMP/lock-$1"; mkdir -p "$dir"
+  # The hold time comes from the environment: arguments would reach the sourced script's parser.
+  printf 'source %q\nset +e\nLOCK_FILE=%q\ntake_lock || exit 1\necho took\nsleep "${HOLD:-0}"\n' "$SCRIPT" "$dir/lock" >"$dir/abca-onboard-child.sh"
+  printf '%s' "$dir"
+}
+d="$(lock_test a)"
+HOLD=2 bash "$d/abca-onboard-child.sh" >/dev/null & holder=$!
+sleep 0.5
+out="$(bash "$d/abca-onboard-child.sh" 2>&1)"
+case "$out" in *"another run of this script is in progress"*) pass ;; *) failt "second run should stop: $out" ;; esac
+wait "$holder"
+expect_fail "lock removed on exit" test -L "$d/lock"
+ln -s 999999 "$d/lock"
+expect_eq "stale lock taken over" "$(bash "$d/abca-onboard-child.sh" 2>&1)" took
+sleep 30 & other=$!; ln -s "$other" "$d/lock"
+expect_eq "pid reused by another program: taken over" "$(bash "$d/abca-onboard-child.sh" 2>&1)" took
+kill "$other" 2>/dev/null; wait "$other" 2>/dev/null
+
+# --- stack_status: only "does not exist" means NONE ---
+aws() { printf '%s' "$AWS_STUB_OUT"; [ "$AWS_STUB_RC" = 0 ]; }
+AWS_STUB_OUT=CREATE_COMPLETE AWS_STUB_RC=0; expect_eq "status" "$(stack_status)" CREATE_COMPLETE
+AWS_STUB_OUT="An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id x does not exist" AWS_STUB_RC=255
+expect_eq "missing stack" "$(stack_status)" NONE
+AWS_STUB_OUT="An error occurred (ExpiredToken) when calling the DescribeStacks operation: expired" AWS_STUB_RC=255
+expect_eq "expired session is UNKNOWN" "$(stack_status 2>/dev/null)" UNKNOWN
+expect_fail "known_stack_status stops on UNKNOWN" eval '(known_stack_status >/dev/null 2>&1)'
+
+# --- user_status: UserNotFound is NONE, other errors fail ---
+stack_output() { printf 'us-west-2_pool'; }
+AWS_STUB_OUT=CONFIRMED AWS_STUB_RC=0; expect_eq "user status" "$(user_status a@b.c)" CONFIRMED
+AWS_STUB_OUT="An error occurred (UserNotFoundException) when calling the AdminGetUser operation: User does not exist." AWS_STUB_RC=254
+expect_eq "no user" "$(user_status a@b.c)" NONE
+AWS_STUB_OUT="An error occurred (AccessDeniedException) when calling the AdminGetUser operation: denied" AWS_STUB_RC=254
+expect_fail "access denied is not 'no user'" eval '(user_status a@b.c >/dev/null 2>&1)'
+unset -f aws stack_output
+
+# --- security summary covers every stack ---
+cat >"$TMP/diff.log" <<'EOF'
+Stack backgroundagent-dev
+IAM Statement Changes
+│ + │ arn:a │ Allow │ s3:GetObject │
+│ + │ arn:b │ Allow │ s3:PutObject │
+│ - │ arn:c │ Allow │ sqs:Send │
+(NOTE: There may be security-related changes not in this list. See https://github.com/aws/aws-cdk/issues/1299)
+Resources
+│ + │ not a security row │
+Stack backgroundagent-dev-console
+IAM Statement Changes
+│ + │ arn:d │ Allow │ s3:GetObject │
+Security Group Changes
+│ - │ sg-1 │ Egress │
+(NOTE: There may be security-related changes not in this list. See https://github.com/aws/aws-cdk/issues/1299)
+EOF
+summary="$(summarize_security_diff "$TMP/diff.log")"
+case "$summary" in *"IAM policy statements"*"3 added, 1 removed"*) pass ;; *) failt "IAM rows across both stacks: $summary" ;; esac
+case "$summary" in *"security-group rules"*"0 added, 1 removed"*) pass ;; *) failt "removal-only kind is listed: $summary" ;; esac
+
+printf '%d passed, %d failed\n' "$PASS" "$FAILS"
+[ "$FAILS" = 0 ]

@@ -1,28 +1,32 @@
 #!/usr/bin/env bash
 # abca-onboard.sh — guided onboarding for ABCA (aws-samples/sample-autonomous-cloud-coding-agents) on macOS.
 #
-# Usage (from the checkout: `mise run onboard -- <flags>` does the same once mise is installed):
-#   ./abca-onboard.sh                 # full guided install (deps → build → optional AWS deploy → smoke test)
-#   ./abca-onboard.sh --no-aws        # dependency checks + install + compile only; never touches AWS
-#   ./abca-onboard.sh --dry-run       # run read-only checks, print every changing command instead of running it
-#   ./abca-onboard.sh --teardown      # destroy a deployed stack (with confirmation)
+# Usage, from the checkout root (`mise run onboard -- <flags>` does the same once mise is installed):
+#   ./scripts/abca-onboard.sh               # full guided install (deps → build → AWS deploy → smoke test)
+#   ./scripts/abca-onboard.sh --no-aws      # dependency checks + install + compile only; never touches AWS
+#   ./scripts/abca-onboard.sh --dry-run     # read-only checks; prints every changing command instead of running it
+#   ./scripts/abca-onboard.sh --teardown    # destroy a deployed stack (with confirmation)
 #
 # Options:
 #   --dir PATH          checkout location (default: the ABCA checkout you run this from, else
 #                       a new clone in ~/abca/sample-autonomous-cloud-coding-agents)
 #   --profile NAME      AWS profile to use (default: ask — pick a profile or add a new account)
 #   --region REGION     AWS Region (default: ask, suggesting us-east-1)
-#   --stack-name NAME   CloudFormation stack name (default: backgroundagent-dev)
+#   --stack-name NAME   CloudFormation stack name (default: backgroundagent-dev). Must be backgroundagent-dev
+#                       or start with backgroundagent-dev-, the names the least-privilege bootstrap allows.
+#                       Not remembered: pass it again for --teardown and every re-run of a non-default stack.
 #   --repo OWNER/REPO   GitHub repo the agent may work on (default: ask; suggests a fork of awslabs/agent-plugins)
 #   --email EMAIL       Cognito user to create for yourself (default: ask)
-#   --container-engine finch|docker   builds the agent image (default: Finch if installed, else Docker)
+#   --container-engine finch|docker   builds the agent image (default: one that is already running
+#                       and can run containers, else Finch if installed, else Docker)
 #   --no-console        skip the operator web console stack (<stack-name>-console); it is
 #                       skipped anyway in checkouts that do not include it
 #   --full-build        run the full CI build (lint + every test + synth) instead of compile-only;
 #                       the deploy itself is the same either way
 #   --yes               answer routine questions with their default so a re-run needs no typing (also
-#                       ABCA_AUTO_YES=1). Still asks: warnings that something is wrong, a deploy to an
-#                       account other than the last one, and anything with no remembered answer.
+#                       ABCA_AUTO_YES=1). Still asks: warnings that something is wrong, IAM/security-group
+#                       changes, bootstrap updates, a target (account/Region/stack) other than the last
+#                       successful deploy, and anything with no remembered answer. Never pulls new commits.
 #                       Skips the smoke test. Every automatic answer is printed.
 #   --local-dev         also allow console sign-in from a local dev server (http://localhost:5173,
 #                       for `mise //web:dev:live`); remembered until --no-local-dev
@@ -62,7 +66,7 @@ STATE_DIR="$HOME/.abca-onboard"
 LOG_DIR="$STATE_DIR/logs"
 SETTINGS_FILE="$STATE_DIR/settings"
 PROGRESS_FILE="$STATE_DIR/progress"   # lines: step|code-fingerprint|epoch
-SAVED_PROFILE=""; SAVED_REGION=""; SAVED_DEPLOY_DIR=""; SAVED_ACCOUNT_ID=""
+SAVED_PROFILE=""; SAVED_REGION=""; SAVED_DEPLOY_DIR=""; SAVED_ACCOUNT_ID=""; SAVED_TARGET=""
 RUN_ID="$(date +%Y%m%d-%H%M%S)"
 
 # ---------- output helpers ----------
@@ -219,7 +223,22 @@ while [ $# -gt 0 ]; do
     *)            die "unknown option: $1 (see --help)" ;;
   esac
 done
-mkdir -p "$LOG_DIR"
+stack_name_problem() {  # stack_name_problem NAME TEARDOWN → prints why NAME can't be used (nothing if it can)
+  if ! printf '%s' "$1" | grep -Eq '^[A-Za-z][A-Za-z0-9-]{0,127}$'; then
+    printf "%s" "--stack-name '$1' is not a valid CloudFormation stack name (letters, digits and hyphens, starting with a letter)"
+  elif [ "$2" = 0 ]; then
+    # Deploys only: a stack an older version of this script created under another name must still be removable.
+    case "$1" in
+      backgroundagent-dev|backgroundagent-dev-*) ;;
+      *) printf "%s" "--stack-name must be 'backgroundagent-dev' or start with 'backgroundagent-dev-' (got '$1'): the least-privilege CDK bootstrap only lets CloudFormation manage resources with that prefix, so any other name fails part-way and can leave a ROLLBACK_FAILED stack." ;;
+    esac
+  fi
+}
+_problem="$(stack_name_problem "$STACK_NAME" "$TEARDOWN")"; [ -z "$_problem" ] || die "$_problem"; unset _problem
+# Private: the logs, settings and assembly describe your account. Only this directory: a global
+# umask would also tighten files the build writes into the checkout (and the agent image copies).
+(umask 077; mkdir -p "$LOG_DIR")
+chmod 700 "$STATE_DIR" "$LOG_DIR" 2>/dev/null || true  # also tightens a directory an older version left 0755
 
 # One run at a time: two runs would share the assembly, the progress file and the stack.
 # The lock is a symlink whose target is the holder's pid: `ln -s` creates it and records the
@@ -246,7 +265,13 @@ take_lock() {
     rm -f "$aside"
     ln -s "$$" "$LOCK_FILE" 2>/dev/null || die "another run of this script is starting; try again in a moment"
   fi
-  trap '[ "$(readlink "$LOCK_FILE" 2>/dev/null)" = "$$" ] && rm -f "$LOCK_FILE"' EXIT
+  trap cleanup EXIT
+}
+CLEAR_CLIPBOARD=0  # 1 while a copied one-time password may be on the clipboard
+cleanup() {  # the single EXIT handler: release our lock, and clear a password we put on the clipboard
+  if [ "$CLEAR_CLIPBOARD" = 1 ]; then printf '' | pbcopy 2>/dev/null || true; fi
+  if [ "$(readlink "$LOCK_FILE" 2>/dev/null)" = "$$" ]; then rm -f "$LOCK_FILE"; fi
+  return 0
 }
 [ -d "$STATE_DIR/lock" ] && rm -rf "$STATE_DIR/lock"  # the directory lock of earlier versions of this script
 
@@ -263,6 +288,11 @@ set_cdk_args() {  # the one place CDK_ARGS is built, from STACK_NAME, CONSOLE an
 }
 set_cdk_args
 CONSOLE_STACK="$STACK_NAME-console"
+# The teardown command to show people: works from any folder, with the profile/Region this run used.
+teardown_cmd() {
+  printf 'cd %q && ./scripts/abca-onboard.sh --teardown --stack-name %s%s%s' "$DIR" "$STACK_NAME" \
+    "${PROFILE:+ --profile $PROFILE}" "${REGION:+ --region $REGION}"
+}
 TODO_FILE="$LOG_DIR/$RUN_ID-todo.txt"
 
 # Default --dir: the ABCA checkout this is run from (works in git worktrees too), else a fresh clone.
@@ -289,16 +319,20 @@ load_settings() {  # parsed, not sourced: only known keys are read
       LOCAL_DEV)   [ -n "$LOCAL_DEV" ] || LOCAL_DEV="$val" ;;
       LAST_DEPLOY_DIR) SAVED_DEPLOY_DIR="$val" ;;
       LAST_ACCOUNT_ID) SAVED_ACCOUNT_ID="$val" ;;
+      LAST_TARGET) SAVED_TARGET="$val" ;;
     esac
   done <"$SETTINGS_FILE"
 }
 
 save_settings() {
   [ "$DRY_RUN" = 1 ] && return 0
-  (umask 077; printf 'PROFILE=%s\nREGION=%s\nTARGET_REPO=%s\nEMAIL=%s\nLOCAL_DEV=%s\nLAST_DEPLOY_DIR=%s\nLAST_ACCOUNT_ID=%s\n' \
-    "$PROFILE" "$REGION" "$TARGET_REPO" "$EMAIL" "$LOCAL_DEV" "$SAVED_DEPLOY_DIR" "$SAVED_ACCOUNT_ID" >"$SETTINGS_FILE")
+  (umask 077; printf 'PROFILE=%s\nREGION=%s\nTARGET_REPO=%s\nEMAIL=%s\nLOCAL_DEV=%s\nLAST_DEPLOY_DIR=%s\nLAST_ACCOUNT_ID=%s\nLAST_TARGET=%s\n' \
+    "$PROFILE" "$REGION" "$TARGET_REPO" "$EMAIL" "$LOCAL_DEV" "$SAVED_DEPLOY_DIR" "$SAVED_ACCOUNT_ID" "$SAVED_TARGET" >"$SETTINGS_FILE")
+  chmod 600 "$SETTINGS_FILE" 2>/dev/null || true  # also tightens a file an older version left readable
 }
 load_settings
+deploy_target() { printf '%s/%s/%s' "${ACCOUNT_ID:-}" "$REGION" "$STACK_NAME"; }
+same_target_as_last_deploy() { [ -n "$SAVED_TARGET" ] && [ "$SAVED_TARGET" = "$(deploy_target)" ]; }
 
 # ---------- resume: skip slow steps that already succeeded for exactly this code ----------
 code_fingerprint() {  # commit + every local change (tracked and untracked); run inside the checkout
@@ -421,7 +455,10 @@ check_container_engine() {
   local engine="$CONTAINER_ENGINE" finch
   finch="$(finch_bin)"
   if [ -z "$engine" ]; then
-    if [ -n "$finch" ]; then engine=finch
+    # Prefer an engine that is already running: starting Finch first can mean a VM download.
+    if [ -n "$finch" ] && [ "$("$finch" vm status 2>/dev/null | tail -n 1 || true)" = Running ]; then engine=finch
+    elif have docker && engine_usable docker; then engine=docker  # `info` alone passes a sign-in-blocked Docker
+    elif [ -n "$finch" ]; then engine=finch
     elif have docker || [ -d /Applications/Docker.app ]; then engine=docker
     else
       warn "no container engine found (Finch or Docker)"
@@ -455,7 +492,8 @@ check_container_engine() {
   fi
 
   local free_gb
-  free_gb="$(df -g / | awk 'NR==2 {print $4}')"
+  # /bin/df: GNU coreutils (Homebrew gnubin) is often first on PATH and has no -g.
+  free_gb="$(/bin/df -g / | awk 'NR==2 {print $4}')"
   if [ "${free_gb:-0}" -lt "$MIN_FREE_GB" ]; then
     warn "only ${free_gb}G free on / (recommend ≥${MIN_FREE_GB}G for the image build and CDK assets)"
     warn "the deploy task will prune container images and build cache when disk is low"
@@ -496,9 +534,13 @@ checkout() {
       warn "checkout has local changes; not pulling updates"
     elif ! git -C "$DIR" rev-parse --abbrev-ref '@{upstream}' >/dev/null 2>&1; then
       ok "branch has no upstream to pull from; deploying it as it is"
-    elif confirm "Pull the latest upstream changes?"; then
+    elif confirm_no "Pull the latest upstream changes?"; then  # --yes never pulls unreviewed commits
       run git -C "$DIR" pull --ff-only --autostash \
-        || die "could not pull the latest changes (see above). If cdk/cdk.json has a conflict, keep upstream's version and re-run: git -C $DIR checkout -- cdk/cdk.json"
+        || die "could not pull the latest changes (see above)."
+      # git exits 0 even when re-applying the autostash conflicts, leaving conflict markers behind.
+      if [ "$DRY_RUN" = 0 ] && [ -n "$(git -C "$DIR" diff --name-only --diff-filter=U)" ]; then
+        die "the pull succeeded, but your local cdk/cdk.json change conflicts with upstream. Your version is kept in 'git stash list'. Take upstream's version with: git -C $DIR checkout HEAD -- cdk/cdk.json, then re-run (the script sets blueprintRepo again)."
+      fi
     fi
   elif [ -d "$DIR" ] && [ -n "$(ls -A "$DIR" 2>/dev/null)" ]; then
     die "$DIR already exists and is not a git checkout. Pass --dir with a new or empty folder, or an existing ABCA checkout; nothing was changed."
@@ -573,12 +615,20 @@ choose_aws_account() {  # sets PROFILE and REGION; never silently inherits $AWS_
       REGION="$(ask "AWS Region" "$(aws configure get region --profile "$PROFILE" 2>/dev/null || echo us-east-1)")"
     fi
   fi
-  case "$REGION" in
-    us-*) ;;
-    *) warn "$REGION is outside the US, but the stack uses US inference profiles unless cdk.json sets bedrockGeoRegion." ;;
+  local geo; geo="$(bedrock_geo)"
+  # Only the geographies whose Regions follow a prefix; jp/au are left to the Bedrock check later.
+  case "$geo:$REGION" in
+    us:us-gov-*) warn "$REGION is a GovCloud Region, but bedrockGeoRegion in cdk/cdk.json is 'us'; use 'us-gov'." ;;
+    us-gov:us-gov-*|us:us-*|eu:eu-*|apac:ap-*|global:*|jp:*|au:*) ;;
+    *) warn "$REGION is outside the '$geo' Bedrock geography set by bedrockGeoRegion in cdk/cdk.json; model calls may fail." ;;
   esac
   export AWS_PROFILE="$PROFILE" AWS_REGION="$REGION"
   unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN  # make the chosen profile win
+}
+
+bedrock_geo() {  # the Bedrock geography the stack grants: cdk.json context bedrockGeoRegion, default "us"
+  node -e 'const c=require(process.argv[1]);process.stdout.write((c.context||{}).bedrockGeoRegion||"us")' \
+    "$DIR/cdk/cdk.json" 2>/dev/null || printf 'us'
 }
 
 ensure_aws_session() {  # re-check before slow AWS steps: sessions can expire during a long run
@@ -594,11 +644,17 @@ ensure_aws_session() {  # re-check before slow AWS steps: sessions can expire du
   die "AWS credentials expired; your answers are saved, so re-running picks up where you left off"
 }
 
+# "prod"/"prd" anywhere (ProdAdmin, acme-prod, acme-production), but not inside "product"
+# (ProductEngineer). "production" is folded to "prod" first, since it contains "product".
+looks_like_prod() {  # looks_like_prod LOWERCASE-TEXT → 0 if it looks like production
+  printf '%s' "$1" | sed 's/production/prod/g; s/product//g' | grep -Eq 'prod|prd'
+}
+
 aws_identity() {
   choose_aws_account
   local ident
   if ! ident="$(aws sts get-caller-identity --output text --query '[Account,Arn]' 2>&1)"; then
-    [ "$DRY_RUN" = 1 ] && die "could not get credentials for '$PROFILE' (dry-run does not create profiles, so a new account can't be checked). Run without --dry-run, or use --no-aws."
+    [ "$DRY_RUN" = 1 ] && die "could not get credentials for '$PROFILE': $(printf '%s' "$ident" | tail -n 1). (Dry-run does not create profiles, so a new account can't be checked; run without --dry-run, or use --no-aws.)"
     have ada && warn "if this is an ada/Isengard profile, run 'mwinit' first and make sure you can assume the role."
     die "no valid AWS credentials for profile '$PROFILE': $ident"
   fi
@@ -614,23 +670,37 @@ aws_identity() {
 
   local haystack
   haystack="$(printf '%s %s %s' "$ACCOUNT_ALIAS" "$CALLER_ARN" "${AWS_PROFILE:-}" | tr '[:upper:]' '[:lower:]')"
-  # "prod" or "prd" anywhere (ProdAdmin, acme-prod, teamprod), except as part of "product"
-  # (ProductEngineer, product-team). When unsure, this errs towards stopping.
-  if printf '%s' "$haystack" | sed 's/product//g' | grep -Eq 'prod|prd'; then
-    die "this looks like a PRODUCTION account or role (matched 'prod'/'prd'/'production'). Use a dedicated sandbox account."
-  fi
+  looks_like_prod "$haystack" \
+    && die "this looks like a PRODUCTION account or role (matched 'prod'/'prd'/'production'). Use a dedicated sandbox account."
   case "$haystack" in
     *dev*|*test*|*sandbox*|*beta*|*staging*|*alpha*) ok "account/role name suggests a non-production environment" ;;
-    *) warn "cannot tell whether this account is non-production — treat it as production unless you are sure" ;;
+    *)
+      warn "cannot tell from its names whether account $ACCOUNT_ID is non-production"
+      # Asked until something has been deployed here, so a known sandbox doesn't ask on every re-run.
+      if [ "$SAVED_ACCOUNT_ID" = "$ACCOUNT_ID" ]; then
+        ok "you deployed ABCA to this account before"
+      else
+        confirm_warning "Is $ACCOUNT_ID a dedicated non-production (sandbox/dev) account?" \
+          || die "use a dedicated sandbox account (re-run with --profile); nothing was changed"
+      fi ;;
   esac
   case "$CALLER_ARN" in
     *AdministratorAccess*|*Admin*) warn "you are using an admin role; deploys need broad IAM permissions, but use a sandbox account" ;;
   esac
 }
 
-stack_status() {
-  aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$REGION" \
-    --query 'Stacks[0].StackStatus' --output text 2>/dev/null || echo "NONE"
+stack_status() {  # stack_status [STACK] → status, NONE if it doesn't exist, UNKNOWN (and why, on stderr) on any other error
+  local out stack="${1:-$STACK_NAME}"
+  if out="$(aws cloudformation describe-stacks --stack-name "$stack" --region "$REGION" \
+      --query 'Stacks[0].StackStatus' --output text 2>&1)"; then printf '%s' "$out"
+  elif printf '%s' "$out" | grep -q 'does not exist'; then printf 'NONE'
+  else printf '  could not read stack %s: %s\n' "$stack" "$(printf '%s' "$out" | tail -n 1)" >&2; printf 'UNKNOWN'
+  fi
+}
+known_stack_status() {  # like stack_status, but stops when the status can't be read
+  local st; st="$(stack_status "$@")"
+  [ "$st" != UNKNOWN ] || die "could not read the state of stack ${1:-$STACK_NAME} (see above); check your AWS session and re-run"
+  printf '%s' "$st"
 }
 
 stack_output() {  # stack_output KEY [STACK]
@@ -644,7 +714,7 @@ cost_and_exposure_warning() {
   ${B}${Y}COST WARNING${N}
     Deploying creates always-on resources in account ${B}$ACCOUNT_ID${N} ($REGION):
       NAT Gateway (~\$32/mo), 7 VPC interface endpoints (~\$102/mo), WAF, dashboards, alarms, secrets.
-    Idle baseline: ${B}$IDLE_COST${N}, billed until you run: $0 --teardown
+    Idle baseline: ${B}$IDLE_COST${N}, billed until you run: $(teardown_cmd)
     Each task also bills Bedrock tokens and AgentCore compute.
     Set an AWS Budget alarm on this account.
 
@@ -665,7 +735,7 @@ check_bedrock() {
   step "Amazon Bedrock model access"
   local geo main aux model failed=0 err
   # Same geography the stack grants (cdk.json context bedrockGeoRegion, default "us").
-  geo="$(node -e 'const c=require("./cdk/cdk.json");process.stdout.write((c.context||{}).bedrockGeoRegion||"us")' 2>/dev/null || echo us)"
+  geo="$(bedrock_geo)"
   main="$(model_constant PLATFORM_DEFAULT_MODEL_ID)"; aux="$(model_constant DEFAULT_HAIKU_MODEL_ID)"
   [ -n "$main" ] && [ -n "$aux" ] || { warn "could not read the default model IDs from the checkout; skipping"; return; }
   printf '  Sending a 1-token test prompt to each default model (costs a fraction of a cent).\n'
@@ -687,6 +757,17 @@ check_bedrock() {
 }
 
 # ---------- 4. target repository ----------
+set_blueprint_repo() {  # set_blueprint_repo CDK_JSON OWNER/REPO → sets context.blueprintRepo, keeping the file's formatting
+  node -e '
+    const fs=require("fs"),p=process.argv[1],text=fs.readFileSync(p,"utf8"),repo=JSON.stringify(process.argv[2]);
+    let out;
+    if (/"blueprintRepo"\s*:/.test(text)) out=text.replace(/("blueprintRepo"\s*:\s*)"[^"]*"/, (_m, k) => k + repo);
+    else out=text.replace(/("context"\s*:\s*\{)(\s*)/, (_m, open, ws) => open + ws + "\"blueprintRepo\": " + repo + "," + ws);
+    let ok=false; try { ok = JSON.parse(out).context.blueprintRepo === process.argv[2]; } catch {}
+    if (!ok) { const c=JSON.parse(text); c.context=c.context||{}; c.context.blueprintRepo=process.argv[2]; out=JSON.stringify(c,null,2)+"\n"; }
+    fs.writeFileSync(p, out);' "$1" "$2"
+}
+
 choose_repo() {
   step "GitHub repository for the agent"
   if [ -z "$TARGET_REPO" ]; then
@@ -714,14 +795,7 @@ choose_repo() {
   else
     # Edit the one key in place instead of re-serialising the file, so the rest keeps the
     # project's formatting and the diff against upstream stays one line.
-    run node -e '
-      const fs=require("fs"),p="cdk/cdk.json",text=fs.readFileSync(p,"utf8"),repo=JSON.stringify(process.argv[1]);
-      let out;
-      if (/"blueprintRepo"\s*:/.test(text)) out=text.replace(/("blueprintRepo"\s*:\s*)"[^"]*"/, (_m, k) => k + repo);
-      else out=text.replace(/("context"\s*:\s*\{)(\s*)/, (_m, open, ws) => open + ws + "\"blueprintRepo\": " + repo + "," + ws);
-      let ok=false; try { ok = JSON.parse(out).context.blueprintRepo === process.argv[1]; } catch {}
-      if (!ok) { const c=JSON.parse(text); c.context=c.context||{}; c.context.blueprintRepo=process.argv[1]; out=JSON.stringify(c,null,2)+"\n"; }
-      fs.writeFileSync(p, out);' "$TARGET_REPO"
+    run set_blueprint_repo cdk/cdk.json "$TARGET_REPO"
     ok "set blueprintRepo=$TARGET_REPO in cdk/cdk.json (a local change in your checkout)"
   fi
 }
@@ -750,7 +824,7 @@ bundle_console() {
 compile_only() {
   step "Compile without AWS (CDK app + CLI)"
   run_logged cdk-compile mise //cdk:compile
-  run_logged cli-build mise //cli:build
+  run_logged cli-compile mise //cli:compile
   ok "compiled. Re-run without --no-aws when you have a sandbox account."
 }
 
@@ -763,22 +837,37 @@ bootstrap() {
     # IAM AccessDenied only after every asset is uploaded. Checkouts that ship the check can tell us now.
     if [ -f cdk/scripts/preflight-bootstrap.ts ]; then
       local out verdict status=0 log="$LOG_DIR/$RUN_ID-preflight.log"
+      if [ "$DRY_RUN" = 1 ] && [ ! -d cdk/node_modules ]; then
+        # Install was skipped, so the check can't run (npx would stop to ask about installing tsx).
+        printf '  %s[dry-run]%s would check the bootstrap policies (dependencies are not installed yet)\n' "$Y" "$N"
+        return 0
+      fi
+      # </dev/null and NPM_CONFIG_YES=false: nothing in the check may wait for an answer nobody can see.
       if grep -q '^\[tasks.preflight\]' cdk/mise.toml 2>/dev/null; then
-        out="$(mise //cdk:preflight 2>&1)" || status=$?
+        out="$(NPM_CONFIG_YES=false mise //cdk:preflight 2>&1 </dev/null)" || status=$?
       else
-        out="$(cd cdk && mise exec -- npx tsx scripts/preflight-bootstrap.ts 2>&1)" || status=$?
+        out="$(cd cdk && NPM_CONFIG_YES=false mise exec -- npx tsx scripts/preflight-bootstrap.ts 2>&1 </dev/null)" || status=$?
       fi
       printf '%s\n' "$out" >"$log"
       verdict="$(printf '%s' "$out" | sed -n 's/^bootstrap preflight: //p' | head -n 1)"
-      if [ -z "$verdict" ]; then
-        # The check itself did not run (e.g. dependencies not installed yet): that says nothing
-        # about the bootstrap, so don't offer to change it. The deploy reports a real mismatch.
+      if [ -z "$verdict" ] || printf '%s' "$verdict" | grep -q 'could not be determined'; then
+        # The check itself did not run or could not read the account: that says nothing about the
+        # bootstrap, so don't offer to change it. The deploy reports a real mismatch.
         warn "could not run the bootstrap check; continuing (details: $log)"
       elif [ "$status" = 0 ]; then
         case "$verdict" in WARN:*) warn "$verdict" ;; *) ok "$verdict" ;; esac
+      elif printf '%s' "$verdict" | grep -q 'default CDK bootstrap'; then
+        # A standard bootstrap may be shared with other CDK apps in this account. Replacing it with
+        # ABCA's least-privilege one re-scopes CloudFormation to backgroundagent-dev-* for all of them.
+        warn "$verdict"
+        warn "CDKToolkit in $ACCOUNT_ID/$REGION is a standard CDK bootstrap. Other CDK apps in this account may use it;"
+        warn "replacing it with ABCA's least-privilege bootstrap limits what CloudFormation can manage for ALL of them."
+        confirm_warning "Replace the standard bootstrap with ABCA's least-privilege one? (only if nothing else uses it)" \
+          || die "kept the standard bootstrap. Use an account where ABCA can own the bootstrap, or see docs/guides/DEPLOYMENT_GUIDE.md."
+        run_logged bootstrap mise //cdk:bootstrap
       else
         warn "$verdict"
-        confirm "Update the CDKToolkit stack's bootstrap policies in $ACCOUNT_ID/$REGION now?" \
+        confirm_warning "Update the CDKToolkit stack's bootstrap policies in $ACCOUNT_ID/$REGION now?" \
           || die "the existing bootstrap is out of date; deploying would fail. Re-run and accept the update."
         run_logged bootstrap mise //cdk:bootstrap
       fi
@@ -828,9 +917,10 @@ deploy() {
   step "Review changes"
   confirm_deploy_source
   ensure_aws_session
-  local status; status="$(stack_status)"
+  local status; status="$(known_stack_status)"
   case "$status" in
-    ROLLBACK_COMPLETE) die "stack $STACK_NAME is ROLLBACK_COMPLETE and cannot be updated. Run $0 --teardown, then retry." ;;
+    ROLLBACK_COMPLETE) die "stack $STACK_NAME is ROLLBACK_COMPLETE and cannot be updated. Run $(teardown_cmd), then retry." ;;
+    *_FAILED) die "stack $STACK_NAME is $status and needs attention in the CloudFormation console before it can be deployed again (see docs/guides/DEPLOYMENT_GUIDE.md)." ;;
     REVIEW_IN_PROGRESS)
       # Left behind when a deploy's change set fails before anything is created. It never "finishes";
       # CDK treats it as not-yet-created and deploys over it, so an empty one is safe to continue from.
@@ -842,6 +932,14 @@ deploy() {
       fi ;;
     *IN_PROGRESS*)     die "stack $STACK_NAME is $status. Wait for it to finish, then re-run." ;;
   esac
+  if [ "$CONSOLE" = 1 ]; then
+    local console_status; console_status="$(known_stack_status "$CONSOLE_STACK")"
+    case "$console_status" in
+      ROLLBACK_COMPLETE) die "$CONSOLE_STACK is ROLLBACK_COMPLETE and cannot be updated. Run $(teardown_cmd), then retry." ;;
+      *_FAILED)          die "$CONSOLE_STACK is $console_status and needs attention in the CloudFormation console before it can be deployed again." ;;
+      *IN_PROGRESS*)     die "$CONSOLE_STACK is $console_status. Wait for it to finish, then re-run." ;;
+    esac
+  fi
   printf '  Current stack status: %s\n' "$status"
   # Synthesize ONCE: the diff, the security review and the deploy all use this assembly, so
   # what you review is exactly what gets deployed (and the app is not built three times).
@@ -857,9 +955,9 @@ deploy() {
   cost_and_exposure_warning
   [ "$DRY_RUN" = 1 ] && { printf '  %s[dry-run]%s would ask you to type the account ID, then deploy\n' "$Y" "$N"; return; }
   local typed
-  if [ "$AUTO_YES" = 1 ] && [ -n "$SAVED_ACCOUNT_ID" ] && [ "$SAVED_ACCOUNT_ID" = "$ACCOUNT_ID" ]; then
-    # Only the account this machine last deployed to successfully; a new one is always typed.
-    typed="$ACCOUNT_ID"; auto_answer "Deploy to account $ACCOUNT_ID (the one you deployed to last time)?" yes
+  if [ "$AUTO_YES" = 1 ] && same_target_as_last_deploy; then
+    # Only the account/Region/stack this machine last deployed to successfully; anything new is typed.
+    typed="$ACCOUNT_ID"; auto_answer "Deploy to $(deploy_target) (where you deployed last time)?" yes
   else
     typed="$(AUTO_YES=0 ask "Type the account ID ($ACCOUNT_ID) to deploy, or anything else to stop" "")"
   fi
@@ -876,15 +974,12 @@ deploy() {
   if grep -q -E 'IAM Statement Changes|IAM Policy Changes|Security Group Changes' "$seclog"; then
     # A first deploy adds hundreds of rows; summarise, and show the full tables only on request.
     # Each stack (app, console) has its own tables, each ending at CDK's NOTE line.
-    awk '/IAM Statement Changes/{s="IAM policy statements"} /IAM Policy Changes/{s="managed-policy attachments"}
-         /Security Group Changes/{s="security-group rules"} /^\(NOTE: There may be security-related changes/{s=""}
-         s && /^│ [+-] │/{ if ($2 == "+") add[s]++; else rem[s]++ }
-         END{ for (k in add) printf "    %-28s %4d added, %d removed\n", k, add[k], rem[k] + 0 }' "$seclog"
+    summarize_security_diff "$seclog"
     printf '  Full tables: %s\n' "$seclog"
     if confirm_no "Show the full tables here?"; then
       awk '/IAM Statement Changes|IAM Policy Changes|Security Group Changes/{show=1} show{print} /^\(NOTE: There may be security-related changes/{show=0}' "$seclog"
     fi
-    confirm "Approve these IAM and security-group changes?" \
+    confirm_warning "Approve these IAM and security-group changes?" \
       || die "deploy cancelled at the security review; nothing was changed by this step"
   else
     ok "no IAM or security-group changes in this deploy"
@@ -896,19 +991,47 @@ deploy() {
   local scratch; scratch="$(mktemp -d "${TMPDIR:-/tmp}/abca-deploy.XXXXXX")"
   local log="$LOG_DIR/$RUN_ID-deploy.log"
   printf '  log: %s\n' "$log"
+  local before_console; before_console="$(stack_status "$CONSOLE_STACK" 2>/dev/null)"
   if ! TMPDIR="$scratch" mise //cdk:deploy -- --app "$ASSEMBLY" "${CDK_ARGS[@]}" --require-approval never 2>&1 | tee "$log"; then
-    case "$(stack_status)" in
-      UPDATE_ROLLBACK_COMPLETE)
-        die "deploy failed and CloudFormation rolled it back — see $log. Nothing is broken: the stack is still running its previous version. Fix the error shown above and re-run." ;;
-      ROLLBACK_COMPLETE)
-        die "the first deploy failed and left an empty stack — see $log. Run $0 --teardown, then retry." ;;
-      *)
-        die "deploy failed — see $log." ;;
-    esac
+    deploy_failure_message "$status" "$before_console" "$log"
   fi
   rmdir "$scratch" 2>/dev/null || true
-  SAVED_DEPLOY_DIR="$DIR"; SAVED_ACCOUNT_ID="$ACCOUNT_ID"; save_settings
+  SAVED_DEPLOY_DIR="$DIR"; SAVED_ACCOUNT_ID="$ACCOUNT_ID"; SAVED_TARGET="$(deploy_target)"; save_settings
   ok "stack $STACK_NAME deployed$([ "$CONSOLE" = 1 ] && printf ' (+ %s)' "$CONSOLE_STACK")"
+}
+
+summarize_security_diff() {  # summarize_security_diff LOG → one line per kind of security change, across every stack
+  awk '/IAM Statement Changes/{s="IAM policy statements"} /IAM Policy Changes/{s="managed-policy attachments"}
+       /Security Group Changes/{s="security-group rules"} /^\(NOTE: There may be security-related changes/{s=""}
+       s && /^│ [+-] │/{ if ($2 == "+") add[s]++; else rem[s]++; seen[s]=1 }
+       END{ for (k in seen) printf "    %-28s %4d added, %d removed\n", k, add[k] + 0, rem[k] + 0 }' "$1"
+}
+
+# Explain a failed deploy from what changed in each stack, not just its state afterwards: an
+# UPDATE_ROLLBACK_COMPLETE left by an earlier run is not this run's rollback.
+deploy_failure_message() {  # deploy_failure_message STATUS_BEFORE CONSOLE_STATUS_BEFORE LOG
+  local after after_console which="$STACK_NAME"
+  after="$(stack_status)"; after_console="$(stack_status "$CONSOLE_STACK" 2>/dev/null)"
+  # Blame the console only when it is the one that failed in this run: the platform stack is
+  # healthy (or unchanged) and the console's status changed into a rollback or failure.
+  local platform_bad=0
+  case "$after" in *ROLLBACK*|*FAILED*) platform_bad=1 ;; esac
+  if [ "$CONSOLE" = 1 ] && [ "$after_console" != "$2" ] \
+      && { [ "$platform_bad" = 0 ] || [ "$after" = "$1" ]; }; then
+    case "$after_console" in *ROLLBACK*|*FAILED*) which="$CONSOLE_STACK"; after="$after_console" ;; esac
+  fi
+  case "$after" in
+    UPDATE_ROLLBACK_COMPLETE)
+      die "deploy of $which failed and CloudFormation rolled it back — see $3. The stack is still running its previous version. Fix the error shown above and re-run." ;;
+    ROLLBACK_COMPLETE)
+      die "the first deploy of $which failed and left an empty stack — see $3. Run $(teardown_cmd), then retry." ;;
+    UPDATE_ROLLBACK_FAILED)
+      die "deploy of $which failed and its rollback also failed, so the stack is stuck — see $3. In the CloudFormation console choose 'Continue update rollback' (aws cloudformation continue-update-rollback --stack-name $which), then re-run." ;;
+    *_FAILED)
+      die "deploy of $which failed and left it $after — see $3. Inspect it in the CloudFormation console before re-running." ;;
+    *)
+      die "deploy of $which failed (now $after) — see $3." ;;
+  esac
 }
 
 verify_api_gate() {
@@ -924,11 +1047,11 @@ verify_api_gate() {
     ok "anonymous GET /tasks → 401 Unauthorized from the authorizer"
   elif [ "${code#2}" != "$code" ] || [ "${code#3}" != "$code" ]; then
     rm -f "$body"
-    die "anonymous GET /tasks returned $code: the API answers without authentication. Do not submit tasks or share the URL; run $0 --teardown and investigate."
+    die "anonymous GET /tasks returned $code: the API answers without authentication. Do not submit tasks or share the URL; run $(teardown_cmd) and investigate."
   else
     fail "anonymous GET /tasks returned $code ($(head -c 120 "$body")), not the authorizer's 401"
     warn "could not confirm the Cognito gate. Don't share the API URL until you have checked it."
-    confirm_warning "Continue with setup anyway?" || { rm -f "$body"; die "stopped after deploy; the stack is still running (teardown: $0 --teardown)"; }
+    confirm_warning "Continue with setup anyway?" || { rm -f "$body"; die "stopped after deploy; the stack is still running (teardown: $(teardown_cmd))"; }
   fi
   rm -f "$body"
 }
@@ -936,10 +1059,22 @@ verify_api_gate() {
 # ---------- 6. credentials, user, smoke test ----------
 bgagent() { (cd "$DIR/cli" && node lib/bin/bgagent.js "$@"); }
 
+CLI_POINTED=0  # 1 once the CLI's config points at this stack (sign-in and the smoke test need it)
 configure_cli() {
   step "Point the CLI at this deployment"
   # Every bgagent command below needs the API URL, Cognito pool/client and Region; read them from the stack.
-  run bgagent configure --region "$REGION" --stack-name "$STACK_NAME"
+  local current here
+  current="$(node -e 'try{process.stdout.write(require(process.argv[1]).api_url||"")}catch{}' \
+    "${BGAGENT_CONFIG_DIR:-$HOME/.bgagent}/config.json" 2>/dev/null || true)"
+  here="$(stack_output ApiUrl 2>/dev/null || true)"
+  if [ -n "$current" ] && [ "${current%/}" != "${here%/}" ]; then
+    warn "the bgagent CLI on this Mac points at another deployment: $current"
+    warn "re-pointing it signs the CLI out of that one (its login belongs to another user pool)"
+    confirm_warning "Point the CLI at $STACK_NAME instead?" \
+      || { todo "Point the CLI at this stack when you're ready:  cd $DIR/cli && node lib/bin/bgagent.js configure --region $REGION --stack-name $STACK_NAME"; return 0; }
+  fi
+  run bgagent configure --region "$REGION" --stack-name "$STACK_NAME" || return 1
+  CLI_POINTED=1
 }
 
 # 0 when a real token was stored earlier. CDK seeds the secret with a generated placeholder, and
@@ -976,11 +1111,15 @@ set_github_token() {
   run bgagent github set-token --region "$REGION" --stack-name "$STACK_NAME"
 }
 
-user_status() {  # user_status EMAIL → prints the Cognito UserStatus; fails if the pool has no such user
-  local pool; pool="$(stack_output UserPoolId 2>/dev/null || true)"
-  [ -n "$pool" ] && [ "$pool" != None ] || return 1
-  aws cognito-idp admin-get-user --user-pool-id "$pool" --username "$1" --region "$REGION" \
-    --query UserStatus --output text 2>/dev/null
+user_status() {  # user_status EMAIL → the Cognito UserStatus, or NONE; fails (with the reason) if it can't tell
+  local pool out
+  pool="$(stack_output UserPoolId 2>/dev/null || true)"
+  [ -n "$pool" ] && [ "$pool" != None ] || { printf '  no UserPoolId output on %s\n' "$STACK_NAME" >&2; return 1; }
+  if out="$(aws cognito-idp admin-get-user --user-pool-id "$pool" --username "$1" --region "$REGION" \
+      --query UserStatus --output text 2>&1)"; then printf '%s' "$out"
+  elif printf '%s' "$out" | grep -q 'UserNotFoundException'; then printf 'NONE'
+  else printf '  %s\n' "$(printf '%s' "$out" | tail -n 1)" >&2; return 1
+  fi
 }
 
 create_user_and_login() {
@@ -991,31 +1130,46 @@ create_user_and_login() {
   # Same file name the CLI writes (cli: credentialsFilePath), so a special character in the
   # address doesn't make us miss the invite and send a second one.
   local invite
-  invite="$HOME/.bgagent/invites/$(printf '%s' "$EMAIL" | sed 's/[^a-zA-Z0-9.@_-]/_/g').txt"
+  invite="${BGAGENT_CONFIG_DIR:-$HOME/.bgagent}/invites/$(printf '%s' "$EMAIL" | sed 's/[^a-zA-Z0-9.@_-]/_/g').txt"
   local existing="" status reset=""
-  if [ -f "$invite" ]; then
-    ok "invite already exists: $invite"
-  elif [ "$DRY_RUN" != 1 ] && status="$(user_status "$EMAIL")"; then
-    if [ "$status" = FORCE_CHANGE_PASSWORD ]; then
-      # Invited before (another Mac, or the file was deleted) but never signed in: the one-time
-      # password is lost, so set a new one. It lands in the same file, so the steps below apply.
-      warn "$EMAIL was invited but never signed in, and its one-time password file is gone"
-      confirm "Set a new password for $EMAIL (written to $invite, never printed)?" \
-        || { todo "Set a password:  cd $DIR/cli && node lib/bin/bgagent.js admin reset-password $EMAIL --region $REGION --stack-name $STACK_NAME"; return 1; }
-      run bgagent admin reset-password "$EMAIL" --region "$REGION" --stack-name "$STACK_NAME"
-      reset=1
-    else
-      existing=1
-      ok "$EMAIL already has an ABCA user in this stack; signing in with your password"
-    fi
+  # Ask Cognito first: an invite file can outlive its user pool (teardown, then a new deploy).
+  if [ "$DRY_RUN" = 1 ]; then
+    status=NONE
   else
-    run bgagent admin invite-user "$EMAIL" --region "$REGION" --stack-name "$STACK_NAME"
+    status="$(user_status "$EMAIL")" || { todo "Create your user:  cd $DIR/cli && node lib/bin/bgagent.js admin invite-user $EMAIL --region $REGION --stack-name $STACK_NAME"; return 1; }
   fi
-  run bgagent configure --region "$REGION" --stack-name "$STACK_NAME"
+  case "$status" in
+    NONE)
+      if [ -f "$invite" ]; then
+        warn "$invite is from an earlier deployment (no such user in this stack); replacing it"
+        rm -f "$invite"
+      fi
+      run bgagent admin invite-user "$EMAIL" --region "$REGION" --stack-name "$STACK_NAME" || return 1 ;;
+    FORCE_CHANGE_PASSWORD)
+      if [ -f "$invite" ]; then
+        ok "invite already exists: $invite"
+      else
+        # Invited before (another Mac, or the file was deleted) but never signed in: the one-time
+        # password is lost, so set a new one. It lands in the same file, so the steps below apply.
+        warn "$EMAIL was invited but never signed in, and its one-time password file is gone"
+        confirm "Set a new password for $EMAIL (written to $invite, never printed)?" \
+          || { todo "Set a password:  cd $DIR/cli && node lib/bin/bgagent.js admin reset-password $EMAIL --region $REGION --stack-name $STACK_NAME"; return 1; }
+        run bgagent admin reset-password "$EMAIL" --region "$REGION" --stack-name "$STACK_NAME" || return 1
+        reset=1
+      fi ;;
+    *)
+      existing=1
+      ok "$EMAIL already has an ABCA user in this stack ($status)"
+      [ -f "$invite" ] && todo "Delete the old one-time password file (it no longer works):  rm $invite" ;;
+  esac
+  if [ "$CLI_POINTED" != 1 ]; then
+    todo "Sign in once the CLI points at this stack:  cd $DIR/cli && node lib/bin/bgagent.js login --username $EMAIL"
+    return 1
+  fi
   [ "$DRY_RUN" = 1 ] && { run bgagent login --username "$EMAIL"; return; }
   if [ -n "$existing" ]; then
     bgagent login --username "$EMAIL" && { ok "signed in as $EMAIL"; return 0; }
-    todo "Finish signing in:  cd $DIR/cli && node lib/bin/bgagent.js login --username $EMAIL  (forgot it? an admin can reset it: aws cognito-idp admin-reset-user-password)"
+    todo "Finish signing in:  cd $DIR/cli && node lib/bin/bgagent.js login --username $EMAIL  (forgot it? cd $DIR/cli && node lib/bin/bgagent.js admin reset-password $EMAIL --region $REGION --stack-name $STACK_NAME)"
     return 1
   fi
 
@@ -1035,20 +1189,22 @@ create_user_and_login() {
     action "sign in with your new password" \
       "${paste_step/one-time password/new password}" \
       "\$ grep 'password:' $invite" \
-      "This password is permanent: keep it in your password manager, then delete the file."
+      "This password was generated for you and is permanent: keep it in your password manager, then delete the file."
   else
     action "sign in for the first time and choose your password" \
       "$paste_step" \
       "\$ grep 'temp password' $invite" \
-      "When asked for a New password, choose one with at least 12 characters, including upper- and lower-case letters, a number and a symbol (for example: Monster-Catch-2026!)" \
+      "When asked for a New password, choose one with at least 12 characters, including upper- and lower-case letters, a number and a symbol" \
       "Type it again to confirm. Nothing is shown while you type; that is normal."
   fi
 
   local attempt
+  # Clear the copied password however this loop ends (success, giving up, or Ctrl-C: see cleanup).
+  [ -n "$copied" ] && CLEAR_CLIPBOARD=1
   for attempt in 1 2 3 4 5; do
     if bgagent login --username "$EMAIL"; then
       ok "signed in as $EMAIL"
-      [ -n "$copied" ] && printf '' | pbcopy  # clear the clipboard
+      [ -n "$copied" ] && { printf '' | pbcopy; CLEAR_CLIPBOARD=0; }
       if [ -n "$reset" ]; then
         todo "Once your password is in your password manager, delete the file:  rm $invite"
       elif [ -f "$invite" ] && confirm_yes "Delete $invite now? (it held only the one-time password, which no longer works)"; then
@@ -1063,6 +1219,7 @@ create_user_and_login() {
     warn "Until you set a new one, the one-time password above still works."
     confirm_yes "Try again?" || break
   done
+  [ -n "$copied" ] && { printf '' | pbcopy; CLEAR_CLIPBOARD=0; }
   todo "Finish signing in:  cd $DIR/cli && node lib/bin/bgagent.js login --username $EMAIL"
   return 1
 }
@@ -1098,24 +1255,25 @@ next_steps() {
     console_url="$(stack_output ConsoleUrl "$CONSOLE_STACK" 2>/dev/null || true)"
     [ "$console_url" = "None" ] && console_url=""
   fi
-  if [ -n "$console_url" ]; then
+  if [ -n "$console_url" ] && [ "${SETUP_OK:-1}" = 1 ]; then
     action "open the operator console" \
       "Open this URL and sign in with the same email and password as the CLI:" \
       "\$ open $console_url" \
       "It shows running tasks, what each agent is doing, stuck tasks and pending approvals."
   fi
   action "give the agent its first task" \
-    "Submit a GitHub issue (or describe a task) and wait for the pull request:" \
-    "\$ cd $DIR/cli && node lib/bin/bgagent.js submit --repo $TARGET_REPO --issue 1 --wait" \
-    "Or describe the work in words:" \
-    "\$ node lib/bin/bgagent.js submit --repo $TARGET_REPO --task \"Describe the change\" --wait" \
+    "Describe the work in words and wait for the pull request:" \
+    "\$ cd $DIR/cli && node lib/bin/bgagent.js submit --repo $TARGET_REPO --task \"Describe the change\" --wait" \
+    "Or hand it a GitHub issue (forks often have Issues turned off; enable them in the repo settings):" \
+    "\$ node lib/bin/bgagent.js submit --repo $TARGET_REPO --issue 1 --wait" \
     "Check on running tasks any time:" \
     "\$ node lib/bin/bgagent.js list"
   cat <<EOF
   Logs:      $LOG_DIR
   Jira:      needs Jira Cloud site ADMIN. Follow docs/guides/JIRA_SETUP_GUIDE.md
              (OAuth app, webhook, Forge app, project mapping, user linking).
-  Remove:    $0 --teardown   (stops the $IDLE_COST idle cost)
+  Remove:    $(teardown_cmd)   (stops the $IDLE_COST idle cost)
+             If it stalls on AgentCore network interfaces, wait 20-40 min and run it again.
 EOF
 }
 
@@ -1128,8 +1286,13 @@ teardown() {
   [ -d "$DIR" ] || die "checkout not found at $DIR (use --dir)"
   cd "$DIR"
   aws_identity
-  local status; status="$(stack_status)"
-  [ "$status" = "NONE" ] && { ok "stack $STACK_NAME does not exist in $ACCOUNT_ID/$REGION; nothing to delete"; exit 0; }
+  local status console_status
+  status="$(known_stack_status)"; console_status="$(known_stack_status "$CONSOLE_STACK")"
+  if [ "$status" = NONE ] && [ "$console_status" = NONE ]; then
+    ok "neither $STACK_NAME nor $CONSOLE_STACK exists in $ACCOUNT_ID/$REGION; nothing to delete"
+    warn "deployed under another name? Run the teardown again with --stack-name NAME"
+    exit 0
+  fi
   cat <<EOF
 
   ${B}${R}TEARDOWN${N} — stack ${B}$STACK_NAME${N} (status $status) in ${B}$ACCOUNT_ID${N} / $REGION
@@ -1143,19 +1306,32 @@ teardown() {
 EOF
   # Whatever --no-console says, a console stack deployed earlier must go too, so --all has to see
   # it; and when there is none, deleting the platform must not depend on building the console.
-  if aws cloudformation describe-stacks --stack-name "$CONSOLE_STACK" --region "$REGION" >/dev/null 2>&1; then
+  if [ "$console_status" != NONE ]; then
     CONSOLE=1
+    if [ ! -f "$DIR/cdk/src/stacks/console.ts" ] || [ ! -f "$DIR/web/mise.toml" ]; then
+      # It depends on the platform stack's exports, so the platform can't be deleted before it.
+      die "$CONSOLE_STACK exists, but this checkout has no operator console code, so CDK can't delete it. Run the teardown from the checkout you deployed it from, or delete $CONSOLE_STACK first: aws cloudformation delete-stack --stack-name $CONSOLE_STACK --region $REGION"
+    fi
   else
     CONSOLE=0
   fi
-  set_cdk_args; detect_console
+  set_cdk_args
   [ "$DRY_RUN" = 1 ] && { printf '  %s[dry-run]%s mise //cdk:destroy -- %s\n' "$Y" "$N" "${CDK_ARGS[*]}"; exit 0; }
   local typed; typed="$(ask "Type the stack name ($STACK_NAME) to delete it" "")"
   [ "$typed" = "$STACK_NAME" ] || die "teardown cancelled; nothing was deleted"
   [ "$CONSOLE" = 0 ] || [ -f web/dist/index.html ] || bundle_console
   # --all removes the console stack first (it depends on the app stack's user pool and API).
-  mise //cdk:destroy -- "${CDK_ARGS[@]}" 2>&1 | tee "$LOG_DIR/$RUN_ID-destroy.log"
-  ok "destroy finished. Check for leftovers: aws cloudformation describe-stacks --stack-name $STACK_NAME --region $REGION"
+  # --force: you just typed the stack name, and CDK's own prompt can't be answered here (its
+  # output goes through tee, so it sees no terminal and refuses).
+  local log="$LOG_DIR/$RUN_ID-destroy.log"
+  if ! mise //cdk:destroy -- "${CDK_ARGS[@]}" --force 2>&1 | tee "$log"; then
+    die "destroy failed — see $log. If AgentCore network interfaces are still being released, wait 20-40 min and re-run: $(teardown_cmd)"
+  fi
+  local left left_console
+  left="$(stack_status)"; left_console="$(stack_status "$CONSOLE_STACK")"
+  [ "$left" = NONE ] && [ "$left_console" = NONE ] \
+    || die "destroy returned, but $STACK_NAME is $left and $CONSOLE_STACK is $left_console (still billing if they exist). Re-run: $(teardown_cmd)"
+  ok "deleted $STACK_NAME$([ "$CONSOLE" = 1 ] && printf ' and %s' "$CONSOLE_STACK")"
 }
 
 # ---------- main ----------
@@ -1171,9 +1347,9 @@ main() {
   if [ "$NO_AWS" = 1 ]; then compile_only; exit 0; fi
 
   aws_identity
-  if [ "$AUTO_YES" = 1 ] && [ "$SAVED_ACCOUNT_ID" != "$ACCOUNT_ID" ]; then
-    # --yes repeats a known setup; a new account gets every question.
-    warn "--yes is off for this run: account $ACCOUNT_ID is not the one you last deployed to${SAVED_ACCOUNT_ID:+ ($SAVED_ACCOUNT_ID)}"
+  if [ "$AUTO_YES" = 1 ] && ! same_target_as_last_deploy; then
+    # --yes repeats a known setup; a new account, Region or stack gets every question.
+    warn "--yes is off for this run: $(deploy_target) is not where you last deployed${SAVED_TARGET:+ ($SAVED_TARGET)}"
     AUTO_YES=0
   fi
   confirm "Use account $ACCOUNT_ID ${ACCOUNT_ALIAS:+($ACCOUNT_ALIAS) }in $REGION for ABCA?" \
@@ -1192,7 +1368,8 @@ main() {
   # The account and Region are part of the key: the same code and flags deployed to another
   # account or Region is a different deployment, not a skip. (The stack name is in CDK_ARGS.)
   local deploy_key="${CDK_ARGS[*]}|$ACCOUNT_ID|$REGION"
-  case "$(stack_status)" in
+  local current_status; current_status="$(known_stack_status)"  # assigned first: a die inside a case word doesn't stop the script
+  case "$current_status" in
     CREATE_COMPLETE|UPDATE_COMPLETE)
       if resume_step deploy "$deploy_key"; then ok "skipped deploy (stack $STACK_NAME is already deployed from this exact code and settings)"
       else deploy; mark_done deploy "$deploy_key"; fi ;;
@@ -1200,17 +1377,21 @@ main() {
   esac
   [ "$DRY_RUN" = 1 ] && { next_steps; exit 0; }
   verify_api_gate
-  configure_cli
-  local setup_ok=1
+  SETUP_OK=1
+  configure_cli || SETUP_OK=0
   # Not a code-fingerprint resume step: the token outlives code changes; set_github_token asks AWS.
-  set_github_token || setup_ok=0
-  if [ "$setup_ok" = 1 ]; then create_user_and_login || setup_ok=0; fi
-  if [ "$setup_ok" = 1 ]; then
+  set_github_token || SETUP_OK=0
+  # The user doesn't depend on the token: create it either way, so the console sign-in works.
+  # (Each step checks its own commands: called with ||, a function runs without set -e.)
+  create_user_and_login || SETUP_OK=0
+  if [ "$SETUP_OK" = 1 ]; then
     smoke_test
   else
-    warn "Setup is not finished: fix the step above and re-run this script (finished steps are offered as skips)."
+    warn "Setup is not finished: do the steps listed below, or fix the step above and re-run this script."
   fi
   next_steps
+  [ "$SETUP_OK" = 1 ] || exit 1
 }
 
-main
+# Sourcing the script (tests) defines the functions without running anything.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then main; fi
