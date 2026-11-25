@@ -66,6 +66,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from bash_writes import bash_written_paths
 from shared_constants import SHARED_CONSTANTS
 from shell import log
 
@@ -1353,20 +1354,37 @@ class PolicyEngine:
                 if write_decision == "deny":
                     return ("deny", write_reasons)
 
-        # Bash: evaluate execute_bash with command in context.
+        # Bash: evaluate execute_bash with command in context, then every path
+        # the command writes as a write_file, so the file rules (.env and
+        # credentials files, .git internals) apply to a redirect, `tee` or `cp`
+        # as they do to the Write tool. All matches at this tier are kept, so a
+        # soft-deny merges their annotations; nothing here can turn a deny back
+        # into an allow. See bash_writes.py for what is and is not recognised.
         if tool_name == "Bash":
             command = tool_input.get("command", "")
             if command:
-                bash_decision, bash_reasons = _run(
-                    "execute_bash",
-                    "Agent::BashCommand",
-                    "command",
-                    {**base_context, "command": command},
-                )
-                if bash_decision == "deny":
-                    return ("deny", bash_reasons)
+                return self._eval_bash(_run, command, base_context)
 
         return None
+
+    @staticmethod
+    def _eval_bash(run, command: str, base_context: dict) -> tuple[str, list[str]] | None:
+        reasons: list[str] = []
+        bash_decision, bash_reasons = run(
+            "execute_bash",
+            "Agent::BashCommand",
+            "command",
+            {**base_context, "command": command},
+        )
+        if bash_decision == "deny":
+            reasons.extend(bash_reasons)
+        for path in bash_written_paths(command):
+            write_decision, write_reasons = run(
+                "write_file", "Agent::File", "file", {**base_context, "file_path": path}
+            )
+            if write_decision == "deny":
+                reasons.extend(r for r in write_reasons if r not in reasons)
+        return ("deny", reasons) if reasons else None
 
 
 def _matching_rule_ids(

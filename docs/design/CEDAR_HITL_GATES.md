@@ -503,6 +503,8 @@ forbid (principal, action == Agent::Action::"write_file", resource)
   when { context.file_path like "*credentials*" };
 ```
 
+**File rules cover shell writes too.** A `write_file` rule (these two, the `.git` hard-deny rules, and any a blueprint adds) applies to the Write and Edit tools and also to every path a Bash command writes: redirects (`>`, `>>`, `&>`), `tee`, the destination of `cp` / `mv` / `install` / `ln`, `dd of=`, in-place `sed -i` / `perl -i`, `truncate` and `touch`, including after `cd DIR` and inside `bash -c`. Each path is evaluated as its own `write_file` request at the same tier, and every match counts (a soft-deny merges their annotations). This reads the command text (`agent/src/bash_writes.py`), so it is a heuristic: a target built at run time (`"$F"`, `$(...)`) and files that other programs write are not recognised.
+
 **Optional patterns (not shipped by default — copy into your blueprint if your repo needs them):**
 ```cedar
 // Gate writes under a conventional infrastructure/ directory. Not in the

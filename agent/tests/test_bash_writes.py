@@ -1,0 +1,93 @@
+"""File rules also apply to the paths a Bash command writes (bash_writes.py).
+
+Found in live testing: a Bash redirect wrote a ``.env`` file with no approval,
+because every file rule saw only the Write and Edit tools.
+"""
+
+import pytest
+
+from bash_writes import bash_written_paths
+from policy import Outcome, PolicyEngine
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("printf 'A=1\\n' > config/site.env", ["config/site.env"]),
+        ("echo x >> .env.local", [".env.local"]),
+        ("cmd &> logs/run.env", ["logs/run.env"]),
+        ("tee -a creds/credentials.json", ["creds/credentials.json"]),
+        ("cp x .git/hooks/pre-commit", [".git/hooks/pre-commit"]),
+        ("cp a.env b.env backup/", ["backup/", "backup/a.env", "backup/b.env"]),
+        ("mv -t .git/hooks x", [".git/hooks", ".git/hooks/x"]),
+        ("dd if=/dev/zero of=db.env bs=1 count=1", ["db.env"]),
+        ("sed -i 's/a/b/' app.env", ["app.env"]),
+        ("perl -pi -e 's/a/b/' y.env", ["y.env"]),
+        ("truncate -s 0 old.env", ["old.env"]),
+        ("echo hi > 'my dir/a b.env'", ["my dir/a b.env"]),
+        ("ls; npm test && echo done > out/.env", ["out/.env"]),
+        ("cd .git && echo x > config", [".git/config"]),
+        ("echo x > a/../.git/HEAD", [".git/HEAD"]),
+        ("bash -c 'echo x > .env'", [".env"]),
+        ("FOO=1 sudo tee .env", [".env"]),
+    ],
+)
+def test_paths_a_command_writes(command, expected):
+    assert bash_written_paths(command) == expected
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat .env",
+        "grep KEY .env",
+        "npm test 2>&1 | tail -5",
+        "cmd 2>/dev/null",
+        'git commit -m "write x > y.env"',
+        'echo x > "$F"',
+        "echo x > $(mktemp)",
+        "echo 'unbalanced",
+    ],
+)
+def test_reads_quoted_text_and_runtime_targets_write_nothing_known(command):
+    assert bash_written_paths(command) == []
+
+
+@pytest.fixture(scope="module")
+def engine():
+    return PolicyEngine(task_type="new_task", repo="o/r")
+
+
+def _bash(engine, command):
+    return engine.evaluate_tool_use("Bash", {"command": command})
+
+
+def test_a_redirect_to_an_env_file_needs_approval_like_the_write_tool(engine):
+    via_shell = _bash(engine, "mkdir -p config && printf 'A=1' > config/site.env")
+    via_tool = engine.evaluate_tool_use("Write", {"file_path": "config/site.env", "content": "A=1"})
+    assert via_shell.outcome == via_tool.outcome == Outcome.REQUIRE_APPROVAL
+    assert via_shell.matching_rule_ids == via_tool.matching_rule_ids == ("write_env_files",)
+
+
+@pytest.mark.parametrize("command", ["cp hook.sh .git/hooks/pre-commit", "echo > .git/config"])
+def test_writing_git_internals_from_the_shell_is_a_hard_deny(engine, command):
+    decision = _bash(engine, command)
+    assert decision.outcome == Outcome.DENY
+    assert "write_git_internals" in decision.reason
+
+
+def test_tee_into_a_credentials_file_needs_approval(engine):
+    decision = _bash(engine, "echo '{}' | tee -a creds/credentials.json")
+    assert decision.outcome == Outcome.REQUIRE_APPROVAL
+    assert decision.matching_rule_ids == ("write_credentials",)
+
+
+@pytest.mark.parametrize("command", ["cat .env", "grep foo src > out.txt", 'echo x > "$F"'])
+def test_reads_and_ordinary_writes_stay_allowed(engine, command):
+    assert _bash(engine, command).outcome == Outcome.ALLOW
+
+
+def test_a_command_rule_and_a_file_rule_both_count(engine):
+    decision = _bash(engine, "git push --force origin feature > push.env")
+    assert decision.outcome == Outcome.REQUIRE_APPROVAL
+    assert decision.matching_rule_ids == ("force_push_any", "write_env_files")
