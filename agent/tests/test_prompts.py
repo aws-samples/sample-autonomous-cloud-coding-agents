@@ -102,6 +102,17 @@ class TestChannelPromptAddendum:
         assert addendum == ""
 
 
+class TestPlatformControlsRule:
+    """Seen live: blocked by a control, the agent moved a workflow to dodge GitHub's check."""
+
+    @pytest.mark.parametrize("workflow_id", ["coding/new-task-v1", "coding/pr-iteration-v1"])
+    def test_every_coding_prompt_says_never_work_around_a_control(self, workflow_id):
+        prompt = get_system_prompt(workflow_id)
+        assert "**Platform controls**" in prompt
+        assert "Never work around it" in prompt
+        assert "renaming or moving files" in prompt
+
+
 class TestGetSystemPrompt:
     def test_new_task_returns_prompt_with_create_pr(self):
         prompt = get_system_prompt("coding/new-task-v1")
