@@ -1108,6 +1108,11 @@ export function renderLinearFinalStatusComment(args: {
   needsInput?: boolean;
   /** The agent's clarifying question (surfaced verbatim when needsInput). */
   answerText?: string | null;
+  /**
+   * The task changed nothing on purpose: a person denied what it needed or a
+   * platform control blocked it ("No change made: …"). Shown instead of ✅.
+   */
+  noChangeReason?: string | null;
 }): string {
   const isCompleted = args.eventType === 'task_completed';
   const shippedDespiteFailure = !isCompleted && args.prUrl != null;
@@ -1123,8 +1128,11 @@ export function renderLinearFinalStatusComment(args: {
     return lines.join('\n');
   }
 
+  const noChange = isCompleted && !args.prUrl ? (args.noChangeReason ?? '').trim() : '';
   let header: string;
-  if (isCompleted) {
+  if (noChange) {
+    header = '➖ **No change made**';
+  } else if (isCompleted) {
     header = '✅ **Task completed**';
   } else if (shippedDespiteFailure) {
     // Append the classifier title (when known) so the requester sees
@@ -1166,6 +1174,10 @@ export function renderLinearFinalStatusComment(args: {
   // non-idempotent path would need its own guard.)
   if (args.prUrl) {
     lines.push('', `PR: ${args.prUrl}`);
+  }
+  if (noChange) {
+    // The header already says it; the reason names who or what stopped the work.
+    lines.push('', noChange.replace(/^No change made:\s*/, ''));
   }
   lines.push('', `_task ${args.taskId}_`);
   return lines.join('\n');
@@ -1681,6 +1693,7 @@ function linearFinalStatusArgs(
     // "done" when nothing shipped). Only the no-PR + code_changed===false shape.
     needsInput: task.code_changed === false && !task.pr_url,
     answerText: typeof task.answer_text === 'string' ? task.answer_text : null,
+    noChangeReason: typeof task.no_change_reason === 'string' ? task.no_change_reason : null,
     // DDB returns numeric attributes as strings at the Document-client
     // boundary; coerce so toFixed/comparisons work. Same pattern the
     // GitHub dispatcher uses.

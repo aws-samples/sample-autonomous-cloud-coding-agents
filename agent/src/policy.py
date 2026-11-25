@@ -165,6 +165,11 @@ _POLICIES_DIR = Path(__file__).resolve().parent.parent / "policies"
 # ---------------------------------------------------------------------------
 
 
+# Bound on PolicyEngine.platform_blocks (kept for the task's end-of-run report).
+_PLATFORM_BLOCKS_MAX = 50
+_PLATFORM_BLOCK_WHAT_MAX = 300
+
+
 class Outcome(StrEnum):
     """Three-outcome model returned by ``evaluate_tool_use``.
 
@@ -795,6 +800,15 @@ class PolicyEngine:
         # is ``{"request_id", "reason", "decided_at"}``; reason is already
         # sanitized by DenyTaskFn (§12.6).
         self._denial_injection_queue: list[dict] = []
+        # Every request a person DENIED this run, kept for the end of the task (the
+        # injection queue above is drained between turns). ``what`` is the request's
+        # human text, ``reason`` the decider's.
+        self.denied_approvals: list[dict] = []
+        # Every time a platform control (not a person) stopped the agent this run, for
+        # now an intentional Cedar hard deny. ``control`` names the control, ``rule``
+        # the rule id(s), ``what`` the blocked action. Kept so a task that then
+        # (correctly) changes nothing ends as "No change made", not as lost work.
+        self.platform_blocks: list[dict] = []
         # IMPL-26: ``approval_ceiling_shrinking`` is emit-once per task.
         self._emitted_ceiling_shrinking: bool = False
 
@@ -982,16 +996,25 @@ class PolicyEngine:
         return len(self._approvals_last_minute)
 
     def queue_denial_injection(
-        self, *, request_id: str, reason: str, decided_at: str | None
+        self, *, request_id: str, reason: str, decided_at: str | None, what: str = ""
     ) -> None:
         """Append a denial-injection payload for ``_denial_between_turns_hook``.
 
         Reason is expected to be pre-sanitized upstream (by ``DenyTaskFn``,
         §12.6). The hook is responsible for XML-escaping at injection time.
+        Also remembered in :attr:`denied_approvals` for the end of the task.
         """
         self._denial_injection_queue.append(
             {"request_id": request_id, "reason": reason, "decided_at": decided_at}
         )
+        self.denied_approvals.append({"request_id": request_id, "reason": reason, "what": what})
+
+    def record_platform_block(self, *, control: str, rule: str, what: str) -> None:
+        """Remember that a platform control blocked ``what`` (see :attr:`platform_blocks`)."""
+        if len(self.platform_blocks) < _PLATFORM_BLOCKS_MAX:
+            self.platform_blocks.append(
+                {"control": control, "rule": rule, "what": what[:_PLATFORM_BLOCK_WHAT_MAX]}
+            )
 
     def drain_denial_injections(self) -> list[dict]:
         """Pop and return the queued denial-injection payloads."""

@@ -898,4 +898,6 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
             "agent metrics (cost, turns) will be unavailable",
         )
 
+    result.denied_approvals = list(getattr(_policy_engine, "denied_approvals", None) or [])
+    result.platform_blocks = list(getattr(_policy_engine, "platform_blocks", None) or [])
     return result

@@ -12,7 +12,7 @@ from typing import NotRequired, TypedDict
 
 import requests
 
-from shell import log, log_error_cw
+from shell import log, log_error_cw, redact_secrets
 
 
 class ApprovalRow(TypedDict):
@@ -222,7 +222,21 @@ def write_running(task_id: str) -> None:
         log("WARN", f"[task_state] write_running failed (best-effort): {type(e).__name__}: {e}")
 
 
-def write_terminal(task_id: str, status: str, result: dict | None = None) -> None:  # noqa: C901 -- 24 when the ceiling of 15 was set; must not grow
+def _add_reply_text_fields(result: dict, update_parts: list[str], expr_values: dict) -> None:
+    """The texts the platform's reply shows instead of a PR link, when present."""
+    if result.get("answer_text"):
+        update_parts.append("answer_text = :ans")
+        # Bound the persisted answer so a verbose agent can't bloat the
+        # row; the reply renderer truncates again for display.
+        expr_values[":ans"] = str(result["answer_text"])[:2000]
+    if result.get("no_change_reason"):
+        # Quotes the agent's own words and the blocked action: screened
+        # like a log line before it leaves the worker.
+        update_parts.append("no_change_reason = :ncr")
+        expr_values[":ncr"] = redact_secrets(str(result["no_change_reason"]))[:1000]
+
+
+def write_terminal(task_id: str, status: str, result: dict | None = None) -> None:  # noqa: C901 -- 23 (24 when the ceiling of 15 was set); must not grow
     """Transition a task to a terminal state (COMPLETED or FAILED).
 
     Updates ``status_created_at`` and ``updated_at`` alongside ``status`` — see
@@ -314,11 +328,7 @@ def write_terminal(task_id: str, status: str, result: dict | None = None) -> Non
             if result.get("head_sha"):
                 update_parts.append("head_sha = :hsha")
                 expr_values[":hsha"] = str(result["head_sha"])
-            if result.get("answer_text"):
-                update_parts.append("answer_text = :ans")
-                # Bound the persisted answer so a verbose agent can't bloat the
-                # row; the reply renderer truncates again for display.
-                expr_values[":ans"] = str(result["answer_text"])[:2000]
+            _add_reply_text_fields(result, update_parts, expr_values)
             # OTEL trace id for cross-plane correlation. Absent on tasks
             # that predate this field and when tracing is unavailable.
             if result.get("otel_trace_id"):

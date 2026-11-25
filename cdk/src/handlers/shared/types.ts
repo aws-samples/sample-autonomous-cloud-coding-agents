@@ -241,6 +241,12 @@ export interface TaskRecord {
   /** A6/#299: the agent's answer, surfaced on a no-change iteration reply. */
   readonly answer_text?: string;
   /**
+   * Why a coding task completed without changing anything on purpose: a person
+   * denied what it needed, or a platform control blocked it ("No change made: …").
+   * Shown instead of "Task completed"; absent for every other run.
+   */
+  readonly no_change_reason?: string;
+  /**
    * The branch HEAD sha this iteration pushed. The screenshot webhook matches a
    * deploy's commit sha → the iteration task that pushed it, so the preview
    * thumbnail lands on the right reply when iterations overlap on one PR. Absent

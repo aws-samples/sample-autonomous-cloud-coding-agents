@@ -548,6 +548,41 @@ def _redaction_marker_denial(
     )
 
 
+_BLOCKED_TARGET_MAX = 80
+
+
+def _blocked_action(tool_name: str, tool_input: Any) -> str:
+    """A short phrase for what a control blocked: "Bash `cat > .github/x`", "Write `x`"."""
+    if not isinstance(tool_input, dict):
+        return tool_name
+    target = tool_input.get("file_path") or tool_input.get("command") or tool_input.get("path")
+    target = " ".join(str(target or "").split())
+    if len(target) > _BLOCKED_TARGET_MAX:
+        target = target[: _BLOCKED_TARGET_MAX - 1] + "…"
+    return f"{tool_name} `{_screened(target)}`" if target else tool_name
+
+
+def _remember_platform_block(engine: Any, decision: Any, tool_name: str, tool_input: Any) -> None:
+    """Record an intentional Cedar deny, so a task that then changes nothing says why.
+
+    A fail-closed deny is an engine fault, not a control doing its job, so it is
+    not recorded. Bookkeeping never breaks the hook.
+    """
+    if getattr(decision, "fail_closed", False):
+        return
+    rules = ", ".join(getattr(decision, "matching_rule_ids", ()) or ())
+    if not rules:
+        m = re.search(r"(?:Hard|Soft)-deny:\s*(\w[\w, ]*)", str(decision.reason or ""))
+        rules = m.group(1).strip().rstrip(",") if m else "policy"
+    recorder = getattr(engine, "record_platform_block", None)
+    if not callable(recorder):
+        return
+    try:
+        recorder(control="platform policy", rule=rules, what=_blocked_action(tool_name, tool_input))
+    except Exception as e:
+        log("WARN", f"record_platform_block failed: {type(e).__name__}")
+
+
 async def pre_tool_use_hook(
     hook_input: Any,
     tool_use_id: str | None,
@@ -689,6 +724,7 @@ async def pre_tool_use_hook(
                 retryable=False,
             )
         log("POLICY", f"DENIED: {tool_name} — {decision.reason}")
+        _remember_platform_block(engine, decision, tool_name, tool_input)
         return _deny_response(decision.reason)
 
     # -- REQUIRE_APPROVAL path ----------------------------------------------
@@ -1064,6 +1100,7 @@ async def _handle_require_approval(  # noqa: C901 -- 24, down from 35 when the c
             request_id=request_id,
             reason=outcome.get("reason", ""),
             decided_at=outcome.get("decided_at"),
+            what=str(row.get("reason", "")),
         )
         _try_progress(
             progress,

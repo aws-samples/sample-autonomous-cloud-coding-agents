@@ -83,6 +83,8 @@ def merge_agent_results(first: AgentResult, then: AgentResult) -> AgentResult:
     merged.turns = first.turns + then.turns
     merged.num_turns = (first.num_turns or 0) + (then.num_turns or 0)
     merged.session_id = then.session_id or first.session_id
+    merged.denied_approvals = [*first.denied_approvals, *then.denied_approvals]
+    merged.platform_blocks = [*first.platform_blocks, *then.platform_blocks]
     if not merged.clarification_question:
         merged.clarification_question = first.clarification_question
     return merged

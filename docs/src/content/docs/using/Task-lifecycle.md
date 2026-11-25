@@ -43,6 +43,8 @@ A task that is expected to open a new pull request ends as `FAILED`, not `COMPLE
 
 The error is "No change was delivered" (`deliverable=lost` in the `error_message`). Either the agent made no change, for example because the repository already had what you asked for, or its changes were lost before they reached the branch. The platform cannot tell which. Check the repository before you retry. If it has what you asked for, a retry ends the same way. [#751](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/751) tracks a way for the agent to report that no change was needed.
 
+There is one exception: a task that changed nothing because someone stopped it. If you denied an approval the agent needed, or a Cedar hard-deny rule blocked what it tried, and the agent then stopped instead of working around it, the task ends `COMPLETED`. Its final comment reads **No change made**, names what was denied or blocked and the rule, and quotes the agent's own first sentence (`no_change_reason` on the task record).
+
 Terminal states: `COMPLETED`, `FAILED`, `CANCELLED`, `TIMED_OUT`. `AWAITING_APPROVAL` is not terminal — a decision (or an approval-timeout) always flips it back to `RUNNING` or onto a terminal state.
 
 Task records in terminal states are automatically deleted after 90 days (configurable via `taskRetentionDays`).

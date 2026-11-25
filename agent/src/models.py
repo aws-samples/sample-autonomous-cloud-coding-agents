@@ -379,6 +379,11 @@ class AgentResult(BaseModel):
     # guess). Empty when the agent proceeded normally. Preferred over the older
     # NEEDS_INPUT_MARKER text sentinel (a tool call can't be mis-reproduced).
     clarification_question: str = ""
+    # Requests a person DENIED during the run ({request_id, reason, what}), and the
+    # platform controls that blocked the agent ({control, rule, what}). A coding task
+    # that then delivers nothing ended as asked, not with lost work.
+    denied_approvals: list[dict] = Field(default_factory=list)
+    platform_blocks: list[dict] = Field(default_factory=list)
 
 
 class TaskResult(BaseModel):
@@ -446,6 +451,10 @@ class TaskResult(BaseModel):
     # Distinct from result_text's repo-less-artifact role; populated only for
     # the no-op-iteration reply path. Empty otherwise.
     answer_text: str = ""
+    # Set when a coding task ended with no change because a person denied what it
+    # needed or a platform control blocked it ("No change made: …"); the platform
+    # shows it instead of "Task completed".
+    no_change_reason: str = ""
     # The branch HEAD sha AFTER this run pushed (PR workflows). The screenshot
     # webhook matches a deploy's commit sha → the iteration task that pushed it,
     # so the preview thumbnail lands on the RIGHT iteration's reply when two

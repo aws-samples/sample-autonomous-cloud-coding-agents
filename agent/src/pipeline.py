@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import os
+import re
 import subprocess
 import sys
 import time
@@ -846,6 +847,80 @@ def _head_sha(repo_dir: str) -> str:
     return sha
 
 
+_NO_CHANGE_SENTENCE_MAX = 300
+
+
+def _first_sentence(text: str) -> str:
+    first = re.split(r"(?<=[.!?])\s+", (text or "").strip(), maxsplit=1)[0].strip()
+    if len(first) > _NO_CHANGE_SENTENCE_MAX:
+        first = first[: _NO_CHANGE_SENTENCE_MAX - 1].rstrip() + "…"
+    return first
+
+
+def declined_no_change_reason(denials: list[dict], result_text: str) -> str:
+    """ "No change made: …" for a task that changed nothing because a person denied
+    what it needed ("" when nothing was denied).
+
+    ``what`` is the approval row's question ("Allow rewriting the existing test `x`
+    (1 line(s))? [Soft-deny: rule]"); it becomes a phrase ("rewriting the existing
+    test `x`"). The agent's own first sentence says what it did instead.
+    """
+    if not denials:
+        return ""
+    last = denials[-1]
+    what = re.sub(r"\s*\[(?:Soft|Hard)-deny:[^\]]*\]\s*$", "", str(last.get("what") or "")).strip()
+    what = re.sub(r"^Allow\s+", "", what)
+    what = re.sub(r"\s*\(\d+ line\(s\)\)", "", what)
+    what = re.sub(r"\s*\(replaces \d+ line\(s\) with \d+\)", "", what).rstrip("? ").strip()
+    why = str(last.get("reason") or "").strip().lstrip("\u2014\u2013-:, ").strip()
+    asked = what or "what it asked for"
+    head = f"No change made: {asked} was denied" + (f" ({why})" if why else "")
+    first = _first_sentence(result_text)
+    return f"{head}. {first}" if first else f"{head}."
+
+
+def blocked_no_change_reason(blocks: list[dict], result_text: str) -> str:
+    """ "No change made: …" for a task that changed nothing because a platform
+    control (not a person) blocked what it tried ("" when nothing was blocked).
+
+    ``blocks`` are ``PolicyEngine.platform_blocks``; the last is the one the agent
+    stopped at, and the agent's own first sentence says what it did instead.
+    """
+    if not blocks:
+        return ""
+    last = blocks[-1]
+    control = str(last.get("control") or "a platform control")
+    what = str(last.get("what") or "what it tried")
+    rule = str(last.get("rule") or "").strip()
+    head = f"No change made: the {control} blocked {what}" + (f" ({rule})" if rule else "")
+    first = _first_sentence(result_text)
+    return f"{head}. {first}" if first else f"{head}."
+
+
+def controlled_no_change_reason(
+    agent_result: AgentResult,
+    *,
+    overall_status: str,
+    pr_url: str | None,
+    commit_landed: bool,
+    needs_input: bool = False,
+) -> str:
+    """Why a successful run that shipped nothing changed nothing on purpose, or "".
+
+    A person denied what the agent needed, or a platform control blocked it, and the
+    agent then (correctly) stopped instead of working around it. That run ended as
+    asked: the delivery gate must not report it as lost work. A denial wins over a
+    block, since a person's decision is the more specific reason. A run that held
+    to ask a question has its own reply (the question), so it gets none.
+    """
+    if needs_input or overall_status != "success" or pr_url or commit_landed:
+        return ""
+    text = agent_result.result_text or ""
+    return declined_no_change_reason(
+        agent_result.denied_approvals, text
+    ) or blocked_no_change_reason(agent_result.platform_blocks, text)
+
+
 def _apply_delivery_gate(
     overall_status: str,
     result_error: str | None,
@@ -856,6 +931,7 @@ def _apply_delivery_gate(
     ensure_pr_strategy: str,
     pr_url: str | None,
     commit_landed: bool,
+    no_change_reason: str = "",
 ) -> tuple[str, str | None]:
     """Fail a new-work coding task that reported success but shipped nothing
     (no PR AND no commit on its branch) — the deliverable was lost.
@@ -899,6 +975,10 @@ def _apply_delivery_gate(
         and ensure_pr_strategy == "create"
     )
     if not (overall_status == "success" and delivery_expected and not pr_url):
+        return overall_status, result_error
+    if no_change_reason and not commit_landed:
+        # Changed nothing on purpose (``controlled_no_change_reason``): not lost work.
+        log("INFO", f"Delivery gate: {no_change_reason}")
         return overall_status, result_error
     if commit_landed:
         reason = (
@@ -1777,6 +1857,13 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
             commit_landed = not pr_url and _branch_has_new_commits(
                 setup.repo_dir, setup.default_branch, setup.branch
             )
+            no_change_reason = controlled_no_change_reason(
+                agent_result,
+                overall_status=overall_status,
+                pr_url=pr_url,
+                commit_landed=commit_landed,
+                needs_input=needs_input,
+            )
             overall_status, result_error = _apply_delivery_gate(
                 overall_status,
                 result_error,
@@ -1786,6 +1873,7 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
                 ensure_pr_strategy=ensure_pr_strategy,
                 pr_url=pr_url,
                 commit_landed=commit_landed,
+                no_change_reason=no_change_reason,
             )
             # Clarify-before-spend: a hold-for-input run is a SUCCESSFUL outcome
             # (the agent did the right thing by asking), not a failure — the
@@ -1900,6 +1988,7 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
                 # Only carry the answer text on a no-change iteration (where it
                 # becomes the reply); a normal edit's reply is the PR link.
                 answer_text=answer_text if code_changed is False else "",
+                no_change_reason=no_change_reason,
                 head_sha=head_sha_after,
                 otel_trace_id=current_otel_trace_id(),
             )

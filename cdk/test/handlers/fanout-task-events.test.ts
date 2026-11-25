@@ -2256,6 +2256,37 @@ describe('fanout-task-events: Linear dispatcher', () => {
 // ---------------------------------------------------------------------------
 
 describe('renderLinearFinalStatusComment', () => {
+  describe('a task that changed nothing on purpose', () => {
+    const base = {
+      eventType: 'task_completed',
+      prUrl: null,
+      costUsd: 0.12,
+      turns: 4,
+      maxTurns: 100,
+      durationS: 42,
+      taskId: 't-nc',
+      errorTitle: null,
+    };
+    const reason = 'No change made: the platform policy blocked Write `.git/config` (write_git_internals). I left it alone.';
+
+    test('says No change made, with who or what stopped it, instead of ✅', () => {
+      const body = renderLinearFinalStatusComment({ ...base, noChangeReason: reason });
+      expect(body.split('\n')[0]).toBe('➖ **No change made**');
+      expect(body).not.toContain('✅');
+      expect(body).toContain('the platform policy blocked Write `.git/config` (write_git_internals). I left it alone.');
+      expect(body).not.toContain('No change made: the platform');
+      expect(body).toContain('cost: $0.12 • turns: 4 / 100');
+    });
+
+    test('a pull request or a failure keeps its usual header', () => {
+      expect(renderLinearFinalStatusComment({ ...base, prUrl: 'https://github.com/o/r/pull/1', noChangeReason: reason }))
+        .toMatch(/^✅ \*\*Task completed\*\*/);
+      expect(renderLinearFinalStatusComment({ ...base, eventType: 'task_failed', noChangeReason: reason }))
+        .toMatch(/^❌/);
+      expect(renderLinearFinalStatusComment({ ...base, noChangeReason: '  ' })).toMatch(/^✅/);
+    });
+  });
+
   // The dispatcher tests above exercise the renderer indirectly through
   // the full handler stack. These tests call the exported renderer
   // directly to cover edge cases the integration fixtures don't:
