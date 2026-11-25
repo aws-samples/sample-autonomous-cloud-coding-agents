@@ -462,7 +462,7 @@ def _handle_run_agent(step: Step, ctx: StepContext) -> StepOutcome:
     import asyncio
 
     from config import AGENT_WORKSPACE
-    from runner import run_agent
+    from model_retry import run_agent_resilient
 
     # Fail loud rather than run an unguided agent: an empty system prompt means
     # no handler/caller built it. The repo-bound path builds it in
@@ -477,8 +477,9 @@ def _handle_run_agent(step: Step, ctx: StepContext) -> StepOutcome:
         )
 
     cwd = ctx.setup.repo_dir if ctx.setup else AGENT_WORKSPACE
+    # A temporary model API error resumes the session instead of failing the step.
     result = asyncio.run(
-        run_agent(
+        run_agent_resilient(
             ctx.user_prompt,
             ctx.system_prompt,
             ctx.config,

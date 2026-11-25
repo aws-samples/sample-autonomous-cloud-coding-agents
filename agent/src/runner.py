@@ -494,8 +494,13 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
     config: TaskConfig,
     cwd: str = AGENT_WORKSPACE,
     trajectory: _TrajectoryWriter | None = None,
+    resume_session_id: str | None = None,
 ) -> AgentResult:
-    """Invoke the Claude Agent SDK and stream output."""
+    """Invoke the Claude Agent SDK and stream output.
+
+    ``resume_session_id`` continues an earlier SDK session (``model_retry``
+    resumes one after a temporary model API error); None starts a new one.
+    """
     from claude_agent_sdk import (
         AssistantMessage,
         ClaudeAgentOptions,
@@ -601,6 +606,7 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
         setting_sources=_resolve_setting_sources(config),
         hooks=hooks,
         max_budget_usd=config.max_budget_usd,
+        resume=resume_session_id,
         stderr=_on_stderr,
         # An empty dict is the option's default, so it is passed as it is.
         mcp_servers=mcp_servers,

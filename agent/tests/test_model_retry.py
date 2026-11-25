@@ -1,0 +1,142 @@
+"""A temporary model API error resumes the same session with backoff instead of failing the task."""
+
+import asyncio
+from typing import Any
+from unittest.mock import patch
+
+import model_retry
+from models import AgentResult, TaskConfig
+
+BEDROCK_5XX = (
+    "API Error: The system encountered an unexpected error during processing. "
+    "Try your request again."
+)
+
+
+def _config(**kw):
+    base: dict[str, Any] = {
+        "repo_url": "o/r",
+        "task_id": "01TASKTASKTASKTASKTASKTASK",
+        "github_token": "x",
+        "aws_region": "us-east-1",
+        "max_turns": 100,
+        "max_budget_usd": 5.0,
+    }
+    base.update(kw)
+    return TaskConfig(**base)
+
+
+def _res(status="success", error=None, turns=10, cost=0.5, session="sess-1"):
+    return AgentResult(
+        status=status, error=error, num_turns=turns, turns=turns, cost_usd=cost, session_id=session
+    )
+
+
+class _Run:
+    """Stands in for runner.run_agent: hands out results in order, records each call."""
+
+    def __init__(self, results):
+        self.results, self.calls = list(results), []
+
+    async def __call__(self, prompt, system_prompt, config, **kwargs):
+        self.calls.append(
+            {
+                "prompt": prompt,
+                "max_turns": config.max_turns,
+                "max_budget_usd": config.max_budget_usd,
+                **kwargs,
+            }
+        )
+        return self.results.pop(0)
+
+
+def _go(run, delays=(1, 2, 3), config=None):
+    slept = []
+
+    async def sleep(s):
+        slept.append(s)
+
+    with patch.object(model_retry, "_ProgressWriter") as pw:
+        out = asyncio.run(
+            model_retry.run_agent_resilient(
+                "do it", "sys", config or _config(), delays=delays, sleep=sleep, run=run
+            )
+        )
+    return out, slept, pw
+
+
+def test_only_temporary_model_errors_are_retried():
+    assert model_retry.is_transient_model_error(BEDROCK_5XX)
+    for text in (
+        "Throttling: rate exceeded",
+        "ModelStreamErrorException",
+        "overloaded_error",
+        "API Error: 503 Service Unavailable",
+    ):
+        assert model_retry.is_transient_model_error(text), text
+    for text in (
+        "",
+        None,
+        "Bedrock model access denied",
+        "Agent session error (subtype='error_max_turns')",
+        "Temporary model API error after 3 retries: unexpected error during processing",
+    ):
+        assert not model_retry.is_transient_model_error(text), text
+
+
+def test_a_temporary_error_resumes_the_same_session_within_the_remaining_caps():
+    run = _Run([_res("error", BEDROCK_5XX, turns=12, cost=0.4), _res(turns=5, cost=0.2)])
+    out, slept, pw = _go(run)
+    assert out.status == "success" and out.error is None
+    assert slept == [1]
+    assert run.calls[1]["resume_session_id"] == "sess-1"
+    assert run.calls[1]["prompt"] == model_retry.MODEL_RETRY_RESUME_PROMPT
+    assert run.calls[1]["max_turns"] == 88
+    assert abs(run.calls[1]["max_budget_usd"] - 4.6) < 1e-9
+    assert out.num_turns == 17 and abs(out.cost_usd - 0.6) < 1e-9
+    pw.return_value.write_agent_milestone.assert_called_once_with(
+        "model_retry", "attempt=1/3 delay=1s"
+    )
+
+
+def test_the_first_call_is_a_plain_run_agent_call():
+    run = _Run([_res()])
+    _go(run)
+    assert set(run.calls[0]) == {"prompt", "max_turns", "max_budget_usd", "cwd", "trajectory"}
+    assert run.calls[0]["max_turns"] == 100
+
+
+def test_when_the_retries_run_out_the_error_says_temporary():
+    run = _Run([_res("error", BEDROCK_5XX)] * 4)
+    out, slept, _ = _go(run)
+    assert slept == [1, 2, 3] and len(run.calls) == 4
+    assert out.status == "error"
+    assert out.error.startswith("Temporary model API error after 3 retries")
+
+
+def test_a_permanent_error_is_not_retried():
+    run = _Run([_res("error", "Bedrock model access denied")])
+    out, slept, _ = _go(run)
+    assert slept == [] and len(run.calls) == 1
+    assert out.error == "Bedrock model access denied"
+
+
+def test_no_retry_when_turns_or_budget_are_spent():
+    out, slept, _ = _go(_Run([_res("error", BEDROCK_5XX, turns=99)]))
+    assert slept == [] and out.error == BEDROCK_5XX
+    out, slept, _ = _go(_Run([_res("error", BEDROCK_5XX, cost=4.99)]))
+    assert slept == [] and out.error == BEDROCK_5XX
+
+
+def test_an_error_before_any_session_restarts_with_the_original_prompt():
+    run = _Run([_res("error", BEDROCK_5XX, session="", turns=0, cost=0.0), _res()])
+    out, _, _ = _go(run)
+    assert out.status == "success"
+    assert run.calls[1]["prompt"] == "do it" and run.calls[1]["resume_session_id"] is None
+
+
+def test_the_delays_come_from_the_environment(monkeypatch):
+    monkeypatch.setenv("MODEL_RETRY_DELAYS_S", "5, 10")
+    assert model_retry.retry_delays_s() == (5, 10)
+    monkeypatch.delenv("MODEL_RETRY_DELAYS_S")
+    assert model_retry.retry_delays_s() == (15, 60, 120)
