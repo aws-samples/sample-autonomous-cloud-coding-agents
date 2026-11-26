@@ -17,7 +17,7 @@ from policy import Outcome, PolicyEngine
         ("echo x >> .env.local", [".env.local"]),
         ("cmd &> logs/run.env", ["logs/run.env"]),
         ("tee -a creds/credentials.json", ["creds/credentials.json"]),
-        ("cp x .git/hooks/pre-commit", [".git/hooks/pre-commit"]),
+        ("cp x .git/hooks/pre-commit", [".git/hooks/pre-commit", ".git/hooks/pre-commit/x"]),
         ("cp a.env b.env backup/", ["backup/", "backup/a.env", "backup/b.env"]),
         ("mv -t .git/hooks x", [".git/hooks", ".git/hooks/x"]),
         ("dd if=/dev/zero of=db.env bs=1 count=1", ["db.env"]),
@@ -30,6 +30,10 @@ from policy import Outcome, PolicyEngine
         ("echo x > a/../.git/HEAD", [".git/HEAD"]),
         ("bash -c 'echo x > .env'", [".env"]),
         ("FOO=1 sudo tee .env", [".env"]),
+        ("sudo -u app tee .env", [".env"]),
+        ("env -u HOME tee .env", [".env"]),
+        ("time -p tee .env", [".env"]),
+        ("cp -r hooks .git", [".git", ".git/hooks"]),
     ],
 )
 def test_paths_a_command_writes(command, expected):

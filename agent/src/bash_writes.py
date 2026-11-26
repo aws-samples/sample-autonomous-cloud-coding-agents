@@ -32,6 +32,16 @@ import shlex
 _SEPARATORS = frozenset({";", "&&", "||", "|", "&", "|&", "(", ")", ";;"})
 _WRITE_REDIRECTS = frozenset({">", ">>", ">|", "&>", "&>>"})
 _PREFIX_COMMANDS = frozenset({"sudo", "env", "command", "nohup", "time", "exec", "builtin"})
+# Options of the prefix commands that take a value (the next token is not the command).
+_PREFIX_VALUE_OPTIONS = {
+    "sudo": frozenset(
+        {"-u", "--user", "-g", "--group", "-C", "-D", "--chdir", "-h", "--host", "-p"}
+        | {"--prompt", "-r", "--role", "-t", "--type", "-U", "--other-user", "-T"}
+    ),
+    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}),
+    "time": frozenset({"-f", "--format", "-o", "--output"}),
+    "exec": frozenset({"-a"}),
+}
 _SHELLS = frozenset({"bash", "sh", "zsh", "dash"})
 _COPY_COMMANDS = frozenset({"cp", "mv", "install", "ln"})
 # Options of these commands that take a value (the next token is not a path).
@@ -152,9 +162,10 @@ def _strip_prefixes(argv: list[str]) -> list[str]:
     ):
         argv = argv[1:]
     while argv and os.path.basename(argv[0]) in _PREFIX_COMMANDS:
+        takes_value = _PREFIX_VALUE_OPTIONS.get(os.path.basename(argv[0]), frozenset())
         argv = argv[1:]
         while argv and argv[0].startswith("-"):
-            argv = argv[1:]
+            argv = argv[2:] if argv[0] in takes_value else argv[1:]
         while argv and "=" in argv[0] and argv[0].split("=", 1)[0].isidentifier():
             argv = argv[1:]
     return argv
@@ -190,10 +201,9 @@ def _copy_targets(name: str, args: list[str]) -> list[str]:
         return [target_dir, *(os.path.join(target_dir, os.path.basename(s)) for s in operands)]
     if len(operands) < _COPY_MIN_OPERANDS:
         return []
+    # The destination may be an existing directory, which the copy writes into.
     *sources, dest = operands
-    if dest.endswith("/") or len(sources) > 1:
-        return [dest, *(os.path.join(dest, os.path.basename(s)) for s in sources)]
-    return [dest]
+    return [dest, *(os.path.join(dest, os.path.basename(s)) for s in sources)]
 
 
 def _in_place_targets(name: str, args: list[str]) -> list[str]:
