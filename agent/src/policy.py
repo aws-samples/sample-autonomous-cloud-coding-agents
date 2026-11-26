@@ -1365,12 +1365,7 @@ class PolicyEngine:
                 if write_decision == "deny":
                     return ("deny", write_reasons)
 
-        # Bash: evaluate execute_bash with command in context, then every path
-        # the command writes as a write_file, so the file rules (.env and
-        # credentials files, .git internals) apply to a redirect, `tee` or `cp`
-        # as they do to the Write tool. All matches at this tier are kept, so a
-        # soft-deny merges their annotations; nothing here can turn a deny back
-        # into an allow. See bash_writes.py for what is and is not recognised.
+        # Bash: execute_bash, then each path the command writes as a write_file.
         if tool_name == "Bash":
             command = tool_input.get("command", "")
             if command:

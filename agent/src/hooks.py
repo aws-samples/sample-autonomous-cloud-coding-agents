@@ -566,21 +566,17 @@ def _remember_platform_block(engine: Any, decision: Any, tool_name: str, tool_in
     """Record an intentional Cedar deny, so a task that then changes nothing says why.
 
     A fail-closed deny is an engine fault, not a control doing its job, so it is
-    not recorded. Bookkeeping never breaks the hook.
+    not recorded.
     """
     if getattr(decision, "fail_closed", False):
         return
-    rules = ", ".join(getattr(decision, "matching_rule_ids", ()) or ())
+    rules = ", ".join(decision.matching_rule_ids)
     if not rules:
-        m = re.search(r"(?:Hard|Soft)-deny:\s*(\w[\w, ]*)", str(decision.reason or ""))
+        m = re.search(r"(?:Hard|Soft)-deny:\s*(\w[\w, ]*)", decision.reason)
         rules = m.group(1).strip().rstrip(",") if m else "policy"
-    recorder = getattr(engine, "record_platform_block", None)
-    if not callable(recorder):
-        return
-    try:
-        recorder(control="platform policy", rule=rules, what=_blocked_action(tool_name, tool_input))
-    except Exception as e:
-        log("WARN", f"record_platform_block failed: {type(e).__name__}")
+    engine.record_platform_block(
+        control="platform policy", rule=rules, what=_blocked_action(tool_name, tool_input)
+    )
 
 
 async def pre_tool_use_hook(
