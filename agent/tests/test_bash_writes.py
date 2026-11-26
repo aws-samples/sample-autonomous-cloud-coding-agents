@@ -46,7 +46,6 @@ def test_paths_a_command_writes(command, expected):
         'git commit -m "write x > y.env"',
         'echo x > "$F"',
         "echo x > $(mktemp)",
-        "echo 'unbalanced",
     ],
 )
 def test_reads_quoted_text_and_runtime_targets_write_nothing_known(command):
@@ -69,11 +68,26 @@ def test_a_redirect_to_an_env_file_needs_approval_like_the_write_tool(engine):
     assert via_shell.matching_rule_ids == via_tool.matching_rule_ids == ("write_env_files",)
 
 
-@pytest.mark.parametrize("command", ["cp hook.sh .git/hooks/pre-commit", "echo > .git/config"])
+@pytest.mark.parametrize(
+    "command",
+    ["cp hook.sh .git/hooks/pre-commit", "echo > .git/config", "echo $'x\\'y' > .git/config"],
+)
 def test_writing_git_internals_from_the_shell_is_a_hard_deny(engine, command):
     decision = _bash(engine, command)
     assert decision.outcome == Outcome.DENY
     assert "write_git_internals" in decision.reason
+
+
+def test_a_command_shlex_cannot_split_treats_every_word_as_a_target():
+    # Bash runs ANSI-C quoting that shlex rejects; such a command must not read as writing nothing.
+    assert ".env" in bash_written_paths("echo $'it\\'s' > .env")
+    assert bash_written_paths("echo 'unbalanced") == ["echo", "unbalanced"]
+
+
+def test_an_unsplittable_write_to_an_env_file_still_needs_approval(engine):
+    decision = _bash(engine, "printf %s $'a\\'b' > .env")
+    assert decision.outcome == Outcome.REQUIRE_APPROVAL
+    assert decision.matching_rule_ids == ("write_env_files",)
 
 
 def test_tee_into_a_credentials_file_needs_approval(engine):

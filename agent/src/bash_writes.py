@@ -25,6 +25,7 @@ This is a heuristic over the command text, not a sandbox:
 from __future__ import annotations
 
 import os
+import re
 import shlex
 
 _SEPARATORS = frozenset({";", "&&", "||", "|", "&", "|&", "(", ")", ";;"})
@@ -68,13 +69,23 @@ def _dynamic(token: str) -> bool:
     return "$" in token or "`" in token
 
 
-def _tokens(command: str) -> list[str] | None:
+_ROUGH_SPLIT = re.compile(r"[\s;&|()<>]+")
+
+
+def _tokens(command: str) -> tuple[list[str], bool]:
+    """The command's tokens, and whether shlex read them exactly.
+
+    Bash accepts commands shlex rejects (ANSI-C quoting such as ``$'it\\'s'``).
+    Such a command must not read as writing nothing, so its rough words come back
+    unparsed and the caller treats every one as a possible target.
+    """
     lexer = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     try:
-        return list(lexer)
+        return list(lexer), True
     except ValueError:
-        return None
+        words = (w.strip("'\"$") for w in _ROUGH_SPLIT.split(command))
+        return [w for w in words if w], False
 
 
 def _segments(tokens: list[str]) -> list[tuple[list[str], list[str]]]:
@@ -185,9 +196,9 @@ def _command_targets(argv: list[str], depth: int) -> list[str]:
 
 
 def _written(command: str, depth: int) -> list[str]:
-    tokens = _tokens(command)
-    if tokens is None:
-        return []
+    tokens, exact = _tokens(command)
+    if not exact:
+        return tokens
     found: list[str] = []
     cwd = ""
     for raw, redirects in _segments(tokens):
