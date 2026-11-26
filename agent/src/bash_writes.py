@@ -15,7 +15,8 @@ This is a heuristic over the command text, not a sandbox:
   commands joined with ``;``, ``&&``, ``||``, ``|``, ``&``, newlines or
   parentheses; quoted paths; ``sudo`` / ``env`` / ``command`` / ``nohup`` /
   ``time`` prefixes and leading ``VAR=value`` assignments; ``bash -c`` /
-  ``sh -c`` scripts; ``cd DIR`` before a relative path; ``..`` segments.
+  ``sh -c`` scripts and heredocs a shell reads; ``cd DIR`` before a relative
+  path; ``..`` segments. Any other heredoc body is input, not commands.
 - Not covered: a target built at run time (``> "$F"``, ``$(...)``, backticks)
   is not guessed at, and neither are writes by other programs (an editor, a
   script, ``git``, a package manager). Unbalanced quotes yield no paths: bash
@@ -70,6 +71,40 @@ def _dynamic(token: str) -> bool:
 
 
 _ROUGH_SPLIT = re.compile(r"[\s;&|()<>]+")
+_HEREDOC = re.compile(r"(?<!<)<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+
+
+def _split_heredocs(command: str) -> tuple[str, list[str]]:
+    """The command without its heredoc bodies, and the bodies a shell reads as a script.
+
+    A body is the command's input, not commands. A body without its closing line is
+    kept as commands.
+    """
+    lines = command.split("\n")
+    kept: list[str] = []
+    scripts: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        kept.append(line)
+        i += 1
+        for match in _HEREDOC.finditer(line):
+            dash, _, delimiter = match.groups()
+            end = next(
+                (
+                    j
+                    for j in range(i, len(lines))
+                    if (lines[j].lstrip("\t") if dash else lines[j]) == delimiter
+                ),
+                None,
+            )
+            if end is None:
+                break
+            reader = _strip_prefixes(re.split(r"[;&|()]", line[: match.start()])[-1].split())
+            if reader and os.path.basename(reader[0]) in _SHELLS:
+                scripts.append("\n".join(lines[i:end]))
+            i = end + 1
+    return "\n".join(kept), scripts
 
 
 def _tokens(command: str) -> tuple[list[str], bool]:
@@ -196,10 +231,11 @@ def _command_targets(argv: list[str], depth: int) -> list[str]:
 
 
 def _written(command: str, depth: int) -> list[str]:
+    command, scripts = _split_heredocs(command)
+    found = [p for script in scripts for p in _written(script, depth + 1)]
     tokens, exact = _tokens(command)
     if not exact:
-        return tokens
-    found: list[str] = []
+        return found + tokens
     cwd = ""
     for raw, redirects in _segments(tokens):
         argv = _strip_prefixes(raw)

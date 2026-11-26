@@ -101,6 +101,25 @@ def test_reads_and_ordinary_writes_stay_allowed(engine, command):
     assert _bash(engine, command).outcome == Outcome.ALLOW
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat > docs/hooks.md <<'EOF'\nThe hook goes to .git/hooks/pre-commit. Don't edit it.\nEOF",
+        "cat > docs/setup.md <<EOF\ncp scripts/pre-commit .git/hooks/\nEOF",
+        "git commit -m \"$(cat <<'EOF'\nfix: don't touch .git/config\nEOF\n)\"",
+    ],
+)
+def test_a_heredoc_body_is_text_not_commands(engine, command):
+    assert _bash(engine, command).outcome == Outcome.ALLOW
+
+
+def test_a_heredoc_fed_to_a_shell_is_a_script(engine):
+    decision = _bash(engine, "bash <<'EOF'\necho x > .git/config\nEOF\necho done > out.txt")
+    assert decision.outcome == Outcome.DENY
+    assert bash_written_paths("sudo sh -s <<EOF\necho x > .env\nEOF") == [".env"]
+    assert bash_written_paths("cat > a.md <<EOF\nx\nEOF\necho > .env") == ["a.md", ".env"]
+
+
 def test_a_command_rule_and_a_file_rule_both_count(engine):
     decision = _bash(engine, "git push --force origin feature > push.env")
     assert decision.outcome == Outcome.REQUIRE_APPROVAL
