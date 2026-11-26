@@ -386,6 +386,9 @@ class AgentResult(BaseModel):
     platform_blocks: list[dict] = Field(default_factory=list)
     # Approval gates opened so far this task, which seed a resumed run's engine.
     approval_gate_count: int = 0
+    # Approval scopes in force at the end of the run (pre-approvals plus scopes a
+    # person granted, such as "Approve for this task"), which seed a resumed run.
+    approval_scopes: list[str] = Field(default_factory=list)
 
 
 class TaskResult(BaseModel):

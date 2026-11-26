@@ -165,6 +165,8 @@ async def run_agent_resilient(
                 "max_turns": left_turns,
                 "max_budget_usd": left_budget,
                 "initial_approval_gate_count": result.approval_gate_count,
+                # Scopes granted during the run would be lost with the old engine.
+                "initial_approvals": result.approval_scopes or list(config.initial_approvals),
             }
         )
         nxt = await run(

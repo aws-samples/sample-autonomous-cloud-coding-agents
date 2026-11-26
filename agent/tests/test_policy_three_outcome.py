@@ -203,6 +203,13 @@ class TestEvaluateToolUseFailClosed:
 
 
 class TestApprovalAllowlist:
+    def test_scopes_lists_initial_and_granted_scopes_once_each(self):
+        allowlist = ApprovalAllowlist(["tool_type:Read"])
+        allowlist.add(" rule:write_env_files ")
+        allowlist.add("tool_type:Read")
+        assert allowlist.scopes == ("tool_type:Read", "rule:write_env_files")
+        assert ApprovalAllowlist(list(allowlist.scopes)).rule_ids == allowlist.rule_ids
+
     def test_empty_allowlist_matches_nothing(self):
         al = ApprovalAllowlist()
         assert al.matches("Read", {"file_path": "a.py"}) is False

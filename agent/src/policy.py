@@ -300,6 +300,7 @@ class ApprovalAllowlist:
         self._rule_ids: set[str] = set()
         self._bash_patterns: list[str] = []
         self._write_path_patterns: list[str] = []
+        self._scopes: list[str] = []
 
         for scope in initial_scopes or []:
             self.add(scope)
@@ -318,6 +319,16 @@ class ApprovalAllowlist:
         (§5.5 finding #15).
         """
         normalized = scope.strip()
+        self._install(normalized, scope)
+        if normalized not in self._scopes:
+            self._scopes.append(normalized)
+
+    @property
+    def scopes(self) -> tuple[str, ...]:
+        """Every scope installed so far (initial and granted at runtime), in order."""
+        return tuple(self._scopes)
+
+    def _install(self, normalized: str, scope: str) -> None:
         if normalized == "all_session":
             self._all_session = True
             return
