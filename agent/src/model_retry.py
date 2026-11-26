@@ -160,7 +160,13 @@ async def run_agent_resilient(
         )
         _write_retry_milestone(config, attempt, len(delays), delay)
         await sleep(delay)
-        capped = config.model_copy(update={"max_turns": left_turns, "max_budget_usd": left_budget})
+        capped = config.model_copy(
+            update={
+                "max_turns": left_turns,
+                "max_budget_usd": left_budget,
+                "initial_approval_gate_count": result.approval_gate_count,
+            }
+        )
         nxt = await run(
             MODEL_RETRY_RESUME_PROMPT if result.session_id else prompt,
             system_prompt,

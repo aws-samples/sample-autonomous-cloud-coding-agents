@@ -900,4 +900,5 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
 
     result.denied_approvals = list(getattr(_policy_engine, "denied_approvals", None) or [])
     result.platform_blocks = list(getattr(_policy_engine, "platform_blocks", None) or [])
+    result.approval_gate_count = getattr(_policy_engine, "approval_gate_count", 0)
     return result

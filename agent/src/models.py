@@ -384,6 +384,8 @@ class AgentResult(BaseModel):
     # that then delivers nothing ended as asked, not with lost work.
     denied_approvals: list[dict] = Field(default_factory=list)
     platform_blocks: list[dict] = Field(default_factory=list)
+    # Approval gates opened so far this task, which seed a resumed run's engine.
+    approval_gate_count: int = 0
 
 
 class TaskResult(BaseModel):

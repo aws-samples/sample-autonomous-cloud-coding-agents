@@ -140,3 +140,17 @@ def test_the_delays_come_from_the_environment(monkeypatch):
     assert model_retry.retry_delays_s() == (5, 10)
     monkeypatch.delenv("MODEL_RETRY_DELAYS_S")
     assert model_retry.retry_delays_s() == (15, 60, 120)
+
+
+def test_a_resumed_run_keeps_the_approval_gates_already_opened():
+    first = _res(status="error", error=BEDROCK_5XX)
+    first.approval_gate_count = 7
+    run = _Run([first, _res()])
+    seeded = []
+
+    async def recording(prompt, system_prompt, config, **kwargs):
+        seeded.append(config.initial_approval_gate_count)
+        return await run(prompt, system_prompt, config, **kwargs)
+
+    _go(recording, config=_config(initial_approval_gate_count=2))
+    assert seeded == [2, 7]
