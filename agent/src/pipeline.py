@@ -897,12 +897,39 @@ def blocked_no_change_reason(blocks: list[dict], result_text: str) -> str:
     return f"{head}. {first}" if first else f"{head}."
 
 
+def _workspace_changed(repo_dir: str, base_branch: str) -> bool:
+    """True when the clone differs from ``origin/<base_branch>``: a local commit, or
+    a tracked or untracked change. A git failure counts as a change."""
+    try:
+        ahead = subprocess.run(
+            ["git", "rev-list", "--count", f"origin/{base_branch}..HEAD"],
+            cwd=repo_dir,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        status = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=repo_dir,
+            capture_output=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return (
+        ahead.returncode != 0
+        or ahead.stdout.strip() != "0"
+        or status.returncode != 0
+        or bool(status.stdout.strip())
+    )
+
+
 def controlled_no_change_reason(
     agent_result: AgentResult,
     *,
     overall_status: str,
     pr_url: str | None,
-    commit_landed: bool,
+    changed: bool,
     needs_input: bool = False,
 ) -> str:
     """Why a successful run that shipped nothing changed nothing on purpose, or "".
@@ -911,9 +938,11 @@ def controlled_no_change_reason(
     agent then (correctly) stopped instead of working around it. That run ended as
     asked: the delivery gate must not report it as lost work. A denial wins over a
     block, since a person's decision is the more specific reason. A run that held
-    to ask a question has its own reply (the question), so it gets none.
+    to ask a question has its own reply (the question), so it gets none. ``changed``
+    is True when a commit landed or the clone holds work that did not: that work
+    was lost, whatever stopped the agent.
     """
-    if needs_input or overall_status != "success" or pr_url or commit_landed:
+    if needs_input or overall_status != "success" or pr_url or changed:
         return ""
     text = agent_result.result_text or ""
     return declined_no_change_reason(
@@ -1861,7 +1890,8 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
                 agent_result,
                 overall_status=overall_status,
                 pr_url=pr_url,
-                commit_landed=commit_landed,
+                changed=commit_landed
+                or (not pr_url and _workspace_changed(setup.repo_dir, setup.default_branch)),
                 needs_input=needs_input,
             )
             overall_status, result_error = _apply_delivery_gate(

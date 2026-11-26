@@ -9,10 +9,12 @@ agent then (correctly) did not work around.
 from __future__ import annotations
 
 import asyncio
+import subprocess
 
 from models import AgentResult
 from pipeline import (
     _apply_delivery_gate,
+    _workspace_changed,
     blocked_no_change_reason,
     controlled_no_change_reason,
     declined_no_change_reason,
@@ -89,19 +91,17 @@ def test_a_denial_wins_over_a_block_and_only_an_unshipped_success_counts():
         r: AgentResult = result,
         status: str = "success",
         pr: str | None = None,
-        commit: bool = False,
+        changed: bool = False,
     ) -> str:
-        return controlled_no_change_reason(
-            r, overall_status=status, pr_url=pr, commit_landed=commit
-        )
+        return controlled_no_change_reason(r, overall_status=status, pr_url=pr, changed=changed)
 
     assert reason().startswith("No change made: deleting `x` was denied")
     assert reason(pr="https://x/pull/1") == ""
-    assert reason(commit=True) == ""
+    assert reason(changed=True) == ""
     assert reason(status="error") == ""
     assert reason(AgentResult(status="success")) == ""
     held = controlled_no_change_reason(
-        result, overall_status="success", pr_url=None, commit_landed=False, needs_input=True
+        result, overall_status="success", pr_url=None, changed=False, needs_input=True
     )
     assert held == ""
 
@@ -112,6 +112,28 @@ def test_the_delivery_gate_lets_a_controlled_no_change_complete():
     assert status == "error" and "deliverable=lost" in (error or "")
     # A commit that reached the branch is still a lost PR, whatever the reason.
     assert _gate("No change made: …", commit_landed=True)[0] == "error"
+
+
+def _git(repo, *args: str) -> None:
+    identity = ["-c", "user.name=t", "-c", "user.email=t@e"]
+    subprocess.run(["git", *identity, *args], cwd=repo, check=True, capture_output=True)
+
+
+def test_work_left_in_the_clone_is_a_change(tmp_path):
+    origin, repo = tmp_path / "origin.git", tmp_path / "repo"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    _git(tmp_path, "clone", "-q", str(origin), str(repo))
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "b")
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "checkout", "-qb", "bgagent/t")
+    assert not _workspace_changed(str(repo), "main")
+    (repo / "new.py").write_text("x")
+    assert _workspace_changed(str(repo), "main")
+    _git(repo, "add", "new.py")
+    _git(repo, "commit", "-q", "-m", "work")
+    # Committed but never pushed: the work exists only in this container.
+    assert _workspace_changed(str(repo), "main")
+    assert _workspace_changed(str(tmp_path / "missing"), "main")
 
 
 def test_the_engine_keeps_denials_after_the_turn_queue_is_drained():
