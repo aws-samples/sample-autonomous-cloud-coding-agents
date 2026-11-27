@@ -366,6 +366,9 @@ class AgentResult(BaseModel):
     cost_usd: float | None = None
     session_id: str = ""
     error: str | None = None
+    # HTTP status of the model call that ended the run on an error
+    # (`ResultMessage.api_error_status`), when the CLI sent one.
+    api_error_status: int | None = None
     usage: TokenUsage | None = None
     # The agent's final result text (ResultMessage.result on success). For a
     # repo-less knowledge task this IS the deliverable that deliver_artifact

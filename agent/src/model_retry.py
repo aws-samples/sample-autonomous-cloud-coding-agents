@@ -25,7 +25,8 @@ if TYPE_CHECKING:
 
     from models import AgentResult, TaskConfig
 
-#: Lower-cased substrings of SDK/Bedrock errors that are temporary.
+#: Lower-cased substrings of SDK/Bedrock errors that are temporary, for a failure
+#: the CLI reports without an HTTP status (a timeout or a dropped connection).
 _TRANSIENT_MODEL_ERROR_SIGNATURES: tuple[str, ...] = (
     "unexpected error during processing",
     "try your request again",
@@ -41,6 +42,15 @@ _TRANSIENT_MODEL_ERROR_SIGNATURES: tuple[str, ...] = (
     "connection reset",
     "connection aborted",
     "read timed out",
+    # The CLI's own wording ("API Error: Request timed out.").
+    "request timed out",
+    "connection error",
+    "connection dropped",
+    "connection lost",
+    "econnreset",
+    "no response from api",
+    "temporarily unavailable",
+    "temporarily limiting requests",
     "api error: 500",
     "api error: 502",
     "api error: 503",
@@ -65,11 +75,22 @@ def retry_delays_s() -> tuple[int, ...]:
     return tuple(int(x) for x in raw.split(",") if x.strip())
 
 
-def is_transient_model_error(text: str | None) -> bool:
-    """True when an agent-run error is a temporary model/API failure worth retrying."""
+_TRANSIENT_HTTP_STATUSES = frozenset({408, 429})
+_FIRST_SERVER_ERROR = 500
+
+
+def is_transient_model_error(text: str | None, status: int | None = None) -> bool:
+    """True when an agent-run error is a temporary model/API failure worth retrying.
+
+    ``status`` is the HTTP status of the failed call (``ResultMessage.api_error_status``).
+    When the CLI sent one it decides: a timeout, a throttle and any 5xx are temporary.
+    Otherwise the error text is matched.
+    """
     low = (text or "").lower()
-    if not low or low.startswith(TRANSIENT_MODEL_ERROR_PREFIX.lower()):
+    if low.startswith(TRANSIENT_MODEL_ERROR_PREFIX.lower()):
         return False  # already retried and reported as such
+    if status is not None:
+        return status in _TRANSIENT_HTTP_STATUSES or status >= _FIRST_SERVER_ERROR
     return any(sig in low for sig in _TRANSIENT_MODEL_ERROR_SIGNATURES)
 
 
@@ -151,7 +172,7 @@ async def run_agent_resilient(
     attempt = 0
     while (
         result.status == "error"
-        and is_transient_model_error(result.error)
+        and is_transient_model_error(result.error, result.api_error_status)
         and attempt < len(delays)
     ):
         caps = _remaining_caps(config, result)
@@ -187,7 +208,11 @@ async def run_agent_resilient(
             resume_session_id=resume,
         )
         result = merge_agent_results(result, nxt, resumed=resume is not None)
-    if result.status == "error" and attempt and is_transient_model_error(result.error):
+    if (
+        result.status == "error"
+        and attempt
+        and is_transient_model_error(result.error, result.api_error_status)
+    ):
         retries = "retry" if attempt == 1 else "retries"
         result.error = (
             f"{TRANSIENT_MODEL_ERROR_PREFIX} after {attempt} {retries}: "

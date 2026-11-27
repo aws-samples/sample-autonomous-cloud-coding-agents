@@ -755,6 +755,7 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
                     log("ERROR", err_text)
                     result.error = err_text
                     result.status = "error"
+                    result.api_error_status = getattr(message, "api_error_status", None)
                 elif subtype == "error" and err_payload:
                     result.error = str(err_payload)
                     log("ERROR", result.error)

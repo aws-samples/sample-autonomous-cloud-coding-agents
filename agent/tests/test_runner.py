@@ -974,6 +974,16 @@ class TestErrorResult:
         # pipeline._resolve_overall_task_status on the subtype in it.
         assert run.result.error == "Agent session error (subtype='error_max_turns')"
 
+    def test_the_http_status_of_a_failed_model_call_is_kept(self, monkeypatch):
+        # model_retry decides by it whether the failure is temporary.
+        run = _run_agent(
+            monkeypatch,
+            _result(is_error=True, result="API Error: Overloaded", api_error_status=529),
+        )
+
+        assert run.result.status == "error"
+        assert run.result.api_error_status == 529
+
     def test_several_reasons_are_all_kept(self, monkeypatch):
         run = _run_agent(
             monkeypatch,

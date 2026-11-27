@@ -96,6 +96,40 @@ def test_only_temporary_model_errors_are_retried():
         assert not model_retry.is_transient_model_error(text), text
 
 
+def test_the_cli_wording_of_connection_errors_is_temporary():
+    for text in (
+        "API Error: Request timed out.",
+        "API Error: Connection dropped (ECONNRESET)",
+        "API Error: Connection error.",
+        "API Error: Connection lost",
+        "API Error: No response from API",
+        "API Error: The API is temporarily unavailable",
+        "API Error: Server is temporarily limiting requests (not your usage limit)",
+    ):
+        assert model_retry.is_transient_model_error(text), text
+
+
+def test_the_http_status_of_the_failed_call_decides_when_the_cli_sent_one():
+    assert model_retry.is_transient_model_error("API Error: something new", status=529)
+    assert model_retry.is_transient_model_error("API Error: something new", status=429)
+    assert model_retry.is_transient_model_error("API Error: something new", status=500)
+    assert not model_retry.is_transient_model_error(
+        "API Error: 400 orphaned tool_result in conversation history. Try your request again.",
+        status=400,
+    )
+    assert not model_retry.is_transient_model_error(
+        "Temporary model API error after 3 retries: x", status=503
+    )
+
+
+def test_a_failed_call_with_a_temporary_status_is_resumed():
+    first = _res("error", "API Error: something new")
+    first.api_error_status = 529
+    run = _Run([first, _res()])
+    out, slept, _ = _go(run)
+    assert out.status == "success" and slept == [1]
+
+
 def test_a_temporary_error_resumes_the_same_session_within_the_remaining_caps():
     run = _Run([_res("error", BEDROCK_5XX, turns=12, cost=0.4), _res(turns=5, cost=0.2)])
     out, slept, pw = _go(run)
