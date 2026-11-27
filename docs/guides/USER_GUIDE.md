@@ -1179,6 +1179,8 @@ The error is "No change was delivered" (`deliverable=lost` in the `error_message
 
 There is one exception: a task that changed nothing because someone stopped it. If you denied an approval the agent needed, or a Cedar hard-deny rule blocked what it tried, and the agent then stopped instead of working around it, the task ends `COMPLETED`. Its final comment reads **No change made**, names what was denied or blocked and the rule, and quotes the agent's own first sentence (`no_change_reason` on the task record).
 
+An approval request that nobody answered before it timed out is not such a stop. The call is refused, and a task that then changes nothing ends `FAILED` with "No change was delivered", so that a retry asks again.
+
 Terminal states: `COMPLETED`, `FAILED`, `CANCELLED`, `TIMED_OUT`. `AWAITING_APPROVAL` is not terminal — a decision (or an approval-timeout) always flips it back to `RUNNING` or onto a terminal state.
 
 Task records in terminal states are automatically deleted after 90 days (configurable via `taskRetentionDays`).

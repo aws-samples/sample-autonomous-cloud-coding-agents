@@ -206,3 +206,17 @@ def test_the_agents_sentence_is_screened_before_it_is_cut():
     text = f"{'word ' * 54}postgres://admin:{HIDDEN}@db.internal/app done."
     reason = blocked_no_change_reason([{"control": "c", "rule": "r", "what": "x"}], text)
     assert HIDDEN[:6] not in reason
+
+
+def test_a_repeat_of_an_unanswered_approval_is_not_a_platform_block():
+    from hooks import pre_tool_use_hook
+    from policy import _sha256_tool_input
+
+    engine = PolicyEngine(task_type="new_task", repo="owner/repo")
+    tool_input = {"command": "git push --force origin feature"}
+    engine.recent_decisions.record("Bash", _sha256_tool_input(tool_input), "TIMED_OUT", "")
+    result = asyncio.run(
+        pre_tool_use_hook(_hook_input("Bash", tool_input), "t3", {}, engine=engine)
+    )
+    assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert engine.platform_blocks == []

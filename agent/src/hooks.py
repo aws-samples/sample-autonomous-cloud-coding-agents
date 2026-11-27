@@ -566,9 +566,12 @@ def _remember_platform_block(engine: Any, decision: Any, tool_name: str, tool_in
     """Record an intentional Cedar deny, so a task that then changes nothing says why.
 
     A fail-closed deny is an engine fault, not a control doing its job, so it is
-    not recorded.
+    not recorded. Neither is a deny from the recent-decision cache: it repeats an
+    approval request that a person denied (kept as a denial) or that nobody
+    answered. An unanswered request is no decision, so a task that then changes
+    nothing still fails as delivering nothing, and a retry can ask again.
     """
-    if getattr(decision, "fail_closed", False):
+    if getattr(decision, "fail_closed", False) or decision.cache_hit_metadata is not None:
         return
     rules = ", ".join(decision.matching_rule_ids)
     if not rules:
