@@ -3599,6 +3599,47 @@ class TestTimeoutCapping:
 # --- permissionDecisionReason sanitization -------------------------------
 
 
+class TestDeniedApprovalReport:
+    """A denied approval is kept for the task's end, named by the action a person
+    denied and the reason that person gave."""
+
+    def test_the_report_names_the_action_and_the_persons_reason(
+        self, fake_task_state, progress, engine_with_soft_gate, monkeypatch
+    ):
+        from models import AgentResult
+        from pipeline import controlled_no_change_reason
+
+        _fast_poll(monkeypatch)
+        _prime_approval(
+            fake_task_state,
+            {"status": "DENIED", "deny_reason": "not today", "decided_at": "t1"},
+        )
+        _run(
+            pre_tool_use_hook(
+                _hook_input(command="echo foo > out.txt"),
+                "tu-1",
+                {},
+                engine=engine_with_soft_gate,
+                task_id="01KTASK",
+                user_id="u-1",
+                progress=progress,
+                task_state_module=fake_task_state,
+            )
+        )
+
+        result = AgentResult(
+            status="success",
+            result_text="I left out.txt alone.",
+            denied_approvals=engine_with_soft_gate.denied_approvals,
+        )
+        assert controlled_no_change_reason(
+            result, overall_status="success", pr_url=None, changed=False
+        ) == (
+            "No change made: Bash `echo foo > out.txt` was denied (not today). "
+            "I left out.txt alone."
+        )
+
+
 class TestPermissionDecisionReasonSanitization:
     STOP_LANGUAGE = (
         ". Do NOT retry this class of action with trivial variations; "

@@ -1096,7 +1096,7 @@ async def _handle_require_approval(  # noqa: C901 -- 24, down from 35 when the c
             request_id=request_id,
             reason=outcome.get("reason", ""),
             decided_at=outcome.get("decided_at"),
-            what=str(row.get("reason", "")),
+            what=_blocked_action(tool_name, tool_input),
         )
         _try_progress(
             progress,

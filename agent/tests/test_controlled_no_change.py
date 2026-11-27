@@ -47,24 +47,20 @@ def test_a_denial_names_what_was_denied_why_and_what_the_agent_did():
     denials = [
         {
             "request_id": "r1",
-            "what": f"Allow rewriting the existing test {SPEC} (1 line(s))? "
-            "[Soft-deny: modify_existing_test]",
+            "what": f"Write {SPEC}",
             "reason": "— we don't delete tests to make CI green.",
         }
     ]
     assert declined_no_change_reason(denials, AGENT_TEXT) == (
-        f"No change made: rewriting the existing test {SPEC} was denied "
+        f"No change made: Write {SPEC} was denied "
         "(we don't delete tests to make CI green.). "
         "The reviewer denied deleting the spec, so I left it in place."
     )
 
 
-def test_an_edit_question_without_a_reason_or_agent_text():
-    what = (
-        "Allow changing the existing test `a/test_x.py`? (replaces 2 line(s) with 2) [Soft-deny: x]"
-    )
-    assert declined_no_change_reason([{"what": what, "reason": ""}], "") == (
-        "No change made: changing the existing test `a/test_x.py` was denied."
+def test_a_denial_without_a_reason_or_agent_text():
+    assert declined_no_change_reason([{"what": "Edit `a/test_x.py`", "reason": ""}], "") == (
+        "No change made: Edit `a/test_x.py` was denied."
     )
 
 
@@ -83,7 +79,7 @@ def test_a_denial_wins_over_a_block_and_only_an_unshipped_success_counts():
     result = AgentResult(
         status="success",
         result_text="Stopped.",
-        denied_approvals=[{"what": "Allow deleting `x`?", "reason": "no"}],
+        denied_approvals=[{"what": "Bash `rm x`", "reason": "no"}],
         platform_blocks=[{"control": "platform policy", "rule": "r", "what": "Bash `rm`"}],
     )
 
@@ -95,7 +91,7 @@ def test_a_denial_wins_over_a_block_and_only_an_unshipped_success_counts():
     ) -> str:
         return controlled_no_change_reason(r, overall_status=status, pr_url=pr, changed=changed)
 
-    assert reason().startswith("No change made: deleting `x` was denied")
+    assert reason().startswith("No change made: Bash `rm x` was denied")
     assert reason(pr="https://x/pull/1") == ""
     assert reason(changed=True) == ""
     assert reason(status="error") == ""

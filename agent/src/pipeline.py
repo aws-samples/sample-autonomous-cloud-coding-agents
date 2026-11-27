@@ -864,17 +864,14 @@ def declined_no_change_reason(denials: list[dict], result_text: str) -> str:
     """ "No change made: …" for a task that changed nothing because a person denied
     what it needed ("" when nothing was denied).
 
-    ``what`` is the approval row's question ("Allow rewriting the existing test `x`
-    (1 line(s))? [Soft-deny: rule]"); it becomes a phrase ("rewriting the existing
-    test `x`"). The agent's own first sentence says what it did instead.
+    ``what`` is the denied action ("Bash `git push --force`", "Write `x`") and
+    ``reason`` the person's reason. The agent's own first sentence says what it
+    did instead.
     """
     if not denials:
         return ""
     last = denials[-1]
-    what = re.sub(r"\s*\[(?:Soft|Hard)-deny:[^\]]*\]\s*$", "", str(last.get("what") or "")).strip()
-    what = re.sub(r"^Allow\s+", "", what)
-    what = re.sub(r"\s*\(\d+ line\(s\)\)", "", what)
-    what = re.sub(r"\s*\(replaces \d+ line\(s\) with \d+\)", "", what).rstrip("? ").strip()
+    what = str(last.get("what") or "").strip()
     why = str(last.get("reason") or "").strip().lstrip("\u2014\u2013-:, ").strip()
     asked = what or "what it asked for"
     head = f"No change made: {asked} was denied" + (f" ({why})" if why else "")
