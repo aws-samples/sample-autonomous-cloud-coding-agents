@@ -897,15 +897,22 @@ def blocked_no_change_reason(blocks: list[dict], result_text: str) -> str:
     return f"{head}. {first}" if first else f"{head}."
 
 
-def _workspace_changed(repo_dir: str, base_branch: str) -> bool:
-    """True when the clone differs from ``origin/<base_branch>``: a local commit, or
-    a tracked or untracked change. A git failure counts as a change."""
+def _workspace_changed(repo_dir: str) -> bool:
+    """True when the clone holds work that is not on origin: a commit on HEAD or on
+    any local branch that no origin branch has, a stash, or a tracked or untracked
+    change. A git failure counts as a change."""
     try:
         ahead = subprocess.run(
-            ["git", "rev-list", "--count", f"origin/{base_branch}..HEAD"],
+            ["git", "rev-list", "--count", "HEAD", "--branches", "--not", "--remotes=origin"],
             cwd=repo_dir,
             capture_output=True,
             text=True,
+            timeout=60,
+        )
+        stash = subprocess.run(
+            ["git", "stash", "list"],
+            cwd=repo_dir,
+            capture_output=True,
             timeout=60,
         )
         status = subprocess.run(
@@ -919,6 +926,8 @@ def _workspace_changed(repo_dir: str, base_branch: str) -> bool:
     return (
         ahead.returncode != 0
         or ahead.stdout.strip() != "0"
+        or stash.returncode != 0
+        or bool(stash.stdout.strip())
         or status.returncode != 0
         or bool(status.stdout.strip())
     )
@@ -1890,8 +1899,7 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
                 agent_result,
                 overall_status=overall_status,
                 pr_url=pr_url,
-                changed=commit_landed
-                or (not pr_url and _workspace_changed(setup.repo_dir, setup.default_branch)),
+                changed=commit_landed or (not pr_url and _workspace_changed(setup.repo_dir)),
                 needs_input=needs_input,
             )
             overall_status, result_error = _apply_delivery_gate(

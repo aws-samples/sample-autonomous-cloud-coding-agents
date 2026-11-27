@@ -122,14 +122,47 @@ def test_work_left_in_the_clone_is_a_change(tmp_path):
     _git(repo, "commit", "-q", "--allow-empty", "-m", "b")
     _git(repo, "push", "-q", "origin", "main")
     _git(repo, "checkout", "-qb", "bgagent/t")
-    assert not _workspace_changed(str(repo), "main")
+    assert not _workspace_changed(str(repo))
     (repo / "new.py").write_text("x")
-    assert _workspace_changed(str(repo), "main")
+    assert _workspace_changed(str(repo))
     _git(repo, "add", "new.py")
     _git(repo, "commit", "-q", "-m", "work")
     # Committed but never pushed: the work exists only in this container.
-    assert _workspace_changed(str(repo), "main")
-    assert _workspace_changed(str(tmp_path / "missing"), "main")
+    assert _workspace_changed(str(repo))
+    assert _workspace_changed(str(tmp_path / "missing"))
+
+
+def _clone_on_task_branch(tmp_path):
+    origin, repo = tmp_path / "origin.git", tmp_path / "repo"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    _git(tmp_path, "clone", "-q", str(origin), str(repo))
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "b")
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "checkout", "-qb", "bgagent/t")
+    assert not _workspace_changed(str(repo))
+    return repo
+
+
+def test_a_commit_on_another_local_branch_is_a_change(tmp_path):
+    repo = _clone_on_task_branch(tmp_path)
+    _git(repo, "checkout", "-qb", "side")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "work")
+    _git(repo, "checkout", "-q", "bgagent/t")
+    assert _workspace_changed(str(repo))
+
+
+def test_a_commit_behind_a_detached_head_is_a_change(tmp_path):
+    repo = _clone_on_task_branch(tmp_path)
+    _git(repo, "checkout", "-q", "--detach")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "work")
+    assert _workspace_changed(str(repo))
+
+
+def test_a_stash_is_a_change(tmp_path):
+    repo = _clone_on_task_branch(tmp_path)
+    (repo / "new.py").write_text("x")
+    _git(repo, "stash", "-q", "-u")
+    assert _workspace_changed(str(repo))
 
 
 def test_the_engine_keeps_denials_after_the_turn_queue_is_drained():
