@@ -549,6 +549,14 @@ def _redaction_marker_denial(
 
 
 _BLOCKED_TARGET_MAX = 80
+# Ends the reason the model gets for a request a person denied. It says what
+# the "Platform controls" rule of the system prompt (prompts/base.py) says.
+DENY_STOP_LANGUAGE = (
+    ". Do NOT retry this action or disguise it with variations; the same rule "
+    "will fast-deny subsequent attempts. Then carry on with the work this denial "
+    "does not cover. If the task cannot be finished without it, push what you "
+    "have and say what was denied."
+)
 
 
 def _blocked_action(tool_name: str, tool_input: Any) -> str:
@@ -1150,12 +1158,7 @@ async def _handle_require_approval(  # noqa: C901 -- 24, down from 35 when the c
             else ""
         )
         prefix = "AUTHORITATIVE DENY from human reviewer: "
-        stop_language = (
-            ". Do NOT retry this class of action with trivial variations; "
-            "the same rule will fast-deny subsequent attempts. Find an "
-            "alternative task strategy or report back to the user explaining "
-            "why progress is blocked."
-        )
+        stop_language = DENY_STOP_LANGUAGE
         # ``_deny_response`` cuts the text at PERMISSION_REASON_MAX. That cut must not fall in the
         # stop-language. ANSI is stripped before the cut here. No strip recognises half a sequence.
         room = PERMISSION_REASON_MAX - len(prefix) - len(stop_language)

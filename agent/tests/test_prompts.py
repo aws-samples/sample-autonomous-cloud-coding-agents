@@ -109,8 +109,29 @@ class TestPlatformControlsRule:
     def test_every_coding_prompt_says_never_work_around_a_control(self, workflow_id):
         prompt = get_system_prompt(workflow_id)
         assert "**Platform controls**" in prompt
-        assert "Never work around it" in prompt
+        assert "do not retry it and do not disguise it" in prompt
         assert "renaming or moving files" in prompt
+
+    @pytest.mark.parametrize("workflow_id", ["coding/new-task-v1", "coding/pr-iteration-v1"])
+    def test_a_refused_action_does_not_end_the_rest_of_the_work(self, workflow_id):
+        # Stopping at the first refusal threw away the work the control does not
+        # cover; the deny message and step 6 of new_task asked for the opposite.
+        prompt = get_system_prompt(workflow_id)
+        assert "carry on with the work the control does not cover" in prompt
+        assert "push what you have" in prompt
+        assert "stop and say so" not in prompt
+
+    def test_the_pull_request_step_names_a_refused_action(self):
+        prompt = get_system_prompt("coding/new-task-v1")
+        step = prompt[prompt.index("6. **Create a Pull Request**") :]
+        assert "what a platform control refused" in step
+
+    def test_the_deny_message_agrees_with_the_prompt(self):
+        import hooks
+
+        assert "alternative task strategy" not in hooks.DENY_STOP_LANGUAGE
+        assert "carry on with the work this denial does not cover" in hooks.DENY_STOP_LANGUAGE
+        assert "push what you have" in hooks.DENY_STOP_LANGUAGE
 
 
 class TestGetSystemPrompt:
