@@ -98,7 +98,9 @@ def merge_agent_results(first: AgentResult, then: AgentResult, *, resumed: bool)
 
 def _remaining_caps(config: TaskConfig, result: AgentResult) -> tuple[int, float | None] | None:
     """Turns and budget left after ``result``, or None when too little is left to resume."""
-    left_turns = config.max_turns - (result.num_turns or result.turns)
+    # ``turns`` counts the answers of the model, which ``max_turns`` limits; the
+    # CLI's ``num_turns`` also grows with every tool result.
+    left_turns = config.max_turns - (result.turns or result.num_turns)
     left_budget = (
         config.max_budget_usd - (result.cost_usd or 0.0)
         if config.max_budget_usd is not None

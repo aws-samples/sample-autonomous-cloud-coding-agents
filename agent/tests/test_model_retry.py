@@ -133,6 +133,15 @@ def test_a_restart_without_a_session_adds_the_spend():
     assert abs(out.cost_usd - 0.8) < 1e-9
 
 
+def test_the_turns_left_are_counted_by_the_answers_of_the_model():
+    # The CLI's num_turns grows with every tool result; max_turns limits answers.
+    first = _res("error", BEDROCK_5XX)
+    first.turns, first.num_turns = 40, 97
+    run = _Run([first, _res()])
+    _go(run)
+    assert run.calls[1]["max_turns"] == 60
+
+
 def test_the_first_call_is_a_plain_run_agent_call():
     run = _Run([_res()])
     _go(run)
