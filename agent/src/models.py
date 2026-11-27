@@ -387,6 +387,9 @@ class AgentResult(BaseModel):
     # that then delivers nothing ended as asked, not with lost work.
     denied_approvals: list[dict] = Field(default_factory=list)
     platform_blocks: list[dict] = Field(default_factory=list)
+    # The id of the last tool call the model made. A denial or a block explains
+    # an empty result only when it refused this call: the agent stopped there.
+    last_tool_use_id: str = ""
     # Approval gates opened so far this task, which seed a resumed run's engine.
     approval_gate_count: int = 0
     # Approval scopes in force at the end of the run (pre-approvals plus scopes a

@@ -75,12 +75,15 @@ def test_a_block_names_the_control_what_and_rule():
     assert blocked_no_change_reason([], "x") == ""
 
 
-def test_a_denial_wins_over_a_block_and_only_an_unshipped_success_counts():
+def test_only_an_unshipped_success_that_stopped_at_the_refused_call_counts():
     result = AgentResult(
         status="success",
         result_text="Stopped.",
-        denied_approvals=[{"what": "Bash `rm x`", "reason": "no"}],
-        platform_blocks=[{"control": "platform policy", "rule": "r", "what": "Bash `rm`"}],
+        denied_approvals=[{"what": "Bash `rm x`", "reason": "no", "tool_use_id": "t2"}],
+        platform_blocks=[
+            {"control": "platform policy", "rule": "r", "what": "Bash `rm`", "tool_use_id": "t1"}
+        ],
+        last_tool_use_id="t2",
     )
 
     def reason(
@@ -100,6 +103,40 @@ def test_a_denial_wins_over_a_block_and_only_an_unshipped_success_counts():
         result, overall_status="success", pr_url=None, changed=False, needs_input=True
     )
     assert held == ""
+
+
+def test_a_refusal_the_agent_went_on_from_is_not_why_it_stopped():
+    # rm_slash alone refuses any `rm -rf /abs/path`: a run that carries such a
+    # refusal and then gave up for another reason did not stop at it.
+    blocks = [{"control": "platform policy", "rule": "rm_slash", "what": "Bash `rm -rf /tmp/x`"}]
+    result = AgentResult(
+        status="success",
+        result_text="I could not work out the build, so I stopped.",
+        platform_blocks=[{**blocks[0], "tool_use_id": "t1"}],
+        last_tool_use_id="t9",
+    )
+    assert (
+        controlled_no_change_reason(result, overall_status="success", pr_url=None, changed=False)
+        == ""
+    )
+    result.last_tool_use_id = "t1"
+    assert controlled_no_change_reason(
+        result, overall_status="success", pr_url=None, changed=False
+    ).startswith("No change made: the platform policy blocked Bash `rm -rf /tmp/x`")
+
+
+def test_an_orchestration_child_that_changed_nothing_still_fails():
+    # The reconciler releases a child's dependents on COMPLETED alone, and they
+    # would start from a branch without the child's change.
+    result = AgentResult(
+        status="success",
+        denied_approvals=[{"what": "Bash `x`", "reason": "no", "tool_use_id": "t1"}],
+        last_tool_use_id="t1",
+    )
+    reason = controlled_no_change_reason(
+        result, overall_status="success", pr_url=None, changed=False, orchestrated=True
+    )
+    assert reason == ""
 
 
 def test_the_delivery_gate_lets_a_controlled_no_change_complete():
@@ -169,7 +206,9 @@ def test_the_engine_keeps_denials_after_the_turn_queue_is_drained():
     engine = PolicyEngine(task_type="new_task", repo="owner/repo")
     engine.queue_denial_injection(request_id="r1", reason="no", decided_at=None, what="Allow x?")
     assert engine.drain_denial_injections()
-    assert engine.denied_approvals == [{"request_id": "r1", "reason": "no", "what": "Allow x?"}]
+    assert engine.denied_approvals == [
+        {"request_id": "r1", "reason": "no", "what": "Allow x?", "tool_use_id": ""}
+    ]
 
 
 def _hook_input(tool_name: str, tool_input: dict) -> dict:
@@ -196,6 +235,7 @@ def test_a_hard_deny_in_the_pre_tool_use_hook_is_recorded():
     assert block["control"] == "platform policy"
     assert "write_git_internals" in block["rule"]
     assert block["what"] == "Write `.git/config`"
+    assert block["tool_use_id"] == "t1"
 
 
 def test_an_allowed_tool_records_nothing():

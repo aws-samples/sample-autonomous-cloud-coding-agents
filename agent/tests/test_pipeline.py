@@ -3086,6 +3086,40 @@ class TestDeliveryGateReadsThePushedBranch:
         assert run.result["status"] == "error"
         assert "deliverable=lost" in run.result["error"]
 
+    def _clean_clone(self, tmp_path) -> RepoSetup:
+        setup = self._clone_with_unpushed_commit(tmp_path)
+        self._git(setup.repo_dir, "reset", "-q", "--hard", "main")
+        return setup
+
+    def test_a_stop_at_a_denied_call_completes_as_no_change_made(self, tmp_path):
+        agent = _agent_succeeded(
+            denied_approvals=[{"what": "Bash `rm x`", "reason": "keep it", "tool_use_id": "t1"}],
+            last_tool_use_id="t1",
+        )
+
+        run = _run_pipeline(agent, pr_url=None, setup=self._clean_clone(tmp_path))
+
+        assert run.result["status"] == "success"
+        assert run.result["no_change_reason"].startswith(
+            "No change made: Bash `rm x` was denied (keep it)"
+        )
+
+    def test_an_orchestration_child_that_stopped_at_a_denied_call_fails(self, tmp_path):
+        agent = _agent_succeeded(
+            denied_approvals=[{"what": "Bash `rm x`", "reason": "keep it", "tool_use_id": "t1"}],
+            last_tool_use_id="t1",
+        )
+
+        run = _run_pipeline(
+            agent,
+            pr_url=None,
+            setup=self._clean_clone(tmp_path),
+            channel_metadata={"orchestration_id": "orch_1", "orchestration_sub_issue_id": "s1"},
+        )
+
+        assert run.result["status"] == "error"
+        assert "deliverable=lost" in run.result["error"]
+
     def test_pushed_commit_without_pull_request_is_reported_as_no_pr(self, tmp_path):
         setup = self._clone_with_unpushed_commit(tmp_path)
         self._git(setup.repo_dir, "push", "-q", "-u", "origin", self.BRANCH)

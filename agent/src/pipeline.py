@@ -940,23 +940,31 @@ def controlled_no_change_reason(
     pr_url: str | None,
     changed: bool,
     needs_input: bool = False,
+    orchestrated: bool = False,
 ) -> str:
     """Why a successful run that shipped nothing changed nothing on purpose, or "".
 
     A person denied what the agent needed, or a platform control blocked it, and the
     agent then (correctly) stopped instead of working around it. That run ended as
-    asked: the delivery gate must not report it as lost work. A denial wins over a
-    block, since a person's decision is the more specific reason. A run that held
-    to ask a question has its own reply (the question), so it gets none. ``changed``
-    is True when a commit landed or the clone holds work that did not: that work
-    was lost, whatever stopped the agent.
+    asked: the delivery gate must not report it as lost work. Only a refusal of the
+    agent's last tool call counts: one it went on from is not why it stopped. A run
+    that held to ask a question has its own reply (the question), so it gets none.
+    ``changed`` is True when a commit landed or the clone holds work that did not:
+    that work was lost, whatever stopped the agent.
+
+    A child of an orchestration gets none either and fails as before: the
+    reconciler releases the tasks that depend on a child once it is COMPLETED,
+    and they would start from a branch without the change.
     """
-    if needs_input or overall_status != "success" or pr_url or changed:
+    if needs_input or orchestrated or overall_status != "success" or pr_url or changed:
+        return ""
+    last_call = agent_result.last_tool_use_id
+    if not last_call:
         return ""
     text = agent_result.result_text or ""
-    return declined_no_change_reason(
-        agent_result.denied_approvals, text
-    ) or blocked_no_change_reason(agent_result.platform_blocks, text)
+    denials = [d for d in agent_result.denied_approvals if d.get("tool_use_id") == last_call]
+    blocks = [b for b in agent_result.platform_blocks if b.get("tool_use_id") == last_call]
+    return declined_no_change_reason(denials, text) or blocked_no_change_reason(blocks, text)
 
 
 def _apply_delivery_gate(
@@ -1901,6 +1909,7 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
                 pr_url=pr_url,
                 changed=commit_landed or (not pr_url and _workspace_changed(setup.repo_dir)),
                 needs_input=needs_input,
+                orchestrated=bool(config.channel_metadata.get("orchestration_id")),
             )
             overall_status, result_error = _apply_delivery_gate(
                 overall_status,

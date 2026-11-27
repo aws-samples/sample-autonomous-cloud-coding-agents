@@ -3631,6 +3631,7 @@ class TestDeniedApprovalReport:
             status="success",
             result_text="I left out.txt alone.",
             denied_approvals=engine_with_soft_gate.denied_approvals,
+            last_tool_use_id="tu-1",
         )
         assert controlled_no_change_reason(
             result, overall_status="success", pr_url=None, changed=False

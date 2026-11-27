@@ -700,6 +700,7 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
                         tool_use_id = getattr(block, "id", "") or getattr(block, "tool_use_id", "")
                         if tool_use_id:
                             tool_use_id_to_name[tool_use_id] = block.name
+                            result.last_tool_use_id = tool_use_id
 
                 # Write trajectory event for this message. The results of its
                 # tool calls are not known yet: write_tool_result records each

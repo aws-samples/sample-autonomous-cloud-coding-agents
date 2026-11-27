@@ -1008,7 +1008,13 @@ class PolicyEngine:
         return len(self._approvals_last_minute)
 
     def queue_denial_injection(
-        self, *, request_id: str, reason: str, decided_at: str | None, what: str = ""
+        self,
+        *,
+        request_id: str,
+        reason: str,
+        decided_at: str | None,
+        what: str = "",
+        tool_use_id: str = "",
     ) -> None:
         """Append a denial-injection payload for ``_denial_between_turns_hook``.
 
@@ -1019,13 +1025,22 @@ class PolicyEngine:
         self._denial_injection_queue.append(
             {"request_id": request_id, "reason": reason, "decided_at": decided_at}
         )
-        self.denied_approvals.append({"request_id": request_id, "reason": reason, "what": what})
+        self.denied_approvals.append(
+            {"request_id": request_id, "reason": reason, "what": what, "tool_use_id": tool_use_id}
+        )
 
-    def record_platform_block(self, *, control: str, rule: str, what: str) -> None:
+    def record_platform_block(
+        self, *, control: str, rule: str, what: str, tool_use_id: str = ""
+    ) -> None:
         """Remember that a platform control blocked ``what`` (see :attr:`platform_blocks`)."""
         if len(self.platform_blocks) < _PLATFORM_BLOCKS_MAX:
             self.platform_blocks.append(
-                {"control": control, "rule": rule, "what": what[:_PLATFORM_BLOCK_WHAT_MAX]}
+                {
+                    "control": control,
+                    "rule": rule,
+                    "what": what[:_PLATFORM_BLOCK_WHAT_MAX],
+                    "tool_use_id": tool_use_id,
+                }
             )
 
     def drain_denial_injections(self) -> list[dict]:

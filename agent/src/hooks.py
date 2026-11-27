@@ -562,7 +562,9 @@ def _blocked_action(tool_name: str, tool_input: Any) -> str:
     return f"{tool_name} `{target}`" if target else tool_name
 
 
-def _remember_platform_block(engine: Any, decision: Any, tool_name: str, tool_input: Any) -> None:
+def _remember_platform_block(
+    engine: Any, decision: Any, tool_name: str, tool_input: Any, tool_use_id: str
+) -> None:
     """Record an intentional Cedar deny, so a task that then changes nothing says why.
 
     A fail-closed deny is an engine fault, not a control doing its job, so it is
@@ -578,7 +580,10 @@ def _remember_platform_block(engine: Any, decision: Any, tool_name: str, tool_in
         m = re.search(r"(?:Hard|Soft)-deny:\s*(\w[\w, ]*)", decision.reason)
         rules = m.group(1).strip().rstrip(",") if m else "policy"
     engine.record_platform_block(
-        control="platform policy", rule=rules, what=_blocked_action(tool_name, tool_input)
+        control="platform policy",
+        rule=rules,
+        what=_blocked_action(tool_name, tool_input),
+        tool_use_id=tool_use_id,
     )
 
 
@@ -723,7 +728,7 @@ async def pre_tool_use_hook(
                 retryable=False,
             )
         log("POLICY", f"DENIED: {tool_name} — {decision.reason}")
-        _remember_platform_block(engine, decision, tool_name, tool_input)
+        _remember_platform_block(engine, decision, tool_name, tool_input, tool_use_id or "")
         return _deny_response(decision.reason)
 
     # -- REQUIRE_APPROVAL path ----------------------------------------------
@@ -1100,6 +1105,7 @@ async def _handle_require_approval(  # noqa: C901 -- 24, down from 35 when the c
             reason=outcome.get("reason", ""),
             decided_at=outcome.get("decided_at"),
             what=_blocked_action(tool_name, tool_input),
+            tool_use_id=tool_use_id or "",
         )
         _try_progress(
             progress,
