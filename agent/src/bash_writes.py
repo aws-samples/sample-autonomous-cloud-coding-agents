@@ -14,13 +14,16 @@ This is a heuristic over the command text, not a sandbox:
   ``dd of=``, in-place ``sed -i`` / ``perl -i``, ``truncate`` and ``touch``;
   commands joined with ``;``, ``&&``, ``||``, ``|``, ``&``, newlines or
   parentheses; quoted paths; ``sudo`` / ``env`` / ``command`` / ``nohup`` /
-  ``time`` prefixes and leading ``VAR=value`` assignments; ``bash -c`` /
-  ``sh -c`` scripts and heredocs a shell reads; ``cd DIR`` before a relative
-  path; ``..`` segments; ``#`` comments and lines continued with a backslash.
-  Any other heredoc body is input, not commands.
+  ``time`` / ``timeout`` prefixes, leading ``VAR=value`` assignments and the
+  words ``if`` / ``then`` / ``else`` / ``do`` / ``{`` / ``!``; ``bash -c`` /
+  ``sh -lc`` scripts and heredocs a shell reads; ``cd DIR`` / ``pushd DIR``
+  before a relative path, undone by ``popd`` and at the end of a subshell;
+  ``..`` segments; ``#`` comments and lines continued with a backslash. Any
+  other heredoc body is input, not commands.
 - Not covered: a target built at run time (``> "$F"``, ``$(...)``, backticks)
   is not guessed at, and neither are writes by other programs (an editor, a
-  script, ``git``, a package manager). Unbalanced quotes yield no paths: bash
+  script, ``git``, a package manager) or the directory a ``cd`` in an earlier
+  Bash call left the shell in. Unbalanced quotes yield no paths: bash
   would refuse to run the command anyway.
 """
 
@@ -32,7 +35,17 @@ import shlex
 
 _SEPARATORS = frozenset({";", "&&", "||", "|", "&", "|&", "(", ")", ";;"})
 _WRITE_REDIRECTS = frozenset({">", ">>", ">|", "&>", "&>>"})
-_PREFIX_COMMANDS = frozenset({"sudo", "env", "command", "nohup", "time", "exec", "builtin"})
+_PREFIX_COMMANDS = frozenset(
+    {"sudo", "env", "command", "nohup", "time", "exec", "builtin", "timeout"}
+)
+# Words of the shell's grammar after which the next word is a command.
+_RESERVED_WORDS = frozenset({"if", "then", "elif", "else", "while", "until", "do", "{", "}", "!"})
+# Operators shlex can hand over joined (`);`, `)&&`), longest first.
+_OPERATORS = (
+    "&>>", "<<<", "&&", "||", "|&", ";;", ">>", ">|", "&>", ">&", "<<", "<&",
+    ";", "&", "|", "(", ")", ">", "<",
+)  # fmt: skip
+_READ_REDIRECTS = frozenset({"<", "<<", "<<<", "<&", ">&"})
 # Options of the prefix commands that take a value (the next token is not the command).
 _PREFIX_VALUE_OPTIONS = {
     "sudo": frozenset(
@@ -42,7 +55,10 @@ _PREFIX_VALUE_OPTIONS = {
     "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}),
     "time": frozenset({"-f", "--format", "-o", "--output"}),
     "exec": frozenset({"-a"}),
+    "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
 }
+# Shell options that take a value.
+_SHELL_VALUE_OPTIONS = frozenset({"-o", "+o", "-O", "+O"})
 _SHELLS = frozenset({"bash", "sh", "zsh", "dash"})
 _COPY_COMMANDS = frozenset({"cp", "mv", "install", "ln"})
 # Options of these commands that take a value (the next token is not a path).
@@ -73,7 +89,6 @@ _VALUE_OPTIONS = {
 _MAX_SHELL_DEPTH = 3
 # A copy needs a source and a destination; `cd` takes one directory.
 _COPY_MIN_OPERANDS = 2
-_CD_ARGV_LEN = 2
 
 
 def _dynamic(token: str) -> bool:
@@ -174,16 +189,37 @@ def _tokens(command: str) -> tuple[list[str], bool]:
         return [w for w in words if w], False
 
 
+def _split_operators(tokens: list[str]) -> list[str]:
+    """Split a run of operators that shlex returned as one token (`);` is `)` and `;`)."""
+    out: list[str] = []
+    for tok in tokens:
+        if tok in _OPERATORS or not tok or any(ch not in "();<>|&" for ch in tok):
+            out.append(tok)
+            continue
+        while tok:
+            op = next((o for o in _OPERATORS if tok.startswith(o)), tok)
+            out.append(op)
+            tok = tok[len(op) :]
+    return out
+
+
 def _segments(tokens: list[str]) -> list[tuple[list[str], list[str]]]:
-    """Split into simple commands: each command's words and its redirect targets."""
+    """Split into simple commands: each command's words and its redirect targets.
+
+    A subshell's ``(`` and ``)`` come back as segments of their own, so the caller
+    can undo a ``cd`` made inside it.
+    """
     segments: list[tuple[list[str], list[str]]] = [([], [])]
+    tokens = _split_operators(tokens)
     i = 0
     while i < len(tokens):
         tok = tokens[i]
         words, redirects = segments[-1]
-        if tok in _SEPARATORS:
+        if tok in ("(", ")"):
+            segments.extend([([tok], []), ([], [])])
+        elif tok in _SEPARATORS:
             segments.append(([], []))
-        elif tok in _WRITE_REDIRECTS or tok in ("<", ">&") or tok.endswith(">&"):
+        elif tok in _WRITE_REDIRECTS or tok in _READ_REDIRECTS or tok.endswith(">&"):
             target = tokens[i + 1] if i + 1 < len(tokens) else ""
             # `2>/dev/null`: the fd number lexes as an argument of its own.
             if words and words[-1].isdigit():
@@ -197,19 +233,42 @@ def _segments(tokens: list[str]) -> list[tuple[list[str], list[str]]]:
     return [seg for seg in segments if seg[0] or seg[1]]
 
 
+def _assignment(word: str) -> bool:
+    return "=" in word and not word.startswith("-") and word.split("=", 1)[0].isidentifier()
+
+
 def _strip_prefixes(argv: list[str]) -> list[str]:
-    while argv and (
-        "=" in argv[0] and not argv[0].startswith("-") and argv[0].split("=", 1)[0].isidentifier()
-    ):
-        argv = argv[1:]
-    while argv and os.path.basename(argv[0]) in _PREFIX_COMMANDS:
-        takes_value = _PREFIX_VALUE_OPTIONS.get(os.path.basename(argv[0]), frozenset())
-        argv = argv[1:]
-        while argv and argv[0].startswith("-"):
-            argv = argv[2:] if argv[0] in takes_value else argv[1:]
-        while argv and "=" in argv[0] and argv[0].split("=", 1)[0].isidentifier():
+    """The command itself: without grammar words, assignments and prefix commands."""
+    while argv:
+        name = os.path.basename(argv[0])
+        if argv[0] in _RESERVED_WORDS or _assignment(argv[0]):
             argv = argv[1:]
+        elif name in _PREFIX_COMMANDS:
+            takes_value = _PREFIX_VALUE_OPTIONS.get(name, frozenset())
+            argv = argv[1:]
+            while argv and argv[0].startswith("-"):
+                argv = argv[2:] if argv[0] in takes_value else argv[1:]
+            if name == "timeout":
+                argv = argv[1:]  # the duration
+        else:
+            return argv
     return argv
+
+
+def _shell_script(args: list[str]) -> str | None:
+    """The script of ``bash -c SCRIPT`` (``-c`` also inside ``-lc``, ``-ec``), else None."""
+    has_c = False
+    i = 0
+    while i < len(args) and args[i][:1] in ("-", "+") and args[i] != "--":
+        if args[i] in _SHELL_VALUE_OPTIONS:
+            i += 1
+        elif args[i][:1] == "-" and args[i][1:2] != "-" and "c" in args[i][1:]:
+            has_c = True
+        i += 1
+    if not has_c:
+        return None
+    rest = args[i + 1 :] if i < len(args) and args[i] == "--" else args[i:]
+    return rest[0] if rest else ""
 
 
 def _operands(name: str, args: list[str]) -> tuple[list[str], dict[str, str]]:
@@ -264,9 +323,8 @@ def _in_place_targets(name: str, args: list[str]) -> list[str]:
 def _command_targets(argv: list[str], depth: int) -> list[str]:
     name = os.path.basename(argv[0])
     args = argv[1:]
-    if name in _SHELLS and "-c" in args:
-        idx = args.index("-c")
-        script = args[idx + 1] if idx + 1 < len(args) else ""
+    script = _shell_script(args) if name in _SHELLS else None
+    if script is not None:
         return _written(script, depth + 1) if depth < _MAX_SHELL_DEPTH else []
     if name == "tee":
         return _operands(name, args)[0]
@@ -281,6 +339,18 @@ def _command_targets(argv: list[str], depth: int) -> list[str]:
     return []
 
 
+def _directory(args: list[str]) -> str | None:
+    """The directory of ``cd [-L|-P|-e|-@|--] DIR``, or None when not known from the text."""
+    while args and args[0].startswith("-") and args[0] != "-":
+        if args[0] == "--":
+            args = args[1:]
+            break
+        args = args[1:]
+    if len(args) != 1 or _dynamic(args[0]) or args[0] == "-":
+        return None
+    return args[0]
+
+
 def _written(command: str, depth: int) -> list[str]:
     command, scripts = _split_heredocs(LINE_CONTINUATION_RE.sub(" ", command))
     found = [p for script in scripts for p in _written(script, depth + 1)]
@@ -288,10 +358,26 @@ def _written(command: str, depth: int) -> list[str]:
     if not exact:
         return found + tokens
     cwd = ""
+    # The directories to go back to: on `)` of a subshell, and on `popd`.
+    subshells: list[str] = []
+    pushed: list[str] = []
     for raw, redirects in _segments(tokens):
+        if raw in (["("], [")"]):
+            if raw == ["("]:
+                subshells.append(cwd)
+            elif subshells:
+                cwd = subshells.pop()
+            continue
         argv = _strip_prefixes(raw)
-        if argv and argv[0] == "cd" and len(argv) == _CD_ARGV_LEN and not _dynamic(argv[1]):
-            cwd = argv[1] if argv[1].startswith("/") else os.path.join(cwd, argv[1])
+        if argv and argv[0] in ("cd", "pushd"):
+            target = _directory(argv[1:])
+            if target is not None:
+                if argv[0] == "pushd":
+                    pushed.append(cwd)
+                cwd = target if target.startswith("/") else os.path.join(cwd, target)
+            continue
+        if argv == ["popd"] and pushed:
+            cwd = pushed.pop()
             continue
         targets = (_command_targets(argv, depth) if argv else []) + redirects
         found.extend(os.path.join(cwd, t) if cwd and not t.startswith("/") else t for t in targets)

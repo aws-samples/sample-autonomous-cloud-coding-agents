@@ -58,6 +58,35 @@ def test_comments_and_continued_lines(command, expected):
 
 
 @pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("if [ ! -f .env ]; then cp .env.example .env; fi", [".env", ".env/.env.example"]),
+        ("if true; then :; else tee .env; fi", [".env"]),
+        (
+            "for h in pre-commit; do cp hooks/$h .git/hooks/pre-commit; done",
+            [".git/hooks/pre-commit"],
+        ),
+        ("while false; do tee .env; done", [".env"]),
+        ("{ tee .env; }", [".env"]),
+        ("! tee .env", [".env"]),
+        ("(cd sub && make); cp a .env", [".env", ".env/a"]),
+        ("(cd sub; make)&& tee .env", [".env"]),
+        ("timeout 30 cp /tmp/a .env", [".env", ".env/a"]),
+        ("timeout -s KILL -k 5 30s tee .env", [".env"]),
+        ("bash -lc 'echo A=1 > .env'", [".env"]),
+        ("sh -ec 'tee .env'", [".env"]),
+        ("bash -o pipefail -c 'tee .env'", [".env"]),
+        ("cd -- .git && echo x > config", [".git/config"]),
+        ("cd -P .git && echo x > config", [".git/config"]),
+        ("pushd .git && echo x > config", [".git/config"]),
+        ("pushd .git >/dev/null && popd && echo x > config", ["config"]),
+    ],
+)
+def test_commands_that_do_not_come_first(command, expected):
+    assert bash_written_paths(command) == expected
+
+
+@pytest.mark.parametrize(
     "command",
     [
         "cat .env",
