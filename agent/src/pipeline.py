@@ -851,7 +851,10 @@ _NO_CHANGE_SENTENCE_MAX = 300
 
 
 def _first_sentence(text: str) -> str:
-    first = re.split(r"(?<=[.!?])\s+", (text or "").strip(), maxsplit=1)[0].strip()
+    """The agent's first sentence, screened like a tool's output, then cut."""
+    from hooks import _screened
+
+    first = re.split(r"(?<=[.!?])\s+", _screened((text or "").strip()), maxsplit=1)[0].strip()
     if len(first) > _NO_CHANGE_SENTENCE_MAX:
         first = first[: _NO_CHANGE_SENTENCE_MAX - 1].rstrip() + "…"
     return first

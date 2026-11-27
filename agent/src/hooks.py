@@ -556,10 +556,10 @@ def _blocked_action(tool_name: str, tool_input: Any) -> str:
     if not isinstance(tool_input, dict):
         return tool_name
     target = tool_input.get("file_path") or tool_input.get("command") or tool_input.get("path")
-    target = " ".join(str(target or "").split())
+    target = _screened(" ".join(str(target or "").split()))
     if len(target) > _BLOCKED_TARGET_MAX:
         target = target[: _BLOCKED_TARGET_MAX - 1] + "…"
-    return f"{tool_name} `{_screened(target)}`" if target else tool_name
+    return f"{tool_name} `{target}`" if target else tool_name
 
 
 def _remember_platform_block(engine: Any, decision: Any, tool_name: str, tool_input: Any) -> None:

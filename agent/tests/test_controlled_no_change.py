@@ -177,3 +177,36 @@ def test_an_allowed_tool_records_nothing():
         pre_tool_use_hook(_hook_input("Read", {"file_path": "src/a.py"}), "t2", {}, engine=engine)
     )
     assert engine.platform_blocks == []
+
+
+# What the connection strings below hold between the ":" and the "@".
+HIDDEN = "Sup3rS3cretPassw0rdValue"
+
+
+def test_a_blocked_command_is_screened_before_it_is_cut():
+    from hooks import _blocked_action
+
+    # The cut at 80 characters lands inside the password: cut first, the
+    # connection string is no longer whole and its first half stays.
+    command = f"{'x' * 50} psql postgres://admin:{HIDDEN}@db.internal/app"
+    what = _blocked_action("Bash", {"command": command})
+    assert HIDDEN[:8] not in what
+    assert "psql [REDACTED-" in what
+
+
+def test_the_agents_sentence_in_a_no_change_reason_is_screened():
+    text = f"I could not reach postgres://admin:{HIDDEN}@db.internal/app, so I stopped."
+    blocks = [{"control": "platform policy", "rule": "r", "what": "Bash `x`"}]
+    denials = [{"what": "Allow x?", "reason": "no"}]
+    for reason in (
+        blocked_no_change_reason(blocks, text),
+        declined_no_change_reason(denials, text),
+    ):
+        assert HIDDEN not in reason
+        assert "[REDACTED-CONNECTION_STRING]" in reason
+
+
+def test_the_agents_sentence_is_screened_before_it_is_cut():
+    text = f"{'word ' * 54}postgres://admin:{HIDDEN}@db.internal/app done."
+    reason = blocked_no_change_reason([{"control": "c", "rule": "r", "what": "x"}], text)
+    assert HIDDEN[:6] not in reason
