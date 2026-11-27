@@ -129,12 +129,43 @@ def test_writing_git_internals_from_the_shell_is_a_hard_deny(engine, command):
 
 
 def test_a_command_shlex_cannot_split_treats_every_word_as_a_target():
-    # Bash runs ANSI-C quoting that shlex rejects; such a command must not read as writing nothing.
-    assert ".env" in bash_written_paths("echo $'it\\'s' > .env")
+    # Bash would run the lines before the one it cannot parse: such a command
+    # must not read as writing nothing.
     assert bash_written_paths("echo 'unbalanced") == ["echo", "unbalanced"]
 
 
-def test_an_unsplittable_write_to_an_env_file_still_needs_approval(engine):
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("echo $'it\\'s' > .env", [".env"]),
+        ("echo $'a\\nb' > $'dir/x.env'", ["dir/x.env"]),
+        ("git commit -m $'docs: explain .git/hooks/pre-commit; don\\'t skip it'", []),
+        ("echo \"$'x'\" > a.env", ["a.env"]),
+    ],
+)
+def test_ansi_c_quoting_is_read_as_one_word(command, expected):
+    assert bash_written_paths(command) == expected
+
+
+def test_a_commit_message_in_ansi_c_quotes_is_not_a_write(engine):
+    command = "git commit -m $'docs: explain .git/hooks/pre-commit; don\\'t skip it'"
+    assert _bash(engine, command).outcome == Outcome.ALLOW
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("cat > README.md <<'END-OF-DOC'\ncp x .git/hooks/pre-commit\nEND-OF-DOC", ["README.md"]),
+        ('cat > a.md <<"EOF-1"\ntee .env\nEOF-1\necho > b.env', ["a.md", "b.env"]),
+        ("cat > a.md <<\\EOF\ntee .env\nEOF", ["a.md"]),
+        ("cat > a.md <<-END.X\n\ttee .env\n\tEND.X", ["a.md"]),
+    ],
+)
+def test_any_word_ends_a_heredoc(command, expected):
+    assert bash_written_paths(command) == expected
+
+
+def test_an_ansi_c_quoted_write_to_an_env_file_still_needs_approval(engine):
     decision = _bash(engine, "printf %s $'a\\'b' > .env")
     assert decision.outcome == Outcome.REQUIRE_APPROVAL
     assert decision.matching_rule_ids == ("write_env_files",)

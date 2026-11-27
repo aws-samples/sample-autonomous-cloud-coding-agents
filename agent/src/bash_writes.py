@@ -23,8 +23,8 @@ This is a heuristic over the command text, not a sandbox:
 - Not covered: a target built at run time (``> "$F"``, ``$(...)``, backticks)
   is not guessed at, and neither are writes by other programs (an editor, a
   script, ``git``, a package manager) or the directory a ``cd`` in an earlier
-  Bash call left the shell in. Unbalanced quotes yield no paths: bash
-  would refuse to run the command anyway.
+  Bash call left the shell in. A command with unbalanced quotes is read
+  as writing to each of its words.
 """
 
 from __future__ import annotations
@@ -97,7 +97,8 @@ def _dynamic(token: str) -> bool:
 
 
 _ROUGH_SPLIT = re.compile(r"[\s;&|()<>]+")
-_HEREDOC = re.compile(r"(?<!<)<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+# The end marker is any word; bash removes its quotes (`<<'END-OF-DOC'`, `<<\\EOF`).
+_HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*([^\s;&|()<>]+)")
 
 
 def _split_heredocs(command: str) -> tuple[str, list[str]]:
@@ -115,7 +116,8 @@ def _split_heredocs(command: str) -> tuple[str, list[str]]:
         kept.append(line)
         i += 1
         for match in _HEREDOC.finditer(line):
-            dash, _, delimiter = match.groups()
+            dash, word = match.groups()
+            delimiter = re.sub(r"[\"'\\\\]", "", word)
             end = next(
                 (
                     j
@@ -139,18 +141,34 @@ LINE_CONTINUATION_RE = re.compile(r"\\[ \t]*\r?\n[ \t]*")
 _WORD_BREAKS = frozenset(" \t\n;&|()<>")
 
 
+_ANSI_C_STRING = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.DOTALL)
+_ANSI_C_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "'": "'", '"': '"', "\\": "\\", "?": "?"}
+
+
+def _ansi_c_as_single_quoted(body: str) -> str:
+    """``$'...'`` as the single-quoted word shlex reads (``$'it\\'s'`` is ``'it'\\''s'``)."""
+    text = re.sub(r"\\(.)", lambda m: _ANSI_C_ESCAPES.get(m[1], m[0]), body, flags=re.DOTALL)
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
 def _unquoted_lines_joined(command: str) -> str:
     """The command without its comments, its unquoted line breaks read as ``;``.
 
     A ``#`` starts a comment only at the start of a word and outside quotes, so
     ``${REF#refs/heads/}``, ``$#`` and ``"#x"`` stay. A line break inside quotes
-    is part of the quoted word.
+    is part of the quoted word. ANSI-C quoting (``$'...'``), which shlex does not
+    know, becomes plain single quotes.
     """
     out: list[str] = []
     quote = ""
     i = 0
     while i < len(command):
         ch = command[i]
+        ansi_c = _ANSI_C_STRING.match(command, i) if not quote and ch == "$" else None
+        if ansi_c:
+            out.append(_ansi_c_as_single_quoted(ansi_c[1]))
+            i = ansi_c.end()
+            continue
         if quote == "'":
             quote = "" if ch == "'" else quote
         elif ch == "\\":
@@ -175,8 +193,8 @@ def _unquoted_lines_joined(command: str) -> str:
 def _tokens(command: str) -> tuple[list[str], bool]:
     """The command's tokens, and whether shlex read them exactly.
 
-    Bash accepts commands shlex rejects (ANSI-C quoting such as ``$'it\\'s'``).
-    Such a command must not read as writing nothing, so its rough words come back
+    A command shlex rejects (unbalanced quotes) must not read as writing nothing:
+    bash runs the lines before the one it cannot parse. Its rough words come back
     unparsed and the caller treats every one as a possible target.
     """
     lexer = shlex.shlex(_unquoted_lines_joined(command), posix=True, punctuation_chars=True)
