@@ -33,10 +33,16 @@ def _res(status="success", error=None, turns=10, cost=0.5, session="sess-1"):
 
 
 class _Run:
-    """Stands in for runner.run_agent: hands out results in order, records each call."""
+    """Stands in for runner.run_agent: hands out results in order, records each call.
+
+    A result's ``cost_usd`` is what that call spent. Like the CLI, the fake reports
+    a resumed session's cost as the running total: the session's earlier spend
+    plus this call's.
+    """
 
     def __init__(self, results):
         self.results, self.calls = list(results), []
+        self.session_cost: dict[str, float] = {}
 
     async def __call__(self, prompt, system_prompt, config, **kwargs):
         self.calls.append(
@@ -47,7 +53,13 @@ class _Run:
                 **kwargs,
             }
         )
-        return self.results.pop(0)
+        result = self.results.pop(0).model_copy()
+        resumed = kwargs.get("resume_session_id")
+        if result.cost_usd is not None:
+            result.cost_usd += self.session_cost.get(resumed, 0.0) if resumed else 0.0
+            if result.session_id:
+                self.session_cost[result.session_id] = result.cost_usd
+        return result
 
 
 def _go(run, delays=(1, 2, 3), config=None):
@@ -97,6 +109,28 @@ def test_a_temporary_error_resumes_the_same_session_within_the_remaining_caps():
     pw.return_value.write_agent_milestone.assert_called_once_with(
         "model_retry", "attempt=1/3 delay=1s"
     )
+
+
+def test_a_resumed_session_reports_its_running_total_which_is_kept_not_added():
+    # The first attempt spends 2.60 and fails; the resumed one spends 0.40 and
+    # reports 3.00, the session's running total.
+    run = _Run(
+        [
+            _res("error", BEDROCK_5XX, cost=2.6),
+            _res("error", BEDROCK_5XX, cost=0.4),
+            _res(cost=0.5),
+        ]
+    )
+    out, _, _ = _go(run)
+    assert abs(run.calls[1]["max_budget_usd"] - 2.4) < 1e-9
+    assert abs(run.calls[2]["max_budget_usd"] - 2.0) < 1e-9
+    assert abs(out.cost_usd - 3.5) < 1e-9
+
+
+def test_a_restart_without_a_session_adds_the_spend():
+    run = _Run([_res("error", BEDROCK_5XX, session="", cost=0.3), _res(cost=0.5)])
+    out, _, _ = _go(run)
+    assert abs(out.cost_usd - 0.8) < 1e-9
 
 
 def test_the_first_call_is_a_plain_run_agent_call():

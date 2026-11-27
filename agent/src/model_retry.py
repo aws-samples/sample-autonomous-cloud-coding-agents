@@ -73,13 +73,19 @@ def is_transient_model_error(text: str | None) -> bool:
     return any(sig in low for sig in _TRANSIENT_MODEL_ERROR_SIGNATURES)
 
 
-def merge_agent_results(first: AgentResult, then: AgentResult) -> AgentResult:
+def merge_agent_results(first: AgentResult, then: AgentResult, *, resumed: bool) -> AgentResult:
     """One result for a resumed run.
 
-    Spend and turns add up; status, error and text are the last call's.
+    Turns add up; status, error and text are the last call's. The CLI reports a
+    resumed session's cost as the running total, which already holds the earlier
+    calls, so a resumed call's cost replaces the earlier one. A call that started
+    a new session reports only its own spend, which is added.
     """
     merged = then.model_copy(deep=True)
-    merged.cost_usd = (first.cost_usd or 0.0) + (then.cost_usd or 0.0)
+    if resumed and then.cost_usd is not None:
+        merged.cost_usd = then.cost_usd
+    else:
+        merged.cost_usd = (first.cost_usd or 0.0) + (then.cost_usd or 0.0)
     merged.turns = first.turns + then.turns
     merged.num_turns = (first.num_turns or 0) + (then.num_turns or 0)
     merged.session_id = then.session_id or first.session_id
@@ -169,15 +175,16 @@ async def run_agent_resilient(
                 "initial_approvals": result.approval_scopes or list(config.initial_approvals),
             }
         )
+        resume = result.session_id or None
         nxt = await run(
-            MODEL_RETRY_RESUME_PROMPT if result.session_id else prompt,
+            MODEL_RETRY_RESUME_PROMPT if resume else prompt,
             system_prompt,
             capped,
             cwd=cwd,
             trajectory=trajectory,
-            resume_session_id=result.session_id or None,
+            resume_session_id=resume,
         )
-        result = merge_agent_results(result, nxt)
+        result = merge_agent_results(result, nxt, resumed=resume is not None)
     if result.status == "error" and attempt and is_transient_model_error(result.error):
         retries = "retry" if attempt == 1 else "retries"
         result.error = (
