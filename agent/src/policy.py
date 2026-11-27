@@ -1240,12 +1240,17 @@ class PolicyEngine:
                         duration_ms=(time.monotonic() - start) * 1000,
                     )
                 # Rule-scope allowlist check AFTER the eval: rule_ids are
-                # only known once Cedar reports which policies matched.
-                if any(rid in self._allowlist.rule_ids for rid in active_ids):
+                # only known once Cedar reports which policies matched. An
+                # approved rule covers that rule only: the call goes through
+                # when every matched rule is approved, and otherwise asks
+                # about the rules that are not.
+                approved_ids = self._allowlist.rule_ids
+                if all(rid in approved_ids for rid in active_ids):
                     return PolicyDecision.allow(
                         reason=f"Allowlist rule: {', '.join(active_ids)}",
                         duration_ms=(time.monotonic() - start) * 1000,
                     )
+                active_ids = [rid for rid in active_ids if rid not in approved_ids]
 
                 # Rule-level recent-deny cache (§12.8 extension).
                 # If the user recently denied any of these rule_ids on
@@ -1277,7 +1282,7 @@ class PolicyEngine:
                 active_policy_ids = [
                     pid
                     for pid in soft_decision[1]
-                    if _rule_id_for_policy(self._soft_rules, pid) not in self._disabled_rule_ids
+                    if _rule_id_for_policy(self._soft_rules, pid) in active_ids
                 ]
                 merged_ids, timeout_s, severity = _merge_annotations(
                     self._soft_rules,

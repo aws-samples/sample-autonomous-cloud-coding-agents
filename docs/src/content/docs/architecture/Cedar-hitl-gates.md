@@ -646,13 +646,16 @@ def evaluate_tool_use(self, tool_name: str, tool_input: dict) -> PolicyDecision:
     soft = self._eval_tier(self._soft_policies, tool_name, tool_input, base_context)
     if soft.decision == "deny":
         # Rule-scope allowlist check happens AFTER soft-deny eval (rule_ids
-        # aren't known until Cedar tells us which policies matched)
-        if any(rid in self._allowlist._rule_ids for rid in soft.rule_ids):
+        # aren't known until Cedar tells us which policies matched). An
+        # approved rule covers that rule only: the call is allowed when every
+        # matched rule is approved, and otherwise asks about the others.
+        if all(rid in self._allowlist._rule_ids for rid in soft.rule_ids):
             return PolicyDecision(outcome=Outcome.ALLOW,
                                   reason=f"Allowlist rule: {soft.rule_ids}",
                                   duration_ms=_elapsed(start))
+        remaining = [rid for rid in soft.rule_ids if rid not in self._allowlist._rule_ids]
 
-        annotations = self._merge_annotations(soft.rule_ids)
+        annotations = self._merge_annotations(remaining)
         return PolicyDecision(
             outcome=Outcome.REQUIRE_APPROVAL,
             reason=f"Soft-deny: {', '.join(annotations['rule_ids'])}",

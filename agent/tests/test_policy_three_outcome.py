@@ -509,6 +509,42 @@ class TestThreeOutcomePipeline:
         assert "Allowlist rule" in d.reason
         assert "force_push_any" in d.reason
 
+    @pytest.mark.parametrize(
+        ("approved", "command", "still_asked"),
+        [
+            (
+                "rule:write_env_files",
+                "git push --force origin main > x.env",
+                ("force_push_main", "force_push_any"),
+            ),
+            ("rule:force_push_any", "git push --force origin main", ("force_push_main",)),
+        ],
+    )
+    def test_an_approved_rule_does_not_cover_the_other_rules_a_call_matches(
+        self, approved, command, still_asked
+    ):
+        # A rule approval covers that rule. A call that also matches a rule
+        # nobody approved still asks, about those rules only.
+        engine = PolicyEngine(task_type="new_task", repo="owner/repo", initial_approvals=[approved])
+        d = engine.evaluate_tool_use("Bash", {"command": command})
+        assert d.outcome == Outcome.REQUIRE_APPROVAL
+        assert sorted(d.matching_rule_ids) == sorted(still_asked)
+        assert d.reason == f"Soft-deny: {', '.join(d.matching_rule_ids)}"
+
+    def test_a_call_whose_every_rule_is_approved_goes_through(self):
+        engine = PolicyEngine(
+            task_type="new_task",
+            repo="owner/repo",
+            initial_approvals=["rule:force_push_any", "rule:force_push_main"],
+        )
+        d = engine.evaluate_tool_use("Bash", {"command": "git push --force origin main"})
+        assert d.outcome == Outcome.ALLOW
+        assert d.reason.startswith("Allowlist rule: ")
+        assert sorted(d.reason.removeprefix("Allowlist rule: ").split(", ")) == [
+            "force_push_any",
+            "force_push_main",
+        ]
+
     def test_bash_pattern_scope_pre_approves_prefix(self):
         engine = PolicyEngine(
             task_type="new_task",
