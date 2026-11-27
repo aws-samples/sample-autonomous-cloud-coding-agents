@@ -16,7 +16,8 @@ This is a heuristic over the command text, not a sandbox:
   parentheses; quoted paths; ``sudo`` / ``env`` / ``command`` / ``nohup`` /
   ``time`` prefixes and leading ``VAR=value`` assignments; ``bash -c`` /
   ``sh -c`` scripts and heredocs a shell reads; ``cd DIR`` before a relative
-  path; ``..`` segments. Any other heredoc body is input, not commands.
+  path; ``..`` segments; ``#`` comments and lines continued with a backslash.
+  Any other heredoc body is input, not commands.
 - Not covered: a target built at run time (``> "$F"``, ``$(...)``, backticks)
   is not guessed at, and neither are writes by other programs (an editor, a
   script, ``git``, a package manager). Unbalanced quotes yield no paths: bash
@@ -117,6 +118,45 @@ def _split_heredocs(command: str) -> tuple[str, list[str]]:
     return "\n".join(kept), scripts
 
 
+# A backslash at the end of a line continues the same command on the next line.
+LINE_CONTINUATION_RE = re.compile(r"\\[ \t]*\r?\n[ \t]*")
+# Characters after which a `#` starts a word, and so a comment.
+_WORD_BREAKS = frozenset(" \t\n;&|()<>")
+
+
+def _unquoted_lines_joined(command: str) -> str:
+    """The command without its comments, its unquoted line breaks read as ``;``.
+
+    A ``#`` starts a comment only at the start of a word and outside quotes, so
+    ``${REF#refs/heads/}``, ``$#`` and ``"#x"`` stay. A line break inside quotes
+    is part of the quoted word.
+    """
+    out: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(command):
+        ch = command[i]
+        if quote == "'":
+            quote = "" if ch == "'" else quote
+        elif ch == "\\":
+            out.append(command[i : i + 2])
+            i += 2
+            continue
+        elif quote == '"':
+            quote = "" if ch == '"' else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and (not out or (out[-1][-1] in _WORD_BREAKS and out[-1][0] != "\\")):
+            end = command.find("\n", i)
+            i = len(command) if end < 0 else end
+            continue
+        elif ch == "\n":
+            ch = " ; "
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _tokens(command: str) -> tuple[list[str], bool]:
     """The command's tokens, and whether shlex read them exactly.
 
@@ -124,8 +164,9 @@ def _tokens(command: str) -> tuple[list[str], bool]:
     Such a command must not read as writing nothing, so its rough words come back
     unparsed and the caller treats every one as a possible target.
     """
-    lexer = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
+    lexer = shlex.shlex(_unquoted_lines_joined(command), posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
+    lexer.commenters = ""
     try:
         return list(lexer), True
     except ValueError:
@@ -241,7 +282,7 @@ def _command_targets(argv: list[str], depth: int) -> list[str]:
 
 
 def _written(command: str, depth: int) -> list[str]:
-    command, scripts = _split_heredocs(command)
+    command, scripts = _split_heredocs(LINE_CONTINUATION_RE.sub(" ", command))
     found = [p for script in scripts for p in _written(script, depth + 1)]
     tokens, exact = _tokens(command)
     if not exact:

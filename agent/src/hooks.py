@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 import nudge_reader
 import task_state
+from bash_writes import LINE_CONTINUATION_RE
 from microvm_lifecycle import ApprovalRecord, get_context
 from nudge_reader import _xml_escape
 from output_scanner import _PATTERNS, scan_tool_output
@@ -350,9 +351,8 @@ _CLONE_CMD_RE = re.compile(
 # ``\n`` put that quoted line in its own segment with no preceding free-text
 # flag, so the guard blocked a legitimate ``gh pr create`` — the exact
 # false-positive the free-text list exists to prevent. A line break that ENDS a
-# command does separate: see ``_command_lines``.
-# A backslash at end-of-line continues the SAME command onto the next line.
-_LINE_CONTINUATION_RE = re.compile(r"\\[ \t]*\r?\n[ \t]*")
+# command does separate: see ``_command_lines``. A backslash at end-of-line
+# continues the SAME command onto the next line (``LINE_CONTINUATION_RE``).
 
 _SHELL_SEPARATOR_RE = re.compile(r"(?:&&|\|\||[;&|])")
 
@@ -453,7 +453,7 @@ def _is_self_reclone(command: str, repo_url: str) -> bool:
     # command, and leaving the break in place separated the verb from the repo so
     # the slug was never found in the verb's segment — a wrapped self re-clone
     # walked straight through.
-    normalized = _LINE_CONTINUATION_RE.sub(" ", command)
+    normalized = LINE_CONTINUATION_RE.sub(" ", command)
     # A line break that ends a command separates like ``;``: the ``-b`` of a
     # ``git checkout -b`` on the line above does not make a clone prose.
     normalized = ";".join(_command_lines(normalized))

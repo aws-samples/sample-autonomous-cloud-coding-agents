@@ -41,6 +41,23 @@ def test_paths_a_command_writes(command, expected):
 
 
 @pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("# create the env file\ncp .env.example .env", [".env", ".env/.env.example"]),
+        ("cp a .env # keep a copy\necho x > b.env", [".env", ".env/a", "b.env"]),
+        ('echo "#not a comment" > .env', [".env"]),
+        ("echo ${GITHUB_REF#refs/heads/} > ref.env", ["ref.env"]),
+        ("echo $# > count.env", ["count.env"]),
+        ("echo a#b > hash.env", ["hash.env"]),
+        ("cp config/.env.example \\\n   config/.env", ["config/.env", "config/.env/.env.example"]),
+        ('git commit -m "first line\n\nsecond line" && echo x > .env', [".env"]),
+    ],
+)
+def test_comments_and_continued_lines(command, expected):
+    assert bash_written_paths(command) == expected
+
+
+@pytest.mark.parametrize(
     "command",
     [
         "cat .env",
