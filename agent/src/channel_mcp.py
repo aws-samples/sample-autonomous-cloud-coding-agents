@@ -9,7 +9,7 @@ deterministic"). There is no Linear MCP — issue text, recent comments, and
 attachments are pre-hydrated at the Lambda tier (the webhook processor +
 ``linear-attachments.ts`` / ``linear-feedback.fetchRecentComments``), and
 outbound reactions / state transitions go through direct GraphQL in
-``linear_reactions.py`` (which reads ``LINEAR_API_TOKEN`` set by config.py —
+``linear_reactions.py`` (which reads the ``LINEAR_API_TOKEN`` config.py holds —
 independent of this module). The Linear MCP was removed after it proved
 non-functional against a single OAuth app (actor=user data reads error;
 actor=app can't re-consent an installed app).
@@ -17,8 +17,7 @@ actor=app can't re-consent an installed app).
 :func:`strip_linear_mcp_servers` ENFORCES that guarantee: it removes any Linear
 MCP server a repo may have COMMITTED to its own ``.mcp.json`` before the SDK
 loads it (the prompt prohibition is not a security boundary — the SDK loads
-``project`` settings and we export ``LINEAR_API_TOKEN``). The pipeline calls it
-on every task with a repo.
+``project`` settings). The pipeline calls it on every task with a repo.
 
 :func:`read_existing_mcp_config` is shared with ``registry.loader``, which
 merges registry servers into the same file.
@@ -124,11 +123,10 @@ def strip_linear_mcp_servers(repo_dir: str) -> int:
     ADR-016 ENFORCEMENT (not just convention): Linear is 100% deterministic and
     the agent must have NO Linear MCP tools. The prompt says so, but a prompt is
     not a security boundary — a repo could COMMIT a ``.mcp.json`` with a
-    ``linear-server`` entry using ``${LINEAR_API_TOKEN}``; the SDK loads
-    ``project`` settings + we export ``LINEAR_API_TOKEN``, so under
-    ``bypassPermissions`` those tools would authenticate and run. This scrubs any
-    such entry from the on-disk config BEFORE the SDK reads it, on every task
-    with a repo, regardless of channel_source.
+    ``linear-server`` entry; the SDK loads ``project`` settings, so under
+    ``bypassPermissions`` those tools would run. This scrubs any such entry
+    from the on-disk config BEFORE the SDK reads it, on every task with a
+    repo, regardless of channel_source.
 
     Returns the number of server entries removed (0 when none / no file).
     Best-effort: a read/write failure logs and returns 0 (the prompt prohibition
@@ -165,6 +163,11 @@ def strip_linear_mcp_servers(repo_dir: str) -> int:
             os.remove(mcp_path)
             removed_file = True
         else:
+            # A linked ``.mcp.json`` becomes a regular file of the clone: the
+            # link's target keeps its content, and ``_hide_edit_from_git``
+            # covers ``.mcp.json`` alone.
+            if os.path.islink(mcp_path):
+                os.remove(mcp_path)
             with open(mcp_path, "w", encoding="utf-8") as f:
                 json.dump(config, f, indent=2)
                 f.write("\n")

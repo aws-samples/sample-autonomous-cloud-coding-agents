@@ -143,16 +143,26 @@ The `run.sh` script overrides the container's default CMD to run `python /app/sr
 | `DRY_RUN` | No | | Set to `1` to validate config and print the length and hash of the prompts without running the agent |
 | `ANTHROPIC_DEFAULT_HAIKU_MODEL` | No | `global.anthropic.claude-haiku-5-5` | Bedrock **inference profile** ID for the small/fast auxiliary model — the pre-flight safety check and WebFetch summarization (see below). Set by the CDK stack (`cdk/src/stacks/agent.ts` (the runtime environment block)), which derives the prefix from `bedrockGeoRegion` — a geo prefix is required |
 | `NUDGES_TABLE_NAME` | No | | **Phase 2.** DynamoDB table for mid-task user nudges (`<user_nudge>` XML blocks injected between turns). If unset, the agent runs without nudge support — `nudge_reader.read_pending()` returns `[]` and logs a WARN once. Set automatically by the CDK stack on every compute backend: in the AgentCore runtime environment, in the ECS task definitions, and for a Lambda MicroVM through `platform_config`. |
-| `JIRA_APP_ACTOR_PROXY_URL` | No | | Resolved per-task from the Jira tenant secret. Forge v2 web-trigger URL used for app-authored Jira comments and transitions. |
-| `JIRA_APP_ACTOR_SHARED_SECRET` | No | | Resolved per-task from the Jira tenant secret. HMAC key for the Forge proxy; redacted from agent diagnostics. |
-| `JIRA_API_TOKEN` | No | | Legacy per-task Jira 3LO token. Used for outbound writes only when no app actor is configured. |
 
-`run_task` removes all Jira credential variables before every invocation,
-including non-Jira tasks, so a warm AgentCore process cannot expose one
-tenant's OAuth or Forge credential to the next task. When it returns or
-raises, it puts the environment of the process back as it found it, so a
-credential that the task resolved (a Linear token, the Jira variables above)
-is no longer in that environment.
+The credentials of a task's issue tracker are not environment variables. A
+Linear or Jira task resolves them from the secret of its workspace or tenant
+(a Linear task asks the AgentCore Identity vault first, where its workspace
+uses it) and holds them in the agent process under the names below, so the
+commands the agent starts do not inherit them. Held values are redacted from
+agent diagnostics.
+
+| Name | Value |
+|------|-------|
+| `LINEAR_API_TOKEN` | OAuth token of the Linear workspace, for the reactions and state transitions on the issue. An exported `LINEAR_API_TOKEN` (`run.sh` passes it to the container) is used when the task holds none. An exported variable stays in the environment, so the commands the agent starts inherit it. |
+| `JIRA_APP_ACTOR_PROXY_URL` | Forge v2 web-trigger URL used for app-authored Jira comments and transitions. |
+| `JIRA_APP_ACTOR_SHARED_SECRET` | HMAC key for the Forge proxy. |
+| `JIRA_API_TOKEN` | Legacy Jira 3LO token. Used for outbound writes only when no app actor is configured. |
+
+`run_task` removes all Jira credentials, from the environment and from what
+the process holds, before every invocation, including non-Jira tasks, so a
+warm AgentCore process cannot expose one tenant's OAuth or Forge credential to
+the next task. When it returns or raises, it puts the environment of the
+process back as it found it and drops every credential the task held.
 
 **Bedrock model access (main model):** Configuring `ANTHROPIC_MODEL` and IAM credentials is not enough. Your AWS account must be able to **invoke** that model in Amazon Bedrock: follow [Request access to models](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html) (Marketplace permissions on first use, Anthropic first-time use where required, valid payment method for Marketplace-backed models). Always use an inference profile ID such as `global.anthropic.claude-opus-5-5`: a bare foundation-model ID cannot be invoked with on-demand throughput and Bedrock rejects it with `ValidationException`. IAM must also grant the model — see [Model configuration](../docs/guides/DEVELOPER_GUIDE.md#model-configuration) for the full layering. If the CLI stops with a message that the model is not available on your Bedrock deployment, fix model access in the console or switch `ANTHROPIC_MODEL` to an entitled profile, then retry.
 

@@ -17,6 +17,7 @@ from linear_reactions import (
     react_task_finished,
     react_task_started,
 )
+from shell import drop_held_secrets, hold_secret
 
 
 @pytest.fixture(autouse=True)
@@ -204,6 +205,16 @@ class TestLinearPath:
             )
             assert post.call_count == 1
             assert post.call_args.kwargs["json"]["variables"]["emoji"] == EMOJI_SUCCESS
+
+    def test_reaction_is_sent_with_the_token_the_task_holds(self, monkeypatch):
+        """A task holds its token in the process (``shell.hold_secret``); the
+        environment, which the other tests set as a local run does, has none."""
+        monkeypatch.delenv("LINEAR_API_TOKEN", raising=False)
+        hold_secret("LINEAR_API_TOKEN", "lin_api_held")
+        with patch("linear_reactions.requests.post", return_value=_ok_response()) as post:
+            react_task_finished("linear", {"linear_issue_id": "issue-abc"}, success=True)
+
+        assert post.call_args.kwargs["headers"]["Authorization"] == "lin_api_held"
 
 
 class TestAgentSessionTasks:
@@ -471,9 +482,10 @@ class TestSweepStaleReactions:
 
     def test_sweep_finishes_with_the_token_it_was_started_with(self, monkeypatch):
         """The sweep is a thread and can still be running when its task ends,
-        which is when ``run_task`` takes ``LINEAR_API_TOKEN`` out of the
-        environment."""
-        monkeypatch.setenv("LINEAR_API_TOKEN", "lin_api_test")
+        which is when ``run_task`` drops the ``LINEAR_API_TOKEN`` the task
+        held."""
+        monkeypatch.delenv("LINEAR_API_TOKEN", raising=False)
+        hold_secret("LINEAR_API_TOKEN", "lin_api_test")
         responses = iter(
             [
                 _ok_response(reaction_id="r-new-eyes"),
@@ -487,7 +499,7 @@ class TestSweepStaleReactions:
 
         def linear(_url, **request):
             if "Viewer" in request["json"]["query"]:  # the first call of the sweep
-                monkeypatch.delenv("LINEAR_API_TOKEN")  # the task ends
+                drop_held_secrets()  # the task ends
             return next(responses)
 
         with patch("linear_reactions.requests.post", side_effect=linear) as post:

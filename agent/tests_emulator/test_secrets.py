@@ -14,6 +14,7 @@ import pytest
 from botocore.exceptions import ClientError
 
 from config import resolve_github_token, resolve_linear_api_token
+from shell import drop_held_secrets, held_secret
 
 
 @pytest.fixture
@@ -35,16 +36,19 @@ def create_secret(emulator):
 
 @pytest.fixture
 def token_env(agent_env, monkeypatch):
-    """Both resolvers cache the token in ``os.environ``; undo that after the test.
+    """The GitHub resolver caches the token in ``os.environ``, the Linear one
+    holds it in the process; undo both after the test.
 
-    They assign ``os.environ[...]`` directly, which pytest only reverts for
-    variables ``monkeypatch`` already owns — so claim them here, set to empty
-    (which the resolvers treat as "not cached").
+    The first assigns ``os.environ[...]`` directly, which pytest only reverts for
+    a variable ``monkeypatch`` already owns — so claim it here. Both variables are
+    set to empty, which the resolvers treat as "not cached".
     """
     monkeypatch.setenv("GITHUB_TOKEN", "")
     monkeypatch.setenv("LINEAR_API_TOKEN", "")
     monkeypatch.delenv("LINEAR_VAULT_ENABLED", raising=False)
     monkeypatch.delenv("LINEAR_OAUTH_SECRET_ARN", raising=False)
+    yield
+    drop_held_secrets()
 
 
 class TestGithubTokenFromSecretsManager:
@@ -98,7 +102,8 @@ class TestLinearTokenFromSecretsManager:
         resolved = resolve_linear_api_token({"linear_oauth_secret_arn": arn})
 
         assert resolved == "emulator-linear-access"
-        assert os.environ["LINEAR_API_TOKEN"] == "emulator-linear-access"  # noqa: S105
+        assert held_secret("LINEAR_API_TOKEN") == "emulator-linear-access"
+        assert os.environ["LINEAR_API_TOKEN"] == ""  # held in the process, not exported
 
     # ``shell.log`` writes to fd 1 directly, so these two read it with ``capfd``.
     def test_secret_that_is_not_json_yields_no_token(self, token_env, create_secret, capfd):

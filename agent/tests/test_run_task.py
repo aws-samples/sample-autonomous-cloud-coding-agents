@@ -7,7 +7,8 @@ test here fails when ``run_task`` stops making one of those calls, or makes it w
 something else.
 
 The repository setup, the agent and the post-hooks are stubbed, and so is what a
-task writes outside its container: the task record, the memory, the Linear issue.
+task writes outside its container: the task record, the memory, the requests to
+its issue tracker.
 The workflow files, the configuration and the system prompt are the real ones.
 """
 
@@ -25,7 +26,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import runner
+import shell
 from config import NEEDS_INPUT_MARKER
+from linear_reactions import react_task_finished
 from models import AgentResult, RepoSetup
 from pipeline import run_task
 from post_hooks import VerifyOutcome
@@ -60,11 +63,14 @@ def _run_task(
     "Agent notes" section of the pull request. ``ensure_pr`` answers ``_PR_URL``.
     ``setup_error`` is what the repository setup raises instead of returning.
     The stubbed agent starts in the environment the runner prepares for the real
-    one.
+    one. The eyes on a Linear issue are not posted (their id is ``reaction-42``);
+    what the task posts to its issue tracker besides goes to ``requests_post``
+    and what it reads there to ``requests_get``, which both answer 200.
     ``task_fields`` go to ``run_task`` as they are. Returns the result, the stubs
     the tests assert on, the prompt, system prompt, working directory and
-    configuration the agent was started with, and ``getenv``, which looks a
-    variable up in the environment it was started with."""
+    configuration the agent was started with, and two lookups of a variable:
+    ``getenv`` in the environment the agent was started with, ``command_getenv``
+    in the one a repository command would have got then."""
     run = SimpleNamespace()
     task: dict[str, Any] = {
         "repo_url": "o/r",
@@ -80,6 +86,7 @@ def _run_task(
         runner._setup_agent_env(config)
         # A lookup and not the copy itself: pytest --showlocals prints ``run``.
         run.getenv = dict(os.environ).get
+        run.command_getenv = shell._clean_env().get
         return agent_result or _agent_succeeded()
 
     span = MagicMock()
@@ -111,7 +118,15 @@ def _run_task(
         patch("pipeline.get_disk_usage", return_value=0),
         patch("pipeline.print_metrics"),
         patch("pipeline.react_task_started", return_value="reaction-42"),
-        patch("pipeline.react_task_finished") as run.react_task_finished,
+        patch("pipeline.react_task_finished", wraps=react_task_finished) as run.react_task_finished,
+        patch(
+            "requests.post",
+            return_value=MagicMock(status_code=200, content=b"{}", **{"json.return_value": {}}),
+        ) as run.requests_post,
+        patch(
+            "requests.get",
+            return_value=MagicMock(status_code=200, **{"json.return_value": {}}),
+        ) as run.requests_get,
     ):
         task_state.get_task.return_value = None  # the task was not cancelled
         run.result = run_task(**task)
@@ -356,25 +371,33 @@ _TASK_ENVIRON = {
     "WORKFLOW_STEP": "implement",
 }
 
-# For each issue tracker, what Secrets Manager holds and the variables a task
-# from that tracker resolves it into.
+_FORGE_PROXY = "https://t-1.webtrigger.atlassian.app/public/trigger"
+
+# For each issue tracker: what Secrets Manager holds; the names under which a
+# task from that tracker holds it; the issue of the task; and where the feedback
+# on that issue goes, with which token. The Forge proxy of a Jira tenant takes no
+# token: a request to it is signed, and is only made with the proxy's key.
 _TRACKERS = {
     "linear": (
         {"access_token": "lin_oauth_of_the_task"},
         {"LINEAR_API_TOKEN": "lin_oauth_of_the_task"},
+        {"linear_issue_id": "iss-1"},
+        ("https://api.linear.app/graphql", "lin_oauth_of_the_task"),
     ),
     "jira": (
         {
             "access_token": "jira_oauth_of_the_task",
-            "app_actor_proxy_url": "https://forge.example/trigger",
-            "app_actor_shared_secret": "forge_secret_of_the_task",
+            "app_actor_proxy_url": _FORGE_PROXY,
+            "app_actor_shared_secret": "forge_secret_of_the_task_0123456789",
         },
         {
             "JIRA_API_TOKEN": "jira_oauth_of_the_task",
             "JIRA_APP_ACTOR_CONFIGURED": "1",
-            "JIRA_APP_ACTOR_PROXY_URL": "https://forge.example/trigger",
-            "JIRA_APP_ACTOR_SHARED_SECRET": "forge_secret_of_the_task",
+            "JIRA_APP_ACTOR_PROXY_URL": _FORGE_PROXY,
+            "JIRA_APP_ACTOR_SHARED_SECRET": "forge_secret_of_the_task_0123456789",
         },
+        {"jira_cloud_id": "cloud-1", "jira_issue_key": "KAN-1"},
+        (_FORGE_PROXY, None),
     ),
 }
 
@@ -397,9 +420,10 @@ def _environ_watch() -> Callable[[], set[str]]:
 
 class TestWhatATaskLeavesInTheEnvironment:
     """A task puts into the environment of the process what git, ``gh``, the agent
-    and the commit hook read there, and the credentials of its issue tracker. The
-    process can go on after the task: a server that takes the next one, a script,
-    this test run. ``run_task`` leaves the environment as it found it."""
+    and the commit hook read there. The credentials of its issue tracker it holds
+    in the process instead (``shell.hold_secret``). The process can go on after
+    the task: a server that takes the next one, a script, this test run.
+    ``run_task`` leaves the environment as it found it, and holds nothing."""
 
     @pytest.fixture(params=["unset", "set"])
     def caller(self, request, monkeypatch) -> None:
@@ -414,9 +438,10 @@ class TestWhatATaskLeavesInTheEnvironment:
     @pytest.fixture(params=_TRACKERS)
     def tracker(self, request, monkeypatch) -> SimpleNamespace:
         """A task from Linear or from Jira, in a process that has none of the
-        tracker's credentials. Returns the fields of the task and the variables
-        it resolves the credentials into."""
-        stored, credentials = _TRACKERS[request.param]
+        tracker's credentials. Returns the fields of the task, the names it
+        holds the credentials under, and where its feedback goes with which
+        token."""
+        stored, credentials, issue, feedback = _TRACKERS[request.param]
         for name in credentials:
             monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv("AWS_REGION", "us-east-1")
@@ -429,9 +454,10 @@ class TestWhatATaskLeavesInTheEnvironment:
         return SimpleNamespace(
             fields={
                 "channel_source": request.param,
-                "channel_metadata": {f"{request.param}_oauth_secret_arn": arn},
+                "channel_metadata": {f"{request.param}_oauth_secret_arn": arn, **issue},
             },
             credentials=credentials,
+            feedback=feedback,
         )
 
     def test_agent_sees_the_values_of_the_task_and_the_caller_gets_its_own_back(self, caller):
@@ -499,12 +525,21 @@ class TestWhatATaskLeavesInTheEnvironment:
         assert {name: run.getenv(name) for name in for_the_agent} == for_the_agent
         assert changed() == set()
 
-    def test_agent_sees_the_credentials_of_the_tracker_and_none_is_left_behind(self, tracker):
+    def test_tracker_credentials_are_held_not_exported_and_dropped_after_the_task(self, tracker):
         changed = _environ_watch()
 
         run = _run_task(**tracker.fields)
 
-        assert {name: run.getenv(name) for name in tracker.credentials} == tracker.credentials
+        # Neither the agent nor a command of the repository is started with one.
+        assert [name for name in tracker.credentials if run.getenv(name) is not None] == []
+        assert [name for name in tracker.credentials if run.command_getenv(name) is not None] == []
+        # The feedback on the issue is sent with them all the same.
+        sent = {
+            (request.args[0], request.kwargs["headers"].get("Authorization"))
+            for request in run.requests_post.call_args_list + run.requests_get.call_args_list
+        }
+        assert sent == {tracker.feedback}
+        assert [name for name in tracker.credentials if shell.held_secret(name)] == []
         assert changed() == set()
 
     def test_task_of_a_tracker_that_fails_leaves_no_credential_behind(self, tracker):
@@ -513,6 +548,7 @@ class TestWhatATaskLeavesInTheEnvironment:
         with pytest.raises(RuntimeError, match="clone failed"):
             _run_task(setup_error=RuntimeError("clone failed"), **tracker.fields)
 
+        assert [name for name in tracker.credentials if shell.held_secret(name)] == []
         assert changed() == set()
 
     def test_tracker_credentials_of_the_caller_are_back_after_the_task(self, tracker, monkeypatch):

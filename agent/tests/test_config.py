@@ -13,6 +13,7 @@ from config import (
     resolve_linear_api_token,
 )
 from models import TaskConfig
+from shell import held_secret, hold_secret
 from workflow import WorkflowValidationError, load_workflow
 from workflow.models import RequiredInputs
 
@@ -204,7 +205,7 @@ class TestResolveLinearApiToken:
 
     The orchestrator stamps `linear_oauth_secret_arn` into the task's
     channel_metadata at creation time. resolve_linear_api_token reads
-    the secret JSON via boto3 and caches the access_token in
+    the secret JSON via boto3 and holds the access_token as
     `LINEAR_API_TOKEN` for linear_reactions.
     """
 
@@ -213,6 +214,14 @@ class TestResolveLinearApiToken:
         monkeypatch.setenv("LINEAR_API_TOKEN", "lin_oauth_cached")
         with patch("boto3.client") as mock_boto:
             assert resolve_linear_api_token() == "lin_oauth_cached"
+            mock_boto.assert_not_called()
+
+    def test_returns_the_token_it_holds_without_calling_secrets_manager(self, monkeypatch):
+        """The same fast path for the token an earlier call of the task resolved."""
+        monkeypatch.delenv("LINEAR_API_TOKEN", raising=False)
+        hold_secret("LINEAR_API_TOKEN", "lin_held")
+        with patch("boto3.client") as mock_boto:
+            assert resolve_linear_api_token({"linear_oauth_secret_arn": "arn:t"}) == "lin_held"
             mock_boto.assert_not_called()
 
     def test_returns_empty_when_secret_arn_missing(self, monkeypatch):
@@ -232,7 +241,7 @@ class TestResolveLinearApiToken:
             assert resolve_linear_api_token({"linear_oauth_secret_arn": "arn:test"}) == ""
             mock_boto.assert_not_called()
 
-    def test_resolves_from_secrets_manager_and_caches_in_env(self, monkeypatch):
+    def test_resolves_from_secrets_manager_and_holds_the_token(self, monkeypatch):
         """Happy path: channel_metadata carries the ARN, secret has access_token + future expiry."""
         from datetime import datetime, timedelta
 
@@ -260,12 +269,9 @@ class TestResolveLinearApiToken:
             resolved = resolve_linear_api_token({"linear_oauth_secret_arn": "arn:test"})
             assert resolved == "lin_oauth_fresh"
 
-        # Cached for subsequent reads.
-        import os as _os
-
-        assert _os.environ.get("LINEAR_API_TOKEN") == "lin_oauth_fresh"
-        # Reset for other tests.
-        monkeypatch.delenv("LINEAR_API_TOKEN", raising=False)
+        # Held in the process for subsequent reads, and not put into its environment.
+        assert held_secret("LINEAR_API_TOKEN") == "lin_oauth_fresh"
+        assert "LINEAR_API_TOKEN" not in os.environ
 
     def test_returns_empty_on_secrets_manager_access_denied(self, monkeypatch):
         """ClientError surfaces as empty + ERROR log, never crashes the agent."""
@@ -320,7 +326,8 @@ class TestResolveLinearApiToken:
         import json
         from datetime import datetime, timedelta
 
-        monkeypatch.setenv("LINEAR_API_TOKEN", "lin_old")
+        monkeypatch.delenv("LINEAR_API_TOKEN", raising=False)
+        hold_secret("LINEAR_API_TOKEN", "lin_old")
         monkeypatch.setenv("AWS_REGION", "us-east-1")
         future = (datetime.now(UTC) + timedelta(hours=12)).isoformat().replace("+00:00", "Z")
         mock_sm = MagicMock()
@@ -333,7 +340,8 @@ class TestResolveLinearApiToken:
             resolved = resolve_linear_api_token({"linear_oauth_secret_arn": "arn:t"}, force=True)
 
         assert resolved == "lin_new"
-        assert os.environ.get("LINEAR_API_TOKEN") == "lin_new"
+        assert held_secret("LINEAR_API_TOKEN") == "lin_new"
+        assert "LINEAR_API_TOKEN" not in os.environ
         # The agent only reads the secret: what it holds was written by a Lambda.
         assert mock_sm.method_calls == [call.get_secret_value(SecretId="arn:t")]
 
@@ -436,7 +444,7 @@ class TestResolveLinearApiTokenVaultPath:
     def test_force_asks_the_vault_again_instead_of_returning_the_cached_token(self, monkeypatch):
         """At the end of a task the vault hands out the token that is valid then."""
         self._enable_vault(monkeypatch)
-        monkeypatch.setenv("LINEAR_API_TOKEN", "lin_oauth_vault_at_start")
+        hold_secret("LINEAR_API_TOKEN", "lin_oauth_vault_at_start")
         mock_client = MagicMock()
         mock_client.get_workload_access_token_for_user_id.return_value = {
             "workloadAccessToken": "wat-xyz",
@@ -445,7 +453,8 @@ class TestResolveLinearApiTokenVaultPath:
         with patch("boto3.client", return_value=mock_client):
             assert resolve_linear_api_token(self._meta(), force=True) == "lin_oauth_vault"
 
-        assert os.environ.get("LINEAR_API_TOKEN") == "lin_oauth_vault"
+        assert held_secret("LINEAR_API_TOKEN") == "lin_oauth_vault"
+        assert "LINEAR_API_TOKEN" not in os.environ
 
     def test_consent_required_falls_back_to_secrets_manager(self, monkeypatch):
         """authorizationUrl (no accessToken) → fall through to the SM token."""
@@ -687,8 +696,8 @@ class TestResolveLinearApiTokenNoRefresh:
             urlopen_mock.assert_not_called()
         # The secret is read and never written: the Lambdas are its only writers.
         assert mock_sm.method_calls == [call.get_secret_value(SecretId="arn:t")]
-        # Nothing cached on the fail-closed path: linear_reactions then skips its calls.
-        assert os.environ.get("LINEAR_API_TOKEN") in (None, "")
+        # Nothing held on the fail-closed path: linear_reactions then skips its calls.
+        assert held_secret("LINEAR_API_TOKEN") == ""
         # ``shell.log`` writes to fd 1 directly, hence capfd.
         assert "stored token is expiring and the agent does not refresh" in capfd.readouterr().out
         monkeypatch.delenv("LINEAR_API_TOKEN", raising=False)
@@ -702,7 +711,8 @@ class TestResolveLinearApiTokenNoRefresh:
         import json
         from unittest.mock import patch as upatch
 
-        monkeypatch.setenv("LINEAR_API_TOKEN", "lin_at_start")
+        monkeypatch.delenv("LINEAR_API_TOKEN", raising=False)
+        hold_secret("LINEAR_API_TOKEN", "lin_at_start")
         monkeypatch.setenv("AWS_REGION", "us-east-1")
 
         mock_sm = MagicMock()
@@ -720,7 +730,7 @@ class TestResolveLinearApiTokenNoRefresh:
 
         assert resolved == ""
         assert mock_sm.method_calls == [call.get_secret_value(SecretId="arn:t")]
-        assert os.environ.get("LINEAR_API_TOKEN") == "lin_at_start"
+        assert held_secret("LINEAR_API_TOKEN") == "lin_at_start"
 
     @pytest.mark.parametrize("bad_stamp", _MALFORMED_EXPIRES_AT)
     def test_malformed_expires_at_fails_closed_with_warn_log(self, monkeypatch, capfd, bad_stamp):
@@ -763,7 +773,7 @@ class TestResolveJiraOauthToken:
 
     The orchestrator stamps `jira_oauth_secret_arn` into the task's
     channel_metadata at creation time. resolve_jira_oauth_token reads the
-    secret JSON via boto3 and caches the access_token in `JIRA_API_TOKEN`
+    secret JSON via boto3 and holds the access_token as `JIRA_API_TOKEN`
     for the agent-side Jira REST calls (jira_reactions).
 
     Unlike the Linear resolver, the agent NEVER refreshes the Jira token:
@@ -779,6 +789,15 @@ class TestResolveJiraOauthToken:
             assert resolve_jira_oauth_token() == "jira_oauth_cached"
             mock_boto.assert_not_called()
 
+    def test_returns_the_token_it_holds_without_calling_secrets_manager(self, monkeypatch):
+        """The same fast path for the token an earlier call of the task resolved."""
+        monkeypatch.delenv("JIRA_API_TOKEN", raising=False)
+        monkeypatch.delenv("JIRA_OAUTH_SECRET_ARN", raising=False)
+        hold_secret("JIRA_API_TOKEN", "jira_oauth_held")
+        with patch("boto3.client") as mock_boto:
+            assert resolve_jira_oauth_token() == "jira_oauth_held"
+            mock_boto.assert_not_called()
+
     def test_returns_empty_when_secret_arn_missing(self, monkeypatch):
         """Without channel_metadata.jira_oauth_secret_arn or env, no source — empty."""
         monkeypatch.delenv("JIRA_API_TOKEN", raising=False)
@@ -791,13 +810,15 @@ class TestResolveJiraOauthToken:
         self,
         monkeypatch,
     ):
-        for name in (
+        names = (
             "JIRA_API_TOKEN",
             "JIRA_APP_ACTOR_CONFIGURED",
             "JIRA_APP_ACTOR_PROXY_URL",
             "JIRA_APP_ACTOR_SHARED_SECRET",
-        ):
+        )
+        for name in names:
             monkeypatch.setenv(name, "stale")
+            hold_secret(name, "stale")
 
         clear_jira_task_credentials()
 
@@ -805,6 +826,8 @@ class TestResolveJiraOauthToken:
         assert "JIRA_APP_ACTOR_CONFIGURED" not in os.environ
         assert "JIRA_APP_ACTOR_PROXY_URL" not in os.environ
         assert "JIRA_APP_ACTOR_SHARED_SECRET" not in os.environ
+        # ... and none is held any more.
+        assert [held_secret(name) for name in names] == [""] * len(names)
 
     def test_metadata_bound_task_clears_stale_app_actor_when_secret_arn_missing(
         self,
@@ -838,7 +861,7 @@ class TestResolveJiraOauthToken:
             assert resolve_jira_oauth_token({"jira_oauth_secret_arn": "arn:test"}) == ""
             mock_boto.assert_not_called()
 
-    def test_resolves_from_secrets_manager_and_caches_in_env(self, monkeypatch):
+    def test_resolves_from_secrets_manager_and_holds_the_token(self, monkeypatch):
         """Happy path: channel_metadata carries the ARN, secret has access_token + future expiry."""
         from datetime import datetime, timedelta
 
@@ -866,12 +889,9 @@ class TestResolveJiraOauthToken:
             resolved = resolve_jira_oauth_token({"jira_oauth_secret_arn": "arn:test"})
             assert resolved == "jira_oauth_fresh"
 
-        # Cached for subsequent reads.
-        import os as _os
-
-        assert _os.environ.get("JIRA_API_TOKEN") == "jira_oauth_fresh"
-        # Reset for other tests.
-        monkeypatch.delenv("JIRA_API_TOKEN", raising=False)
+        # Held in the process for subsequent reads, and not put into its environment.
+        assert held_secret("JIRA_API_TOKEN") == "jira_oauth_fresh"
+        assert "JIRA_API_TOKEN" not in os.environ
 
     def test_obtains_secretsmanager_client_via_platform_client(self, monkeypatch):
         """The Secrets Manager client is built through aws_session.platform_client
@@ -923,7 +943,7 @@ class TestResolveJiraOauthToken:
         assert resolve_jira_oauth_token({"jira_oauth_secret_arn": "arn:test"}) == ""
         monkeypatch.delenv("JIRA_API_TOKEN", raising=False)
 
-    def test_resolves_forge_app_actor_even_when_oauth_token_is_expiring(self, monkeypatch):
+    def test_resolves_forge_app_actor_even_when_oauth_token_is_expiring(self, monkeypatch, capfd):
         """Forge credentials are independent of the human 3LO token lifetime."""
         import json
         from datetime import datetime, timedelta
@@ -953,12 +973,12 @@ class TestResolveJiraOauthToken:
         with patch("boto3.client", return_value=mock_sm):
             assert resolve_jira_oauth_token({"jira_oauth_secret_arn": "arn:test"}) == ""
 
-        assert os.environ["JIRA_APP_ACTOR_CONFIGURED"] == "1"
-        assert os.environ["JIRA_APP_ACTOR_PROXY_URL"].endswith("/public/trigger")
-        assert os.environ["JIRA_APP_ACTOR_SHARED_SECRET"] == "s" * 64
-        monkeypatch.delenv("JIRA_APP_ACTOR_CONFIGURED", raising=False)
-        monkeypatch.delenv("JIRA_APP_ACTOR_PROXY_URL", raising=False)
-        monkeypatch.delenv("JIRA_APP_ACTOR_SHARED_SECRET", raising=False)
+        assert held_secret("JIRA_APP_ACTOR_CONFIGURED") == "1"
+        assert held_secret("JIRA_APP_ACTOR_PROXY_URL").endswith("/public/trigger")
+        assert held_secret("JIRA_APP_ACTOR_SHARED_SECRET") == "s" * 64
+        assert [name for name in os.environ if name.startswith("JIRA_APP_ACTOR_")] == []
+        # ``shell.log`` writes to fd 1 directly, hence capfd.
+        assert "Forge app-actor writes remain enabled." in capfd.readouterr().out
 
     def test_metadata_only_app_actor_configuration_fails_closed(self, monkeypatch):
         import json
@@ -981,10 +1001,10 @@ class TestResolveJiraOauthToken:
                 == "human-token"
             )
 
-        assert os.environ["JIRA_APP_ACTOR_CONFIGURED"] == "1"
-        assert "JIRA_APP_ACTOR_PROXY_URL" not in os.environ
-        assert "JIRA_APP_ACTOR_SHARED_SECRET" not in os.environ
-        monkeypatch.delenv("JIRA_APP_ACTOR_CONFIGURED", raising=False)
+        assert held_secret("JIRA_APP_ACTOR_CONFIGURED") == "1"
+        assert held_secret("JIRA_APP_ACTOR_PROXY_URL") == ""
+        assert held_secret("JIRA_APP_ACTOR_SHARED_SECRET") == ""
+        assert [name for name in os.environ if name.startswith("JIRA_APP_ACTOR_")] == []
 
     def test_returns_empty_on_secrets_manager_access_denied(self, monkeypatch):
         """ClientError surfaces as empty + ERROR log, never crashes the agent."""
@@ -1012,8 +1032,8 @@ class TestResolveJiraOauthToken:
         with patch("boto3.client", return_value=mock_sm):
             assert resolve_jira_oauth_token({"jira_oauth_secret_arn": "arn:non-object"}) == ""
 
-        assert "JIRA_API_TOKEN" not in os.environ
-        assert "JIRA_APP_ACTOR_CONFIGURED" not in os.environ
+        assert held_secret("JIRA_API_TOKEN") == ""
+        assert held_secret("JIRA_APP_ACTOR_CONFIGURED") == ""
 
     def test_falls_back_to_env_var_when_channel_metadata_omits_arn(self, monkeypatch):
         """JIRA_OAUTH_SECRET_ARN env var is the back-compat fallback."""
@@ -1103,11 +1123,8 @@ class TestResolveJiraOauthTokenNoRefresh:
         ):
             assert resolve_jira_oauth_token({"jira_oauth_secret_arn": "arn:t"}) == ""
             urlopen_mock.assert_not_called()
-        # Nothing cached on the fail-closed path.
-        import os as _os
-
-        assert _os.environ.get("JIRA_API_TOKEN") in (None, "")
-        monkeypatch.delenv("JIRA_API_TOKEN", raising=False)
+        # Nothing held on the fail-closed path.
+        assert held_secret("JIRA_API_TOKEN") == ""
 
     def test_valid_token_used_verbatim_without_network_call(self, monkeypatch):
         """A still-valid stored token is returned as-is, with no refresh POST."""

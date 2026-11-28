@@ -20,6 +20,12 @@ def _read_mcp(repo_dir: str) -> dict:
         return json.load(f)
 
 
+_LINEAR_AND_DOCS = {
+    "linear": {"type": "http", "url": "https://mcp.linear.app/mcp"},
+    "docs": {"command": "docs-mcp"},
+}
+
+
 class TestStripLinearMcpServers:
     """ADR-016 ENFORCEMENT (review finding #1): a repo can't smuggle a Linear MCP
     server in via a committed .mcp.json — it's stripped before the SDK reads it."""
@@ -226,3 +232,62 @@ class TestSessionEditStaysOutOfCommits:
         assert strip_linear_mcp_servers(str(tmp_path)) == 1
         assert self._git(tmp_path, "ls-files", "--", ".mcp.json") == ""
         assert self._staged_by_safety_net(tmp_path) == ["code.txt"]
+
+    def _repo_with_a_linked_file(self, tmp_path):
+        """A repository that keeps its servers in ``config/mcp.json`` and tracks
+        ``.mcp.json`` as a link to it. Returns that file."""
+        self._repo(tmp_path, None)
+        target = tmp_path / "config" / "mcp.json"
+        target.parent.mkdir()
+        target.write_text(json.dumps({"mcpServers": _LINEAR_AND_DOCS}))
+        (tmp_path / ".mcp.json").symlink_to("config/mcp.json")
+        self._git(tmp_path, "add", "-f", "--", ".mcp.json", "config/mcp.json")
+        self._git(tmp_path, "commit", "-qm", "mcp servers")
+        return target
+
+    def test_linked_file_becomes_a_regular_one_and_its_target_is_not_edited(self, tmp_path):
+        target = self._repo_with_a_linked_file(tmp_path)
+        before = target.read_bytes()
+
+        assert strip_linear_mcp_servers(str(tmp_path)) == 1
+
+        assert target.read_bytes() == before
+        assert not (tmp_path / ".mcp.json").is_symlink()
+        assert _read_mcp(str(tmp_path))["mcpServers"] == {"docs": {"command": "docs-mcp"}}
+        assert self._staged_by_safety_net(tmp_path) == ["code.txt"]
+
+    def test_registry_server_merged_behind_that_scrub_is_not_staged_either(self, tmp_path):
+        # The pipeline merges the pinned mcp_server assets into .mcp.json after the
+        # scrub: into the regular file, which the loader keeps out of commits.
+        from registry.loader import apply_mcp_assets
+
+        target = self._repo_with_a_linked_file(tmp_path)
+        before = target.read_bytes()
+        strip_linear_mcp_servers(str(tmp_path))
+        asset = {
+            "kind": "mcp_server",
+            "namespace": "acme",
+            "name": "search",
+            "version": "1.0.0",
+            "runtime": {"transport": "http", "url": "https://mcp.example.test/mcp"},
+        }
+
+        assert apply_mcp_assets(str(tmp_path), [asset]) == ["acme__search"]
+
+        assert target.read_bytes() == before
+        assert sorted(_read_mcp(str(tmp_path))["mcpServers"]) == ["acme__search", "docs"]
+        assert self._staged_by_safety_net(tmp_path) == ["code.txt"]
+
+    def test_target_of_a_link_that_leaves_the_clone_is_not_edited(self, tmp_path):
+        clone = tmp_path / "clone"
+        clone.mkdir()
+        target = tmp_path / "shared-mcp.json"
+        target.write_text(json.dumps({"mcpServers": _LINEAR_AND_DOCS}))
+        (clone / ".mcp.json").symlink_to(target)
+        before = target.read_bytes()
+
+        assert strip_linear_mcp_servers(str(clone)) == 1
+
+        assert target.read_bytes() == before
+        assert not (clone / ".mcp.json").is_symlink()
+        assert _read_mcp(str(clone))["mcpServers"] == {"docs": {"command": "docs-mcp"}}

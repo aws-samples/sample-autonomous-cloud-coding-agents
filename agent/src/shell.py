@@ -130,10 +130,12 @@ def slugify(text: str, max_len: int = 40) -> str:
     return text or "task"
 
 
-# The credentials the agent puts into its own environment. Every repository
-# command inherits them (see ``_clean_env``), so a build that prints its
-# environment, or the agent running ``printenv``, writes them into the log. The
-# patterns below know GitHub token shapes only; these are redacted by value.
+# The credentials that can be in the agent's environment: the GitHub token, which
+# the agent puts there, and those of an issue tracker when a local run exports
+# them. Every repository command inherits them (see ``_clean_env``), so a build
+# that prints its environment, or the agent running ``printenv``, writes them
+# into the log. The patterns below know GitHub token shapes only; these are
+# redacted by value.
 _SECRET_ENV_VARS = (
     "GITHUB_TOKEN",
     "GH_TOKEN",
@@ -146,11 +148,39 @@ _SECRET_ENV_VARS = (
 # mangle unrelated text that happens to contain it.
 _MIN_REDACTABLE_SECRET_LEN = 12
 
+# The credentials of the task's issue tracker. They are kept here and not in the
+# environment, which every command the agent starts inherits.
+_held_secrets: dict[str, str] = {}
+
+
+def hold_secret(name: str, value: str) -> None:
+    """Keep ``value`` in this process under ``name``, outside the environment.
+
+    A value that is not a string raises ``TypeError``, as it does in
+    ``os.environ``: the values come from a secret's JSON, and ``redact_secrets``
+    reads every held value for each line that is logged.
+    """
+    if not isinstance(value, str):
+        raise TypeError(f"{name}: str expected, not {type(value).__name__}")
+    _held_secrets[name] = value
+
+
+def held_secret(name: str) -> str:
+    """The value held under ``name``. Without one, the environment variable of
+    that name (a local run that exports it), else ``""``."""
+    return _held_secrets.get(name) or os.environ.get(name, "")
+
+
+def drop_held_secrets(*names: str) -> None:
+    """Forget what is held under ``names``; without a name, everything held."""
+    for name in names or tuple(_held_secrets):
+        _held_secrets.pop(name, None)
+
 
 def redact_secrets(text: str) -> str:
     """Redact tokens and secrets from log output."""
-    for name in _SECRET_ENV_VARS:
-        secret = os.environ.get(name, "")
+    secrets = [os.environ.get(name, "") for name in _SECRET_ENV_VARS]
+    for secret in secrets + list(_held_secrets.values()):
         if len(secret) >= _MIN_REDACTABLE_SECRET_LEN:
             text = text.replace(secret, "***")
     # GitHub and generic token-like values.

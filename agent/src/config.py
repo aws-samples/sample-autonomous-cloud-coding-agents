@@ -7,7 +7,7 @@ from datetime import UTC
 
 from models import AttachmentConfig, TaskConfig
 from shared_constants import SHARED_CONSTANTS
-from shell import log
+from shell import drop_held_secrets, held_secret, hold_secret, log
 
 AGENT_WORKSPACE = os.environ.get("AGENT_WORKSPACE", "/workspace")
 
@@ -176,8 +176,8 @@ def resolve_linear_api_token(  # noqa: C901 -- 34 when the ceiling of 15 was set
     into the task record's ``channel_metadata`` at task-creation time.
     Pass that dict in via ``channel_metadata`` (the pipeline does this
     automatically). We fetch the per-workspace secret, parse the token
-    JSON, and cache the access_token in
-    ``LINEAR_API_TOKEN`` so the one remaining consumer —
+    JSON, and hold the access_token in this process as ``LINEAR_API_TOKEN``
+    (``shell.hold_secret``), not in its environment, so the one remaining consumer —
     ``linear_reactions.py``'s direct-GraphQL Authorization header (reactions +
     state transitions) — keeps working. (ADR-016: there is no Linear MCP; this
     token no longer feeds an ``.mcp.json`` placeholder.)
@@ -210,7 +210,7 @@ def resolve_linear_api_token(  # noqa: C901 -- 34 when the ceiling of 15 was set
     USER_FEDERATION service-side issue that parked Phase 2.0a no longer
     reproduces and that the flow forwards the ``actor=app`` agent install.
     """
-    cached = os.environ.get("LINEAR_API_TOKEN", "")
+    cached = held_secret("LINEAR_API_TOKEN")
     if cached and not force:
         return cached
 
@@ -223,7 +223,7 @@ def resolve_linear_api_token(  # noqa: C901 -- 34 when the ceiling of 15 was set
     # USER_FEDERATION bug it cited no longer reproduces).
     vault_token = _resolve_linear_token_via_vault(channel_metadata)
     if vault_token:
-        os.environ["LINEAR_API_TOKEN"] = vault_token
+        hold_secret("LINEAR_API_TOKEN", vault_token)
         return vault_token
 
     # Prefer the per-task channel_metadata; fall back to env var so the
@@ -325,7 +325,7 @@ def resolve_linear_api_token(  # noqa: C901 -- 34 when the ceiling of 15 was set
 
     access = token_obj.get("access_token", "")
     if access:
-        os.environ["LINEAR_API_TOKEN"] = access
+        hold_secret("LINEAR_API_TOKEN", access)
     return access
 
 
@@ -341,6 +341,7 @@ def clear_jira_task_credentials() -> None:
     """Remove Jira credentials left by an earlier task in this process."""
     for name in _JIRA_TASK_CREDENTIAL_ENV_VARS:
         os.environ.pop(name, None)
+    drop_held_secrets(*_JIRA_TASK_CREDENTIAL_ENV_VARS)
 
 
 def resolve_jira_oauth_token(channel_metadata: dict[str, str] | None = None) -> str:  # noqa: C901 -- 21 when the ceiling of 15 was set; must not grow
@@ -348,8 +349,9 @@ def resolve_jira_oauth_token(channel_metadata: dict[str, str] | None = None) -> 
 
     The orchestrator stamps ``jira_oauth_secret_arn`` into the task
     record's ``channel_metadata`` at task-creation time. A tenant configured
-    with a Forge app actor gets ``JIRA_APP_ACTOR_*`` environment variables;
+    with a Forge app actor gets ``JIRA_APP_ACTOR_*`` values;
     older tenants retain ``JIRA_API_TOKEN`` as an explicit migration fallback.
+    Both are held in this process (``shell.hold_secret``), not in its environment.
     ``jira_reactions`` always prefers the app actor and never falls back to
     OAuth when an app configuration is present but broken.
 
@@ -380,7 +382,7 @@ def resolve_jira_oauth_token(channel_metadata: dict[str, str] | None = None) -> 
         secret_arn = channel_metadata.get("jira_oauth_secret_arn", "")
     if not secret_arn:
         secret_arn = os.environ.get("JIRA_OAUTH_SECRET_ARN", "")
-    cached = os.environ.get("JIRA_API_TOKEN", "")
+    cached = held_secret("JIRA_API_TOKEN")
     if cached and not secret_arn and channel_metadata is None:
         return cached
 
@@ -471,11 +473,11 @@ def resolve_jira_oauth_token(channel_metadata: dict[str, str] | None = None) -> 
     if any(field in token_obj for field in app_actor_fields):
         # The marker makes partial/corrupt app setup fail closed in
         # jira_reactions. Do not silently post as the OAuth authorizing user.
-        os.environ["JIRA_APP_ACTOR_CONFIGURED"] = "1"
+        hold_secret("JIRA_APP_ACTOR_CONFIGURED", "1")
         if app_proxy_url:
-            os.environ["JIRA_APP_ACTOR_PROXY_URL"] = app_proxy_url
+            hold_secret("JIRA_APP_ACTOR_PROXY_URL", app_proxy_url)
         if app_shared_secret:
-            os.environ["JIRA_APP_ACTOR_SHARED_SECRET"] = app_shared_secret
+            hold_secret("JIRA_APP_ACTOR_SHARED_SECRET", app_shared_secret)
 
     # Fail closed if the stored token is expiring — the agent cannot refresh
     # without burning Atlassian's rotating refresh_token (see docstring). The
@@ -484,7 +486,7 @@ def resolve_jira_oauth_token(channel_metadata: dict[str, str] | None = None) -> 
     if _is_expiring(token_obj.get("expires_at", "")):
         suffix = (
             " Forge app-actor writes remain enabled."
-            if os.environ.get("JIRA_APP_ACTOR_CONFIGURED") == "1"
+            if held_secret("JIRA_APP_ACTOR_CONFIGURED") == "1"
             else " Jira OAuth fallback writes will be skipped for this task."
         )
         log(
@@ -497,7 +499,7 @@ def resolve_jira_oauth_token(channel_metadata: dict[str, str] | None = None) -> 
 
     access = token_obj.get("access_token", "")
     if access:
-        os.environ["JIRA_API_TOKEN"] = access
+        hold_secret("JIRA_API_TOKEN", access)
     return access
 
 

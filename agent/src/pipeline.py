@@ -46,7 +46,7 @@ from post_hooks import (
 )
 from progress_writer import _ProgressWriter
 from prompt_builder import build_system_prompt, discover_project_config
-from shell import log, log_error_cw
+from shell import drop_held_secrets, log, log_error_cw
 from telemetry import (
     _TrajectoryWriter,
     format_bytes,
@@ -1028,12 +1028,13 @@ def _write_memory(
 
 @contextmanager
 def _task_environ_restored() -> Generator[None]:
-    """Leave ``os.environ`` as it was found, on return and on exception (#635).
+    """Leave ``os.environ`` as it was found, on return and on exception (#635),
+    and drop the credentials of its issue tracker that the task held.
 
     ``os.environ`` belongs to the process, so what a task writes there outlives
     the task: a process that carries on after ``run_task`` would commit as
-    ``bgagent``, keep the task's GitHub token and the credentials of its issue
-    tracker, and hand a later task this task's ``PROMPT_VERSION``.
+    ``bgagent``, keep the task's GitHub token, and hand a later task this task's
+    ``PROMPT_VERSION``. What ``shell`` holds for a task outlives it the same way.
 
     For one task at a time per process, like ``os.environ`` itself: of two that
     overlap, the one that ends first undoes what the other has changed while
@@ -1043,6 +1044,7 @@ def _task_environ_restored() -> Generator[None]:
     try:
         yield
     finally:
+        drop_held_secrets()
         for name in os.environ.keys() - before.keys():
             os.environ.pop(name, None)
         os.environ.update(before)
@@ -1339,7 +1341,7 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
             # metadata — so they belong before the clone/build.
             #
             # Resolve the per-channel access token from Secrets Manager first
-            # (react_task_started/comment_task_started read the env var it sets).
+            # (react_task_started/comment_task_started read what it holds).
             if config.channel_source == "linear":
                 resolve_linear_api_token(config.channel_metadata)
             elif config.channel_source == "jira":
@@ -1404,8 +1406,8 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
             # ADR-016 ENFORCEMENT: strip any Linear MCP server a repo may have
             # COMMITTED to its own .mcp.json before the SDK reads it — the prompt
             # prohibition ("you have no Linear tools") is not a security boundary,
-            # and we export LINEAR_API_TOKEN + load project settings under
-            # bypassPermissions. Runs for every channel (defense-in-depth).
+            # and the SDK loads project settings under bypassPermissions. Runs
+            # for every channel (defense-in-depth).
             strip_linear_mcp_servers(setup.repo_dir)
 
             # Registry assets (#246): merge resolved mcp_server configs into
