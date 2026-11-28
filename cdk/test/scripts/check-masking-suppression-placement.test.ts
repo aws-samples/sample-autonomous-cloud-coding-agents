@@ -64,6 +64,8 @@ interface Options {
   readonly semgrep?: 'missing' | 'fails' | 'scans-nothing';
   /** The files semgrep reports as scanned; every file of the case unless given. */
   readonly scanned?: readonly string[];
+  /** The errors semgrep reports, one for each file it gave up on; none unless given. `null`: its report holds no such list. */
+  readonly errors?: ReadonlyArray<{ level: 'error' | 'warn' | 'info'; path?: string; message: string }> | null;
   /** Leave the root without a git repository. */
   readonly noGit?: boolean;
   /** Symbolic links to make before `git add`: path of the link -> its target. */
@@ -97,6 +99,7 @@ function run(files: Record<string, string>, findings: readonly Finding[], option
 
     const report = {
       results: findings.map(([file, line, rule]) => ({ path: file, start: { line }, check_id: `semgrep.${rule}` })),
+      ...(options.errors === null ? {} : { errors: options.errors ?? [] }),
       paths: { scanned: options.semgrep === 'scans-nothing' ? [] : options.scanned ?? Object.keys(files) },
     };
     fs.mkdirSync(bin);
@@ -269,6 +272,27 @@ describe('check-masking-suppression-placement', () => {
       test.each(names)('rejects the bare suppression in %s', (name) => {
         expect(result.stderr).toContain(`${name}:2 (semgrep reads `);
       });
+    });
+
+    test('reads the files under .semgrep/, all but the rule file, which spells the word to document it', () => {
+      // The registry scan reads that directory too. The masking rules leave it out: only src/a.ts is scanned.
+      const result = run(
+        {
+          'src/a.ts': 'export const x = 1;\n',
+          '.semgrep/extra.ts': tsCatch(` // ${WORD}`),
+          '.semgrep/silent-success-masking.ts': tsCatch(` // ${WORD}: ${TS_RULE} -- a fixture of the rule`),
+          '.semgrep/silent-success-masking.yaml': `# A ${WORD} comment goes on the flagged return line.\nrules: []\n`,
+        },
+        [],
+        { scanned: ['src/a.ts'] },
+      );
+
+      expect(result.status).toBe(1);
+      // One, not two: the line of the rule file is not counted.
+      expect(result.stderr).toContain('1 semgrep suppression(s) not in the form');
+      expect(result.stderr).toContain('.semgrep/extra.ts:5 (semgrep reads ');
+      // No scan reports a finding there for it to bind to, and `semgrep test` reports a suppressed line of a fixture all the same.
+      expect(result.stderr).toContain(`.semgrep/silent-success-masking.ts:5 (${TS_RULE})`);
     });
 
     test('leaves Markdown alone, where the guides have to spell the word', () => {
@@ -498,6 +522,39 @@ describe('check-masking-suppression-placement', () => {
 
       expect(result.status).toBe(2);
       expect(result.stderr).toContain('semgrep scanned no file');
+    });
+
+    // The pinned semgrep reports a rule that timed out and a file it parsed only in part as warnings, and
+    // lists the file as scanned. The level and the two messages are its own.
+    test('when semgrep gave up on a file that holds no suppression', () => {
+      const result = run({ ...files, 'src/slow.ts': 'export const x = 1;\n' }, findings, {
+        errors: [
+          { level: 'warn', path: 'src/slow.ts', message: `Timeout when running semgrep.${TS_RULE} on src/slow.ts:\n ` },
+          // The format of the report makes the file of an error optional.
+          { level: 'warn', message: 'an error that names no file' },
+        ],
+      });
+
+      expect(result.status).toBe(2);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toContain('semgrep reported 2 error(s), so the check cannot rely on its report');
+      expect(result.stderr).toContain(`\n  src/slow.ts: Timeout when running semgrep.${TS_RULE} on src/slow.ts:\n`);
+      expect(result.stderr).toContain('\n  an error that names no file\n');
+    });
+
+    test('when semgrep gave up on the file of a suppression, which it does not call stale', () => {
+      const result = run(files, [], { errors: [{ level: 'warn', path: 'src/a.ts', message: 'Syntax error at line src/a.ts:7:\n `}` was unexpected' }] });
+
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain('\n  src/a.ts: Syntax error at line src/a.ts:7: `}` was unexpected\n');
+      expect(result.stderr).not.toContain('suppress nothing');
+    });
+
+    test('when the report of semgrep holds no list of errors', () => {
+      const result = run(files, findings, { errors: null });
+
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain('holds no list of errors');
     });
 
     test('when there is no tracked source file to read', () => {

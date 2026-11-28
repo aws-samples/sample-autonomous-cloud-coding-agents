@@ -68,7 +68,8 @@ function scan() {
   try {
     stdout = execFileSync(
       'semgrep',
-      ['scan', '--config', RULES, '--exclude', '.semgrep/*', IGNORE_SUPPRESSIONS, '--json', '--quiet', '--metrics=off', '--disable-version-check', '.'],
+      // The files and the time limit of the two scans in mise.toml that this check precedes.
+      ['scan', '--config', RULES, '--exclude', '.semgrep/*', '--exclude', 'docs/src/env.d.ts', '--timeout', '60', IGNORE_SUPPRESSIONS, '--json', '--quiet', '--metrics=off', '--disable-version-check', '.'],
       { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] },
     );
   } catch (err) {
@@ -83,6 +84,17 @@ function scan() {
     report = JSON.parse(stdout);
   } catch (err) {
     cannotRun(`semgrep did not print JSON: ${err.message}`);
+  }
+  // semgrep lists a file it gave up on (a rule that timed out, syntax it cannot parse) as scanned and
+  // reports an error for it: the check stops on any error.
+  if (!Array.isArray(report?.errors)) cannotRun('the report of semgrep holds no list of errors, so the check cannot rely on it.');
+  if (report.errors.length > 0) {
+    cannotRun(
+      `semgrep reported ${report.errors.length} error(s), so the check cannot rely on its report:\n` +
+        report.errors.map((e) => `  ${[e.path, e.message].filter(Boolean).join(': ').replace(/\s+/g, ' ').trim()}\n`).join('') +
+        'After a timeout, run the task again. A file that semgrep cannot parse has to be rewritten; one that holds no code\n' +
+        'that runs, such as a declaration file, may be left out of this scan and of the two masking scans in mise.toml (--exclude).',
+    );
   }
   if (!Array.isArray(report.results) || !Array.isArray(report.paths?.scanned) || report.paths.scanned.length === 0) {
     cannotRun('semgrep scanned no file, so no suppression can be matched to a finding.');
@@ -104,14 +116,14 @@ function isFile(path) {
   }
 }
 
-// Tracked files only; the .semgrep/ fixtures trigger by design.
+// Tracked files only, and not the rule file, which spells the word to document it.
 let tracked;
 try {
   tracked = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 } catch (err) {
   cannotRun(`git ls-files failed: ${String(err.stderr ?? err.message).trim()}`);
 }
-const candidates = tracked.split('\0').filter((f) => f && !f.startsWith('.semgrep/'));
+const candidates = tracked.split('\0').filter((f) => f && f !== RULES);
 // Bytes that are not valid UTF-8 decode to U+FFFD, and the decoded name is then
 // not the file's own: the file cannot be read under it, so the check stops.
 const notUtf8 = candidates.find((f) => f.includes('\uFFFD'));

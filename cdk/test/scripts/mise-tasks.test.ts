@@ -88,6 +88,27 @@ describe('the SAST scans with the rule packs of the semgrep registry', () => {
   });
 });
 
+describe('the masking scans with the rules of .semgrep/', () => {
+  // The suppression check runs before each of them with a scan of its own: what it gives semgrep.
+  const check = fs.readFileSync(path.resolve(__dirname, '../../../scripts/check-masking-suppression-placement.mjs'), 'utf-8');
+  const excludes = [...check.matchAll(/'--exclude', '([^']+)'/g)].map((match) => match[1]);
+  const [, timeout] = /'--timeout', '(\d+)'/.exec(check) ?? [];
+
+  // --strict makes the scan fail when semgrep gave up on a file (a rule that timed out, syntax it cannot
+  // parse). Under --quiet it fails without a word, so the check, which prints the file and semgrep's
+  // message, has to meet the same files within the same time.
+  test.each(['security:sast:masking', 'security:sast:masking:range'])('%s fails on a file semgrep gave up on, and scans what the suppression check scans', (name) => {
+    const scan = task(name).find((line) => line.includes('semgrep scan ')) ?? '';
+
+    expect(task(name).slice(0, task(name).indexOf(scan)).map((line) => line.trim())).toContain('"node scripts/check-masking-suppression-placement.mjs",');
+    expect(scan).toContain(' --strict ');
+    expect(excludes).toContain('.semgrep/*');
+    expect([...scan.matchAll(/ --exclude '([^']+)'/g)].map((match) => match[1])).toEqual(excludes);
+    expect(timeout).toBeDefined();
+    expect(/ --timeout (\d+) /.exec(scan)?.[1]).toBe(timeout);
+  });
+});
+
 describe('the secret scans with gitleaks', () => {
   const gitleaksArguments = (name: string, range?: string): string[] => {
     const [, command] = /^run = ['"](gitleaks [^\\;&|<>]*)['"]$/.exec(task(name).find((line) => line.startsWith('run = ')) ?? '') ?? [];

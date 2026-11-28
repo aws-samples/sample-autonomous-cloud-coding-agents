@@ -352,11 +352,18 @@ description = "Custom semgrep rules: silent-success masking (AI004, #257). Block
 # `semgrep test` validates the rules against their .semgrep/ fixtures first.
 # The scan excludes those fixtures (they trigger by design) and writes SARIF
 # to test-reports/ (gitignored) so findings stay agent-routable (CA-06).
+# It also excludes docs/src/env.d.ts: semgrep parses that file only in part,
+# and a declaration file holds no code that runs. With --strict the scan fails
+# when semgrep gave up on a file (a rule that timed out, syntax it cannot
+# parse). It does not say which file: the suppression check, which runs first,
+# scans the same files with the same --timeout (60 s for a rule on a file where
+# semgrep's default is 5 s, so that a busy machine does not stop the gate) and
+# names it.
 run = [
   "semgrep test .semgrep/",
   "node scripts/check-masking-suppression-placement.mjs",
   "mkdir -p test-reports",
-  "semgrep scan --config .semgrep/silent-success-masking.yaml --exclude '.semgrep/*' --sarif-output=test-reports/semgrep-silent-success-masking.sarif --error --quiet .",
+  "semgrep scan --config .semgrep/silent-success-masking.yaml --exclude '.semgrep/*' --exclude 'docs/src/env.d.ts' --strict --timeout 60 --sarif-output=test-reports/semgrep-silent-success-masking.sarif --error --quiet .",
 ]
 
 [tasks."security:sast:masking:range"]
@@ -372,10 +379,13 @@ description = "Masking scan ratcheted to newly-introduced findings only (per-PR 
 # change would only be caught weekly / at pre-push (which is currently bypassable
 # with --no-verify). Defaults the baseline to origin/main so the task is safe to
 # run anywhere; the per-PR CI job sets SEMGREP_MASKING_BASELINE to the PR base SHA.
+# When the check passes and this scan fails without output, semgrep gave up on
+# the baseline's version of a changed file: run the scan with --json added and
+# read `errors` in its output.
 run = [
   "semgrep test .semgrep/",
   "node scripts/check-masking-suppression-placement.mjs",
-  "semgrep scan --config .semgrep/silent-success-masking.yaml --exclude '.semgrep/*' --baseline-commit \"${SEMGREP_MASKING_BASELINE:-origin/main}\" --error --quiet .",
+  "semgrep scan --config .semgrep/silent-success-masking.yaml --exclude '.semgrep/*' --exclude 'docs/src/env.d.ts' --strict --timeout 60 --baseline-commit \"${SEMGREP_MASKING_BASELINE:-origin/main}\" --error --quiet .",
 ]
 
 [tasks."security:deps"]
