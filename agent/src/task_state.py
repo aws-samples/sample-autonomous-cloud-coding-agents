@@ -137,6 +137,19 @@ def write_running(task_id: str) -> None:
         log("WARN", f"[task_state] write_running failed (best-effort): {type(e).__name__}: {e}")
 
 
+def _screened(text: str) -> str:
+    """Return *text* as the task record may hold it.
+
+    What the scanner of tool output hides is replaced, and what the redaction
+    of the log lines hides. Both know most credentials only whole: screen a
+    text before cutting it.
+    """
+    from output_scanner import scan_tool_output
+    from shell import redact_secrets
+
+    return redact_secrets(scan_tool_output(text).redacted_content)
+
+
 def write_terminal(task_id: str, status: str, result: dict | None = None) -> None:  # noqa: C901 -- 24 when the ceiling of 15 was set; must not grow
     """Transition a task to a terminal state (COMPLETED or FAILED).
 
@@ -179,7 +192,7 @@ def write_terminal(task_id: str, status: str, result: dict | None = None) -> Non
                 expr_values[":pr"] = result["pr_url"]
             if result.get("error"):
                 update_parts.append("error_message = :err")
-                expr_values[":err"] = str(result["error"])[:1000]
+                expr_values[":err"] = _screened(str(result["error"]))[:1000]
             if result.get("cost_usd") is not None:
                 update_parts.append("cost_usd = :cost")
                 expr_values[":cost"] = str(result["cost_usd"])
@@ -233,7 +246,7 @@ def write_terminal(task_id: str, status: str, result: dict | None = None) -> Non
                 update_parts.append("answer_text = :ans")
                 # Bound the persisted answer so a verbose agent can't bloat the
                 # row; the reply renderer truncates again for display.
-                expr_values[":ans"] = str(result["answer_text"])[:2000]
+                expr_values[":ans"] = _screened(str(result["answer_text"]))[:2000]
             # OTEL trace id for cross-plane correlation. Absent on tasks
             # that predate this field and when tracing is unavailable.
             if result.get("otel_trace_id"):

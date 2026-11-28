@@ -540,6 +540,55 @@ class TestWriteTerminalIterationOutcome:
         assert values[":hsha"] == "a" * 40
 
 
+class TestWriteTerminalScreensErrorAndAnswer:
+    """The error text and the answer are stored as tool output is shown and log
+    lines are written: with a marker in place of what the output scanner takes
+    for a credential, and of a token the agent itself holds."""
+
+    # Made-up values. The first has no form a pattern knows: a token of the issue
+    # tracker, which the agent knows by its value. The others have the form of a
+    # GitHub token and of an AWS access key id (AWS's published example).
+    HELD = "made-up-value-0123456789"
+    GITHUB = "gh" + "p_" + "Zz9" * 12
+    AWS_KEY_ID = "AKIA" + "IOSFODNN7EXAMPLE"
+
+    @staticmethod
+    def _stored(monkeypatch, result: dict) -> dict:
+        calls: list[dict] = []
+
+        class _FakeTable:
+            def update_item(self, **kwargs):
+                calls.append(kwargs)
+
+        monkeypatch.setattr(task_state, "_get_table", lambda: _FakeTable())
+        task_state.write_terminal("t-screened", "FAILED", result)
+        return calls[0]["ExpressionAttributeValues"]
+
+    def test_markers_stand_in_place_of_credentials(self, monkeypatch):
+        monkeypatch.setenv("LINEAR_API_TOKEN", self.HELD)
+        text = f"{self.GITHUB} refused, {self.AWS_KEY_ID} expired, tracker: {self.HELD}"
+        values = self._stored(monkeypatch, {"error": text, "answer_text": text})
+        screened = "[REDACTED-GITHUB_TOKEN] refused, [REDACTED-AWS_KEY] expired, tracker: ***"
+        assert values[":err"] == screened
+        assert values[":ans"] == screened
+
+    @pytest.mark.parametrize(
+        ("field", "stored", "limit"),
+        [("error", ":err", 1000), ("answer_text", ":ans", 2000)],
+    )
+    def test_text_is_screened_before_it_is_cut(self, monkeypatch, field, stored, limit):
+        # Both screens know a value whole or not at all. Here the value begins
+        # nine characters before the place of the cut.
+        monkeypatch.setenv("LINEAR_API_TOKEN", self.HELD)
+        head = "." * (limit - 10)
+        values = self._stored(monkeypatch, {field: f"{head} {self.HELD} " + "." * limit})
+        assert values[stored] == f"{head} *** ....."
+
+    def test_error_without_a_credential_is_stored_as_it_is(self, monkeypatch):
+        error = "missing built-in hard-deny policies: /app/policies/hard_deny.cedar"
+        assert self._stored(monkeypatch, {"error": error})[":err"] == error
+
+
 class TestWriteTraceUriConditional:
     """L4 item 1a — ``write_trace_uri_conditional`` persists
     ``trace_s3_uri`` on an already-terminal record as a self-heal

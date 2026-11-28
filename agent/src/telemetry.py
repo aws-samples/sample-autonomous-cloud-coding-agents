@@ -9,7 +9,7 @@ import time
 from typing import TYPE_CHECKING
 
 from config import AGENT_WORKSPACE
-from shell import put_log_event
+from shell import put_log_event, redact_secrets
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -499,6 +499,9 @@ _METRICS_SCAN_KEYS = frozenset({"error"})
 def _metrics_payload_for_logging(metrics: dict) -> dict:
     """Build metrics dict for stdout / CloudWatch JSON.
 
+    ``answer_text`` is left out: the event is what the dashboard's queries
+    read, and none reads the answer. The task record holds it.
+
     For keys listed in ``_METRICS_SCAN_KEYS`` (currently just ``error``),
     the value is passed through ``output_scanner.scan_tool_output``:
     - Secret-like patterns (AWS keys, Bearer tokens, connection strings,
@@ -508,7 +511,8 @@ def _metrics_payload_for_logging(metrics: dict) -> dict:
       remains visible to the dashboard's Recent-Events widget.
 
     Non-string values (bool/int/float/None) skip the scanner. All other
-    values are coerced via ``str()``.
+    values are coerced via ``str()`` and pass ``shell.redact_secrets``, the
+    ``error`` text after its scan.
     """
     # Lazy import: output_scanner is only needed on the logging path and
     # we want telemetry importable even in minimal test environments.
@@ -516,6 +520,8 @@ def _metrics_payload_for_logging(metrics: dict) -> dict:
 
     out: dict = {}
     for k, v in metrics.items():
+        if k == "answer_text":
+            continue
         if k in _METRICS_SCAN_KEYS:
             if v is None:
                 out[k] = None
@@ -524,12 +530,12 @@ def _metrics_payload_for_logging(metrics: dict) -> dict:
                 out[k] = v
             else:
                 scanned = scan_tool_output(str(v))
-                out[k] = scanned.redacted_content
+                out[k] = redact_secrets(scanned.redacted_content)
             continue
         if isinstance(v, (bool, int, float, type(None))):
             out[k] = v
         else:
-            out[k] = str(v)
+            out[k] = redact_secrets(str(v))
     return out
 
 
