@@ -24,7 +24,7 @@ import { TaskStatus, TERMINAL_STATUSES, VALID_TRANSITIONS, type TaskStatusType }
 import { evaluateAgentHeartbeat } from './agent-heartbeat';
 import { resolveRepositoryBackend } from './compute-backend';
 import type { SessionControlOptions, SessionHandle } from './compute-strategy';
-import { AttachmentBudgetExceededError, AttachmentConfigurationError, AttachmentResolutionError, hydrateContext, resolveGitHubToken } from './context-hydration';
+import { AttachmentBudgetExceededError, AttachmentConfigurationError, AttachmentResolutionError, MissingSecretError, SecretUnreadableError, hydrateContext, resolveGitHubToken } from './context-hydration';
 import { logger, type Logger } from './logger';
 import { writeMinimalEpisode } from './memory';
 import { readMicrovmImageMetadata } from './microvm/image-capability';
@@ -549,6 +549,27 @@ async function storeAttachmentRecords(taskId: string, attachments: AttachmentRec
 }
 
 /**
+ * The failure of the GitHub-token read that a task's URL attachments on GitHub
+ * need. Its message names the secret and quotes a blocker reason: that is the
+ * platform's own text, and the failure is classified by it. The text of any other
+ * error, and of the error behind a blocker, goes to the log only.
+ */
+function githubTokenReadFailure(secretArn: string, err: unknown, log: Logger): AttachmentResolutionError {
+  log.error('Failed to resolve GitHub token for URL attachment fetch', {
+    error: err instanceof Error ? err.message : String(err),
+    cause: err instanceof Error && err.cause !== undefined ? String(err.cause) : undefined,
+  });
+  const blockerReason = err instanceof MissingSecretError || err instanceof SecretUnreadableError
+    ? ` Underlying error: ${err.message}`
+    : '';
+  return new AttachmentResolutionError(
+    'Failed to retrieve GitHub credentials needed to fetch URL attachment(s). ' +
+    `Ensure the GitHub token secret (${secretArn}) is accessible.${blockerReason}`,
+    { cause: err },
+  );
+}
+
+/**
  * Structural guard on the TaskRecord's persisted ``approval_gate_cap`` (the
  * human-in-the-loop approval limit) before we thread it into the agent payload.
  * The submit path bounds-checks the blueprint value before writing it
@@ -573,7 +594,7 @@ function isValidApprovalGateCap(value: unknown): value is number {
  * @param blueprintConfig - optional per-repo blueprint config.
  * @returns the assembled payload for the agent runtime.
  */
-// eslint-disable-next-line complexity -- predates the ceiling (81 when it landed); must not grow
+// eslint-disable-next-line complexity -- predates the ceiling (80, down from 81 when it landed); must not grow
 export async function hydrateAndTransition(task: TaskRecord, blueprintConfig?: BlueprintConfig): Promise<Record<string, unknown>> {
   const { log, correlation } = envelopeFor(task);
   await transitionTask(task.task_id, TaskStatus.SUBMITTED, TaskStatus.HYDRATING);
@@ -725,12 +746,7 @@ export async function hydrateAndTransition(task: TaskRecord, blueprintConfig?: B
         });
 
         if (hasGitHubUrl) {
-          throw new AttachmentResolutionError(
-            'Failed to retrieve GitHub credentials needed to fetch URL attachment(s). ' +
-            `Ensure the GitHub token secret (${githubTokenSecretArn}) is accessible. ` +
-            `Underlying error: ${err instanceof Error ? err.message : String(err)}`,
-            { cause: err },
-          );
+          throw githubTokenReadFailure(githubTokenSecretArn, err, log);
         }
 
         log.warn('Failed to resolve GitHub token for URL attachment fetch (no GitHub URLs in batch — proceeding)', {

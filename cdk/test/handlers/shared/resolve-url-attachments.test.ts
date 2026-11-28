@@ -189,8 +189,9 @@ jest.mock('../../../src/handlers/shared/logger', () => ({
 describe('resolveUrlAttachments', () => {
   const dns = jest.requireMock('dns').promises;
   const httpsRequest: jest.Mock = jest.requireMock('https').request;
-  const { screenImage, screenTextFile } = jest.requireMock('../../../src/handlers/shared/attachment-screening');
+  const { screenImage, screenTextFile, AttachmentScreeningError } = jest.requireMock('../../../src/handlers/shared/attachment-screening');
   const { isAllowedMimeType } = jest.requireMock('../../../src/handlers/shared/validation');
+  const { logger } = jest.requireMock('../../../src/handlers/shared/logger');
 
   const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -451,6 +452,35 @@ describe('resolveUrlAttachments', () => {
 
     await expect(outcome).rejects.toBeInstanceOf(AttachmentResolutionError);
     await expect(outcome).rejects.toThrow(reason);
+  });
+
+  test('fails with the verdict that the screening call throws', async () => {
+    screenImage.mockRejectedValue(new AttachmentScreeningError('blocked: prompt attack'));
+    serverAnswers({ status: 200, headers: { 'content-type': 'image/png' }, body: PNG_MAGIC });
+
+    await expect(resolveAll([pendingUrl('https://img.example.com/a.png')]))
+      .rejects.toThrow("URL attachment 'a.png' was blocked by content screening: blocked: prompt attack");
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(mockS3Client.send).not.toHaveBeenCalled();
+  });
+
+  test('fails in general words when the screening call fails: its error is the cause, and its text goes to the log only', async () => {
+    const denied = new Error('not authorized to perform: bedrock:ApplyGuardrail');
+    screenImage.mockRejectedValue(denied);
+    serverAnswers({ status: 200, headers: { 'content-type': 'image/png' }, body: PNG_MAGIC });
+
+    const failure = await resolveAll([pendingUrl('https://img.example.com/a.png')]).catch((e: unknown) => e);
+
+    expect(failure).toBeInstanceOf(AttachmentResolutionError);
+    expect((failure as Error).message).toBe("URL attachment 'a.png' could not be screened: the content screening service is unavailable.");
+    expect((failure as Error).cause).toBe(denied);
+    expect(logger.error).toHaveBeenCalledWith('Screening call failed for URL attachment', {
+      task_id: 'task-1',
+      attachment_id: 'att-1',
+      filename: 'a.png',
+      error: 'not authorized to perform: bedrock:ApplyGuardrail',
+    });
+    expect(mockS3Client.send).not.toHaveBeenCalled();
   });
 
   test('stops at the URL attachment that takes the task over its 50 MB limit', async () => {

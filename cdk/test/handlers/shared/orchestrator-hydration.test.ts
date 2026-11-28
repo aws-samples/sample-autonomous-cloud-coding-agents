@@ -39,6 +39,7 @@ jest.mock('@aws-sdk/client-bedrock-runtime', () => ({ BedrockRuntimeClient: jest
 const mockHydrateContext = jest.fn();
 const mockResolveGitHubToken = jest.fn();
 jest.mock('../../../src/handlers/shared/context-hydration', () => ({
+  ...jest.requireActual('../../../src/handlers/shared/context-hydration'), // the error classes
   hydrateContext: mockHydrateContext,
   resolveGitHubToken: mockResolveGitHubToken,
 }));
@@ -59,7 +60,8 @@ process.env.GUARDRAIL_ID = 'guardrail-1';
 process.env.GUARDRAIL_VERSION = '1';
 process.env.GITHUB_TOKEN_SECRET_ARN = 'arn:platform-token';
 
-import type { HydratedContext } from '../../../src/handlers/shared/context-hydration';
+import { MissingSecretError, SecretUnreadableError, type HydratedContext } from '../../../src/handlers/shared/context-hydration';
+import { classifyError, formatBlockerReason } from '../../../src/handlers/shared/error-classifier';
 import { hydrateAndTransition, loadBlueprintConfig } from '../../../src/handlers/shared/orchestrator';
 import type { AttachmentRecord, TaskRecord } from '../../../src/handlers/shared/types';
 
@@ -215,5 +217,64 @@ describe('hydrateAndTransition: URL attachments', () => {
       s3_uri: 's3://attachments-bucket/attachments/user-123/TASK001/att-1/spec.md',
       s3_version_id: 'v1',
     })]);
+  });
+
+  describe('on GitHub, when the token cannot be read', () => {
+    const sentence = 'Failed to retrieve GitHub credentials needed to fetch URL attachment(s). '
+      + 'Ensure the GitHub token secret (arn:platform-token) is accessible.';
+    /** What Secrets Manager answered. */
+    const denied = new Error('not authorized to perform: secretsmanager:GetSecretValue');
+
+    /** Hydrate the task to its failure: the error, and the lines logged at ERROR level. */
+    async function failedHydration(): Promise<{ failure: Error; logged: Array<Record<string, unknown>> }> {
+      const stderr = jest.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        const failure = await hydrateAndTransition(taskWithUrl, await loadBlueprintConfig(taskWithUrl)).catch((e: unknown) => e);
+        const logged = stderr.mock.calls
+          .map(([line]) => String(line))
+          .filter(line => line.includes('"level":"ERROR"'))
+          .map(line => JSON.parse(line) as Record<string, unknown>);
+        return { failure: failure as Error, logged };
+      } finally {
+        stderr.mockRestore();
+      }
+    }
+
+    test.each([
+      ['auth_failure', SecretUnreadableError, 'the required GitHub token secret could not be read', 'Blocked: authentication rejected'],
+      ['missing_secret', MissingSecretError, 'the required GitHub token secret does not exist', 'Blocked: missing secret'],
+    ] as const)('fail the task with the %s blocker reason, by which the failure is classified, and log what caused it', async (
+      kind, BlockerError, detail, title,
+    ) => {
+      const reason = formatBlockerReason(kind, detail, 'arn:platform-token');
+      mockResolveGitHubToken.mockRejectedValue(new BlockerError(reason, { cause: denied }));
+
+      const { failure, logged } = await failedHydration();
+
+      expect(String(failure)).toBe(`AttachmentResolutionError: ${sentence} Underlying error: ${reason}`);
+      // The text orchestrate-task stores as the task's failure reason.
+      expect(classifyError(`Hydration failed: ${String(failure)}`)?.title).toBe(title);
+      expect(logged).toEqual([expect.objectContaining({
+        message: 'Failed to resolve GitHub token for URL attachment fetch',
+        task_id: 'TASK001',
+        error: reason,
+        cause: `Error: ${denied.message}`,
+      })]);
+    });
+
+    test('fail the task without the text of an error that is not a blocker reason, and log that text', async () => {
+      mockResolveGitHubToken.mockRejectedValue(denied);
+
+      const { failure, logged } = await failedHydration();
+
+      expect(String(failure)).toBe(`AttachmentResolutionError: ${sentence}`);
+      expect(failure.cause).toBe(denied);
+      expect(logged).toEqual([expect.objectContaining({
+        message: 'Failed to resolve GitHub token for URL attachment fetch',
+        task_id: 'TASK001',
+        error: denied.message,
+      })]);
+      expect(logged[0]).not.toHaveProperty('cause');
+    });
   });
 });
