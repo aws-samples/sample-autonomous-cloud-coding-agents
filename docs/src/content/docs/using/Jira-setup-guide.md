@@ -425,7 +425,7 @@ The feature targets Jira **statuses**, not board columns. Because moving a card 
 
 ## Webhook dedup
 
-The receiver dedupes issue events on `{issueKey}#{webhookEvent}#{timestamp}` and comment-created events on `{issueKey}#comment_created#{commentId}`, with an 8-hour TTL. The timestamp keeps distinct label additions separate; the stable comment ID collapses redelivery without merging separate comments. Jira retries far less aggressively than Linear, so 8 hours is safe parity.
+The receiver dedupes issue events on `{tenant}#{issueKey}#{webhookEvent}#{timestamp}` and comment-created events on `{tenant}#{issueKey}#comment_created#{commentId}`, with an 8-hour TTL. `{tenant}` is the cloud ID of the tenant whose signing secret verified the delivery, or `stack-wide` when the stack-wide secret verified it. The timestamp keeps distinct label additions separate; the stable comment ID collapses redelivery without merging separate comments. Jira retries far less aggressively than Linear, so 8 hours is safe parity.
 
 ## Usage
 

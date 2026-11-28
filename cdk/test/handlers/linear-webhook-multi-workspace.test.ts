@@ -28,6 +28,7 @@
  */
 
 import * as crypto from 'crypto';
+import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
 import type { APIGatewayProxyEvent } from 'aws-lambda';
 
 const ddbSend = jest.fn();
@@ -386,5 +387,62 @@ describe('linear-webhook handler — multi-workspace signature verification', ()
     expect(result.statusCode).toBe(401);
     expect(ddbSend.mock.calls.filter(([cmd]) => cmd._type === 'Get')).toHaveLength(0);
     expect(lambdaSend).not.toHaveBeenCalled();
+  });
+
+  test('two workspaces delivering the same issue id, action and timestamp are both dispatched, each under its own key', async () => {
+    const secretArns: Record<string, string> = {
+      [WORKSPACE_A_ID]: WORKSPACE_A_SECRET_ARN,
+      [WORKSPACE_B_ID]: WORKSPACE_B_SECRET_ARN,
+    };
+    // Each row records its signing secret as its own, as two active workspaces require.
+    // A key is claimed once, as in the dedup table.
+    const claimedKeys: string[] = [];
+    ddbSend.mockImplementation(async (cmd: {
+      _type?: string;
+      input: { Key?: { linear_workspace_id: string }; Item?: { dedup_key: string } };
+    }) => {
+      if (cmd._type === 'Get') {
+        const workspaceId = cmd.input.Key!.linear_workspace_id;
+        return {
+          Item: {
+            linear_workspace_id: workspaceId,
+            oauth_secret_arn: secretArns[workspaceId],
+            status: 'active',
+            workspace_slug: workspaceId,
+            webhook_secret_owned: true,
+          },
+        };
+      }
+      if (cmd._type === 'Put') {
+        const key = cmd.input.Item!.dedup_key;
+        if (claimedKeys.includes(key)) {
+          throw new ConditionalCheckFailedException({ $metadata: {}, message: 'The conditional request failed' });
+        }
+        claimedKeys.push(key);
+      }
+      return {};
+    });
+    configureSecretsManager({
+      [WORKSPACE_A_SECRET_ARN]: makeStoredOauth({ workspace_id: WORKSPACE_A_ID, webhook_signing_secret: WORKSPACE_A_SECRET }),
+      [WORKSPACE_B_SECRET_ARN]: makeStoredOauth({ workspace_id: WORKSPACE_B_ID, webhook_signing_secret: WORKSPACE_B_SECRET }),
+    });
+    const webhookTimestamp = Date.now();
+    const fromA = JSON.stringify({ ...JSON.parse(payloadFor(WORKSPACE_A_ID)), webhookTimestamp });
+    const fromB = JSON.stringify({ ...JSON.parse(payloadFor(WORKSPACE_B_ID)), webhookTimestamp });
+
+    const first = await handler(makeEvent(fromA, sign(WORKSPACE_A_SECRET, fromA)));
+    const second = await handler(makeEvent(fromB, sign(WORKSPACE_B_SECRET, fromB)));
+    const redelivery = await handler(makeEvent(fromA, sign(WORKSPACE_A_SECRET, fromA)));
+
+    expect([first, second, redelivery].map((result) => JSON.parse(result.body))).toEqual([
+      { ok: true },
+      { ok: true },
+      { ok: true, deduped: true },
+    ]);
+    expect(claimedKeys).toEqual([
+      `org-aaa#issue-1#create#${webhookTimestamp}`,
+      `org-bbb#issue-1#create#${webhookTimestamp}`,
+    ]);
+    expect(lambdaSend).toHaveBeenCalledTimes(2);
   });
 });

@@ -109,7 +109,7 @@ function logIgnoredWebhookType(
  *
  * Verifies the `Linear-Signature` HMAC over the raw body, rejects stale
  * `webhookTimestamp` values (replay protection), dedups on
- * `(data.id, action, webhookTimestamp)` with an 8h TTL, and async-invokes the processor
+ * `(workspace, data.id, action, webhookTimestamp)` with an 8h TTL, and async-invokes the processor
  * Lambda so we can ack within Linear's 5s timeout.
  */
 export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayProxyResult> {
@@ -278,7 +278,12 @@ export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayPr
     // retries of the same event collapse (same timestamp) while distinct
     // events do not. A missing timestamp would have already failed the replay
     // check above, so treat its presence as a precondition.
-    const dedupKey = `${issueId}#${action}#${payload.webhookTimestamp}`;
+    //
+    // The key leads with the workspace whose own secret verified the delivery, so a
+    // claim covers that workspace's deliveries only. The stack-wide secret names no
+    // workspace: a delivery it verified leads with a constant.
+    const dedupTenant = verifiedViaStackWide ? 'stack-wide' : payload.organizationId;
+    const dedupKey = `${dedupTenant}#${issueId}#${action}#${payload.webhookTimestamp}`;
     return await dedupAndDispatch({
       label: 'Linear',
       dedupTableName: DEDUP_TABLE_NAME,

@@ -81,8 +81,8 @@ interface JiraEnvelopeWithCloud extends JiraWebhookEnvelope {
  * POST /v1/jira/webhook — Jira Cloud webhook receiver.
  *
  * Verifies the `X-Hub-Signature` HMAC over the raw body, dedups on
- * issue events on `(issueKey, webhookEvent, timestamp)` and comment events on
- * `(issueKey, comment_created, commentId)` with an 8h TTL, then async-invokes
+ * issue events on `(tenant, issueKey, webhookEvent, timestamp)` and comment events on
+ * `(tenant, issueKey, comment_created, commentId)` with an 8h TTL, then async-invokes
  * the processor Lambda so we can ack quickly. Atlassian sends the
  * algorithm prefix (`sha256=…`) — `verifyJiraSignature` strips it before
  * comparison.
@@ -226,7 +226,11 @@ export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayPr
     const dedupDiscriminator = isCommentEvent
       ? commentId!
       : payload.timestamp ?? 'unknown';
-    const dedupKey = `${issueKey}#${webhookEvent}#${dedupDiscriminator}`;
+    // The key leads with the tenant whose secret verified the delivery, so a claim
+    // covers that tenant's deliveries only. The stack-wide secret names no tenant:
+    // a delivery it verified leads with a constant.
+    const dedupTenant = verifiedViaStackWide ? 'stack-wide' : verificationCloudId;
+    const dedupKey = `${dedupTenant}#${issueKey}#${webhookEvent}#${dedupDiscriminator}`;
     return await dedupAndDispatch({
       label: 'Jira',
       dedupTableName: DEDUP_TABLE_NAME,
