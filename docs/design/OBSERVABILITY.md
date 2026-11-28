@@ -451,7 +451,7 @@ Every agent commit carries attribution trailers (via a git hook installed during
 
 This links code changes to the task, the prompt and the workflow step that produced them, enabling queries like "what prompt led to this change?" and "which step made this commit?" from `git log` alone, and supporting the evaluation pipeline. The safety-net commit of work the agent left uncommitted carries the same trailers and names the agent step, whose work it saves.
 
-Task conversations, tool calls, decisions, and outcomes are persisted with metadata (`task_id`, `session_id`, `repo`, `branch`, `commit SHAs`, `pr_url`) in a searchable store. The agent retrieves relevant past context via memory search at task start. See [MEMORY.md](./MEMORY.md) for the memory lifecycle and retrieval strategy.
+Task conversations, tool calls, decisions, and outcomes are persisted with metadata (`task_id`, `session_id`, `repo`, `branch`, `commit SHAs`, `pr_url`) in a searchable store. The orchestrator retrieves relevant past context via memory search at task start and passes it to the agent. See [MEMORY.md](./MEMORY.md) for the memory lifecycle and retrieval strategy.
 
 ## Audit and retention
 

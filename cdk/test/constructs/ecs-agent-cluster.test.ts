@@ -695,18 +695,14 @@ describe('EcsAgentCluster construct', () => {
   // regressed silently because MEMORY_ID was wired into the env WITHOUT the
   // matching grant, so the agent attempted a write it had no permission for.
   describe('AgentCore Memory grant (F-2)', () => {
-    test('grants the task role bedrock-agentcore write when agentMemory is passed', () => {
+    test('grants the task role bedrock-agentcore write, and no read, when agentMemory is passed', () => {
       const { template } = createStack({ withMemory: true });
-      template.hasResourceProperties('AWS::IAM::Policy', {
-        PolicyDocument: {
-          Statement: Match.arrayWith([
-            Match.objectLike({
-              Effect: 'Allow',
-              Action: Match.arrayWith([Match.stringLikeRegexp('bedrock-agentcore:.*Event')]),
-            }),
-          ]),
-        },
-      });
+      // The memory grant is the only bedrock-agentcore statement of this fixture.
+      const actions = Object.values(template.findResources('AWS::IAM::Policy'))
+        .flatMap(policy => policy.Properties.PolicyDocument.Statement as { Action: string | string[] }[])
+        .flatMap(statement => statement.Action)
+        .filter(action => action.startsWith('bedrock-agentcore:'));
+      expect(actions).toEqual(['bedrock-agentcore:CreateEvent']);
     });
 
     test('does NOT grant bedrock-agentcore write when agentMemory is omitted', () => {

@@ -34,6 +34,20 @@ import * as lambdaMicrovmCompute from '../../src/constructs/lambda-microvm-compu
 import { buildAppId, SolutionUaAspect } from '../../src/constructs/solution-ua-aspect';
 import { AgentStack, publishGuardrailVersion } from '../../src/stacks/agent';
 
+/** The actions of the CDK's Memory.grantWrite (the first) and Memory.grantRead. */
+const MEMORY_ACTIONS = [
+  'CreateEvent', 'GetEvent', 'ListEvents', 'ListActors', 'ListSessions', 'GetMemoryRecord', 'RetrieveMemoryRecords', 'ListMemoryRecords',
+].map(action => `bedrock-agentcore:${action}`);
+
+/** Those of MEMORY_ACTIONS that the policies of a role allow, its overflow policies included. */
+function memoryActions(template: Template, role: string): string[] {
+  const allowed = ['AWS::IAM::Policy', 'AWS::IAM::ManagedPolicy'].flatMap(type => Object.entries(template.findResources(type)))
+    .filter(([id]) => id.startsWith(role))
+    .flatMap(([, policy]) => policy.Properties.PolicyDocument.Statement as { Action: string | string[] }[])
+    .flatMap(statement => statement.Action);
+  return MEMORY_ACTIONS.filter(action => allowed.includes(action));
+}
+
 describe('AgentStack', () => {
   let template: Template;
   let concurrencyMaintenance: Template;
@@ -1077,7 +1091,8 @@ describe('AgentStack', () => {
     // The write on a tracker's OAuth secrets is one argument of grantFeedback: a function that
     // gains or loses it shows here.
     const writers = (secrets: string) => [...new Set(
-      ['AWS::IAM::Policy', 'AWS::IAM::ManagedPolicy'].flatMap(type => Object.entries(template.findResources(type)))
+      ['AWS::IAM::Policy', 'AWS::IAM::ManagedPolicy']
+        .flatMap(type => [template, ...nestedStacks.map(nested => nested.template)].flatMap(each => Object.entries(each.findResources(type))))
         .filter(([, policy]) => policy.Properties.PolicyDocument.Statement.some((statement: { Action: string | string[]; Resource: unknown }) =>
           [statement.Action].flat().includes('secretsmanager:PutSecretValue') && JSON.stringify(statement.Resource).includes(secrets)))
         .map(([id]) => id.replace(/ServiceRole(DefaultPolicy|OverflowPolicy\d+)[0-9A-F]{8}$/, '')),
@@ -1174,6 +1189,11 @@ describe('AgentStack', () => {
         }),
       ]),
     });
+  });
+
+  test('the runtime role may write AgentCore Memory events and holds none of the memory\'s read actions', () => {
+    // The agent records events; the orchestrator, above, is the reader.
+    expect(memoryActions(template, 'RuntimeExecutionRole')).toEqual(['bedrock-agentcore:CreateEvent']);
   });
 
   test('provisions a single OperationalAlerts SNS topic + CMK and exports its ARN (#629)', () => {
@@ -1686,6 +1706,10 @@ describe('AgentStack with the ECS substrate gate (--context compute_type=ecs)', 
     expect(rolesGrantedTheTable).toContain('AgentSessionRole');
     expect(rolesGrantedTheTable).not.toContain('EcsAgentClusterTaskRole');
   });
+
+  test('the ECS task role may write AgentCore Memory events and holds none of the memory\'s read actions', () => {
+    expect(memoryActions(template, 'EcsAgentClusterTaskRole')).toEqual(['bedrock-agentcore:CreateEvent']);
+  });
 });
 
 describe('AgentStack with the Lambda MicroVMs substrate gate (--context compute_type=lambda-microvm)', () => {
@@ -1916,8 +1940,8 @@ describe('AgentStack with the Lambda MicroVMs substrate gate (--context compute_
     // The platform GitHub PAT secret, by reference to the real stack secret.
     expect(policies).toContain('secretsmanager:GetSecretValue');
     expect(policies).toContain('GitHubTokenSecret');
-    // AgentCore Memory, so cross-task learning persists on this substrate.
-    expect(policies).toContain('bedrock-agentcore:CreateEvent');
+    // AgentCore Memory, write only, so cross-task learning persists on this substrate.
+    expect(memoryActions(template, 'LambdaMicrovmComputeExecutionRole')).toEqual(['bedrock-agentcore:CreateEvent']);
     // Bedrock, scoped to the shared model list rather than a wildcard.
     expect(policies).toContain('bedrock:InvokeModel');
     expect(policies).toContain('inference-profile/us.anthropic.claude-opus-4-8');
@@ -2452,6 +2476,23 @@ describe('AgentStack Linear identity vault gate (#809)', () => {
       'LinearIntegrationWebhookProcessorFn', 'OrchestrationReconcilerReconcilerFn', 'StrandedOrchestrationReconcilerReconcilerFn',
       'TaskOrchestratorOrchestratorFn',
     ]);
+    // The grant, one statement of grantMintToken at a time: those seven and the role the agent runs under hold it, nobody else.
+    // Nested stacks have roles of their own, so their templates are read too.
+    const templates = [template, ...app.node.findAll().filter((child): child is NestedStack => NestedStack.isNestedStack(child)).map(child => Template.fromStack(child))];
+    const holders = (action: string, resource: string) => [...new Set(
+      ['AWS::IAM::Policy', 'AWS::IAM::ManagedPolicy'].flatMap(type => templates.flatMap(each => Object.entries(each.findResources(type))))
+        .filter(([, policy]) => policy.Properties.PolicyDocument.Statement.some((statement: { Action: string | string[]; Resource: unknown }) =>
+          [statement.Action].flat().includes(action) && JSON.stringify(statement.Resource).includes(resource)))
+        .map(([id]) => id.replace(/(ServiceRole)?(DefaultPolicy|OverflowPolicy\d+)[0-9A-F]{8}$/, '')),
+    )].sort();
+    const minters = [...withVaultEnv.map((id) => id.replace(/[0-9A-F]{8}$/, '')), 'RuntimeExecutionRole'].sort();
+    for (const [action, resource] of [
+      ['bedrock-agentcore:GetWorkloadAccessTokenForUserId', '/workload-identity/abca_linear_oauth_LinearVaultWritersStack'],
+      ['bedrock-agentcore:GetResourceOauth2Token', '/oauth2credentialprovider/bgagent-linear-oauth-*'],
+      ['secretsmanager:GetSecretValue', ':secret:bedrock-agentcore-identity!default/oauth2/bgagent-linear-oauth-*'],
+    ]) {
+      expect([action, holders(action, resource)]).toEqual([action, minters]);
+    }
     // Every one also carries the workload name, or the env is inert — and they all
     // carry the SAME one. Two Lambdas naming different identities is a partial
     // outage that no single-Lambda assertion would catch: one mints, one 404s.

@@ -924,11 +924,12 @@ export class AgentStack extends Stack {
       //     it today; left here for the reconciler/orchestrator parity).
       //   - GitHub PAT secret: read once at startup, before the agent assumes the
       //     SessionRole.
-      //   - CloudWatch Logs + AgentCore Memory: shared/non-tenant.
+      //   - CloudWatch Logs + AgentCore Memory: shared/non-tenant. Memory is write
+      //     only: the agent records events, and the orchestrator does the reading.
       userConcurrencyTable.table.grantReadWriteData(runtime);
       githubTokenSecret.grantRead(runtime);
       applicationLogGroup.grantWrite(runtime);
-      agentMemory.grantReadWrite(runtime);
+      agentMemory.memory.grantWrite(runtime);
 
       // ADR-019 P1 (context-gated): let the runtime SigV4-invoke the tool Gateway
       // (``bedrock-agentcore:InvokeGateway``). No-op unless the gateway is
@@ -1035,6 +1036,8 @@ export class AgentStack extends Stack {
     // suppressions have visited the existing children. Apply the documented
     // exceptions to those later policies before cdk-nag inspects them, matching
     // the owning role without relying on a particular OverflowPolicy<N> index.
+    // In an appliesTo pattern the partition, Region and account may be literals
+    // or pseudo-parameters, never a wildcard.
     const OVERFLOW_SUPPRESSIONS: readonly {
       readonly pathFragment: string;
       readonly reason: string;
@@ -1065,13 +1068,13 @@ export class AgentStack extends Stack {
         appliesTo: [{
           regex: '/^Resource::<[A-Za-z0-9]+\\.ImageArn>:\\*$/',
         }, {
-          regex: '/^Resource::arn:.*:secretsmanager:.*:secret:bgagent-jira-oauth-\\*$/',
+          regex: '/^Resource::arn:[^*?]+:secretsmanager:[^*?]+:secret:bgagent-jira-oauth-\\*$/',
         }, {
-          regex: '/^Resource::arn:.*:secretsmanager:.*:secret:bgagent-linear-oauth-\\*$/',
+          regex: '/^Resource::arn:[^*?]+:secretsmanager:[^*?]+:secret:bgagent-linear-oauth-\\*$/',
         }, {
-          regex: '/^Resource::arn:.*:bedrock-agentcore:.*:token-vault/default/oauth2credentialprovider/bgagent-linear-oauth-\\*$/',
+          regex: '/^Resource::arn:[^*?]+:bedrock-agentcore:[^*?]+:token-vault/default/oauth2credentialprovider/bgagent-linear-oauth-\\*$/',
         }, {
-          regex: '/^Resource::arn:.*:secretsmanager:.*:secret:bedrock-agentcore-identity!default/oauth2/bgagent-linear-oauth-\\*$/',
+          regex: '/^Resource::arn:[^*?]+:secretsmanager:[^*?]+:secret:bedrock-agentcore-identity!default/oauth2/bgagent-linear-oauth-\\*$/',
         }],
       },
       {
@@ -1079,9 +1082,9 @@ export class AgentStack extends Stack {
         reason:
           'The reconciler mints Linear feedback tokens for workspace providers created during channel setup. The grant matches only Linear vault provider/client-secret prefixes in this account and Region.',
         appliesTo: [{
-          regex: '/^Resource::arn:.*:bedrock-agentcore:.*:token-vault/default/oauth2credentialprovider/bgagent-linear-oauth-\\*$/',
+          regex: '/^Resource::arn:[^*?]+:bedrock-agentcore:[^*?]+:token-vault/default/oauth2credentialprovider/bgagent-linear-oauth-\\*$/',
         }, {
-          regex: '/^Resource::arn:.*:secretsmanager:.*:secret:bedrock-agentcore-identity!default/oauth2/bgagent-linear-oauth-\\*$/',
+          regex: '/^Resource::arn:[^*?]+:secretsmanager:[^*?]+:secret:bedrock-agentcore-identity!default/oauth2/bgagent-linear-oauth-\\*$/',
         }],
       },
     ];
@@ -1292,7 +1295,7 @@ export class AgentStack extends Stack {
         githubTokenSecret,
         memoryId: agentMemory.memory.memoryId,
         // ECS parity: pass the Memory construct (not just its id) so the task
-        // role gets grantReadWrite — MEMORY_ID alone makes the agent ATTEMPT the
+        // role gets the write grant — MEMORY_ID alone makes the agent ATTEMPT the
         // write, which fails closed (bedrock-agentcore:CreateEvent AccessDenied)
         // without this grant. The AgentCore runtime gets the equivalent grant
         // where it is created above.

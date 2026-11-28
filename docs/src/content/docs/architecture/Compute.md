@@ -72,7 +72,7 @@ Each session:
 - **Runs the agent harness** (Claude Agent SDK) with the foundation model inference loop
 - **Clones the repo**, creates or checks out a branch, edits files, runs shell commands (build, test, lint)
 - **Makes outbound API calls** to GitHub (clone, push, PR), Bedrock (model invocation), and tool services (AgentCore Gateway, Memory)
-- **Reads/writes memory** via AgentCore Memory for cross-session learning
+- **Writes memory** (task episodes and repository learnings) to AgentCore Memory for cross-session learning; the orchestrator reads it and passes the context to the session
 
 Code durability comes from the agent committing and pushing to the remote branch. Cross-session state uses external storage (Memory, DynamoDB).
 

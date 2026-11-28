@@ -62,7 +62,7 @@ Before the agent touches code, the orchestrator loads external memory via two pa
 
 ### Phase 2: Work (agent execution)
 
-The agent operates with its loaded context. No additional memory reads are needed for most tasks.
+The agent operates with its loaded context. It reads no memory itself: the IAM roles it runs under hold no read action on the memory.
 
 ### Phase 3: Write (task end)
 
