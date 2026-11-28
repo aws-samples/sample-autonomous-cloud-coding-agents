@@ -467,4 +467,38 @@ describe('slack-events handler', () => {
     expect(addCall).toBeTruthy();
     expect(errorReply).toBeTruthy();
   });
+
+  test('an edit of a direct message is not forwarded, and the warning names what is missing without the message text', async () => {
+    // Slack reports the edit as a `message` event with a subtype. The author and
+    // the text are inside `message` and `previous_message`, not at the top level.
+    const event = signedEvent(JSON.stringify({
+      type: 'event_callback',
+      team_id: 'T1',
+      event: {
+        type: 'message',
+        subtype: 'message_changed',
+        channel: 'D1',
+        channel_type: 'im',
+        message: { user: 'U1', text: 'the text after the edit' },
+        previous_message: { user: 'U1', text: 'the text before the edit' },
+      },
+    }));
+    const stdout = jest.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const result = await handler(event);
+    const lines = stdout.mock.calls.map(([line]) => String(line));
+    stdout.mockRestore();
+
+    expect(result.statusCode).toBe(200);
+    expect(lambdaSend).not.toHaveBeenCalled();
+    expect(lines.join('')).not.toMatch(/the text (before|after) the edit/);
+    expect(lines.map(line => JSON.parse(line))).toEqual([{
+      level: 'WARN',
+      message: 'app_mention missing user or channel',
+      team_id: 'T1',
+      event_type: 'message',
+      subtype: 'message_changed',
+      has_user: false,
+      has_channel: true,
+    }]);
+  });
 });

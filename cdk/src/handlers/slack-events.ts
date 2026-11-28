@@ -168,7 +168,13 @@ async function handleAppMention(
   const threadTs = event.thread_ts;
 
   if (!userId || !channelId) {
-    logger.warn('app_mention missing user or channel', { event });
+    logger.warn('app_mention missing user or channel', {
+      team_id: teamId,
+      event_type: event.type,
+      subtype: event.subtype,
+      has_user: Boolean(userId),
+      has_channel: Boolean(channelId),
+    });
     return;
   }
 
