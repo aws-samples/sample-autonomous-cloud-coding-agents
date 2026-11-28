@@ -22,7 +22,7 @@ import pytest
 
 import runner
 from clarification_tool import CLARIFICATION_SERVER_NAME, CLARIFICATION_TOOL_NAME
-from gateway_tools import GATEWAY_SERVER_NAME
+from gateway_tools import GATEWAY_SERVER_NAME, GATEWAY_URL_ENV
 from models import AgentResult, TaskConfig, TokenUsage
 from runner import (
     _CLAUDE_VERSION_PROBE_TIMEOUT_S,
@@ -144,7 +144,7 @@ class TestClaudeSessionOwnership:
         monkeypatch.setattr(runner, "_setup_agent_env", lambda _config: None)
         monkeypatch.setattr(runner, "_log_claude_cli_version", lambda: None)
         monkeypatch.setattr(runner, "_initialize_policy_engine_and_hooks", lambda **_kw: (None, {}))
-        monkeypatch.setattr(runner, "_register_gateway_server", lambda _servers: None)
+        monkeypatch.setattr(runner, "_register_gateway_server", lambda _servers, _repo: None)
         monkeypatch.setattr(runner, "build_clarification_server", lambda: None)
         monkeypatch.setattr(runner, "_ProgressWriter", MagicMock())
         monkeypatch.setattr(runner, "log_error_cw", MagicMock())
@@ -735,8 +735,8 @@ class TestRegisterGatewayServer:
         sentinel = object()
         with patch("runner.build_gateway_server", return_value=sentinel) as mock_build:
             mcp_servers: dict[str, Any] = {}
-            _register_gateway_server(mcp_servers)
-        mock_build.assert_called_once_with()
+            _register_gateway_server(mcp_servers, "owner/repo")
+        mock_build.assert_called_once_with("owner/repo")
         assert mcp_servers == {GATEWAY_SERVER_NAME: sentinel}
 
     def test_no_registration_when_bridge_disabled(self):
@@ -744,7 +744,7 @@ class TestRegisterGatewayServer:
         # or the SDK is missing — the runner must then offer no gateway tool.
         with patch("runner.build_gateway_server", return_value=None):
             mcp_servers: dict[str, Any] = {}
-            _register_gateway_server(mcp_servers)
+            _register_gateway_server(mcp_servers, "owner/repo")
         assert mcp_servers == {}
 
     def test_preserves_other_servers_already_registered(self):
@@ -754,11 +754,29 @@ class TestRegisterGatewayServer:
         existing = object()
         with patch("runner.build_gateway_server", return_value=sentinel):
             mcp_servers: dict[str, Any] = {"clarification": existing}
-            _register_gateway_server(mcp_servers)
+            _register_gateway_server(mcp_servers, "owner/repo")
         assert mcp_servers == {
             "clarification": existing,
             GATEWAY_SERVER_NAME: sentinel,
         }
+
+    def test_task_without_a_repository_is_not_offered_the_bridge(self, monkeypatch):
+        # The tool of the bridge answers for the repository of the task.
+        monkeypatch.setenv(GATEWAY_URL_ENV, "https://gw.example/mcp")
+        monkeypatch.setenv("AWS_REGION", "us-east-1")
+        repo_less = _config(requires_repo=False, repo_url="", github_token="")
+        mcp_servers: dict[str, Any] = {}
+
+        _register_gateway_server(mcp_servers, repo_less.repo_url)
+        assert mcp_servers == {}
+        # The same deployment offers it to a task that has one.
+        _register_gateway_server(mcp_servers, _config().repo_url)
+        assert list(mcp_servers) == [GATEWAY_SERVER_NAME]
+
+    def test_run_agent_registers_the_bridge_for_the_repository_of_the_task(self, monkeypatch):
+        run = _run_agent(monkeypatch, _result(), config=_config(repo_url="Owner/Repo"))
+
+        assert run.gateway_repo == "Owner/Repo"
 
 
 def _run_agent(
@@ -771,8 +789,9 @@ def _run_agent(
     bridge are stubbed too. An exception among ``messages`` is raised in its place:
     a session that breaks off. ``run_agent_kwargs`` (``cwd``, ``trajectory``) are
     passed on. Returns the ``AgentResult``, the progress writer the run wrote its
-    events to (a mock), the options the client was built with and the hooks that
-    stand in for those of the policy engine.
+    events to (a mock), the options the client was built with, the hooks that
+    stand in for those of the policy engine and the repository the run asked the
+    gateway bridge for.
     """
     seen: dict[str, Any] = {}
     hooks: dict[str, Any] = {}
@@ -801,12 +820,20 @@ def _run_agent(
     monkeypatch.setattr(runner, "_setup_agent_env", lambda _config: None)
     monkeypatch.setattr(runner, "_log_claude_cli_version", lambda: None)
     monkeypatch.setattr(runner, "_initialize_policy_engine_and_hooks", lambda **_kw: (None, hooks))
-    monkeypatch.setattr(runner, "_register_gateway_server", lambda _servers: None)
+    monkeypatch.setattr(
+        runner, "_register_gateway_server", lambda _servers, repo: seen.update(gateway_repo=repo)
+    )
     monkeypatch.setattr(runner, "_ProgressWriter", MagicMock(return_value=progress))
     result: AgentResult = asyncio.run(
         runner.run_agent("prompt", "system", config or _config(), **run_agent_kwargs)
     )
-    return SimpleNamespace(result=result, progress=progress, options=seen["options"], hooks=hooks)
+    return SimpleNamespace(
+        result=result,
+        progress=progress,
+        options=seen["options"],
+        hooks=hooks,
+        gateway_repo=seen["gateway_repo"],
+    )
 
 
 def _result(**fields: Any) -> sdk.ResultMessage:
@@ -1291,7 +1318,9 @@ class TestEventsOfTheRunAreScreened:
     events, and so is the text of an exception that ends the session. The events
     are read outside the session (``bgagent watch``, the web console, a Slack
     notice of an error), so the runner screens each text before the progress
-    writer cuts it to a preview, as it screens the result of a tool call."""
+    writer cuts it to a preview, as it screens the result of a tool call. The
+    log, the container's output and the trajectory (the CloudWatch stream and the
+    ``--trace`` artifact) hold the same texts, screened in the same way."""
 
     _TEXT = (
         f"git push https://x-access-token:{_GIT_URL_TOKEN}@github.com/o/r "
@@ -1366,6 +1395,89 @@ class TestEventsOfTheRunAreScreened:
         run.progress.write_agent_tool_call.assert_called_once_with(
             tool_name="Bash", tool_input="{'command': 'npm test'}", turn=1
         )
+
+    def test_credentials_of_a_turn_are_replaced_in_the_trace_and_in_the_output(
+        self, monkeypatch, capfd
+    ):
+        trajectory = _TrajectoryWriter("t-runner-1", accumulate=True)
+        _run_agent(
+            monkeypatch,
+            _assistant(
+                _thinking(f"Plan: {self._TEXT}"),
+                sdk.TextBlock(text=f"Running {self._TEXT}"),
+                _bash("call_1", self._TEXT),
+                answer="msg_1",
+            ),
+            _result(),
+            trajectory=trajectory,
+        )
+
+        turn = _trace(trajectory)[0]
+        assert turn["thinking"].startswith("Plan: git push https://")
+        _assert_screened(turn["thinking"])
+        assert turn["text"].startswith("Running git push https://")
+        _assert_screened(turn["text"])
+        # The input of the call is still an object.
+        command = turn["tool_calls"][0]["input"]["command"]
+        assert command.startswith("git push https://")
+        _assert_screened(command)
+        # The log lines of the three blocks, and the text as the runner prints it.
+        _assert_screened(capfd.readouterr().out)
+
+    def test_text_blocks_of_one_message_are_recorded_screened_as_one_text(self, monkeypatch):
+        # The name of a key ends one block and its value begins the next.
+        trajectory = _TrajectoryWriter("t-runner-1", accumulate=True)
+        run = _run_agent(
+            monkeypatch,
+            _assistant(
+                sdk.TextBlock(text="aws_secret_access_key:"),
+                sdk.TextBlock(text=_AWS_SECRET_KEY),
+                answer="msg_1",
+            ),
+            _result(),
+            trajectory=trajectory,
+        )
+
+        assert _AWS_SECRET_KEY not in run.progress.write_agent_turn.call_args.kwargs["text"]
+        assert _AWS_SECRET_KEY not in _trace(trajectory)[0]["text"]
+
+    @pytest.mark.parametrize(
+        ("tool", "argument"),
+        [
+            (CLARIFICATION_TOOL_NAME, "question"),
+            ("Bash", "command"),
+            ("Grep", "pattern"),
+            ("Write", "file_path"),
+            ("mcp__docs__search", "query"),
+        ],
+    )
+    def test_credentials_in_the_log_line_of_a_tool_call_are_replaced(
+        self, monkeypatch, capfd, tool, argument
+    ):
+        call = sdk.ToolUseBlock(id="call_1", name=tool, input={argument: self._TEXT})
+        _run_agent(monkeypatch, _assistant(call, answer="msg_1"), _result())
+
+        _assert_screened(capfd.readouterr().out)
+
+    def test_input_that_shows_a_secret_only_as_a_whole_is_recorded_as_its_screened_text(
+        self, monkeypatch, capfd
+    ):
+        # Name and value are two strings of the input: screened one by one, both stay.
+        call = sdk.ToolUseBlock(
+            id="call_1",
+            name="mcp__vault__put",
+            input={"aws_secret_access_key": _AWS_SECRET_KEY},
+        )
+        trajectory = _TrajectoryWriter("t-runner-1", accumulate=True)
+        run = _run_agent(
+            monkeypatch, _assistant(call, answer="msg_1"), _result(), trajectory=trajectory
+        )
+
+        in_trace = _trace(trajectory)[0]["tool_calls"][0]["input"]
+        assert _AWS_SECRET_KEY not in str(in_trace)
+        # The text that the event of the call holds.
+        assert in_trace == run.progress.write_agent_tool_call.call_args.kwargs["tool_input"]
+        assert _AWS_SECRET_KEY not in capfd.readouterr().out
 
     def test_credentials_in_the_text_of_a_session_error_are_replaced(self, monkeypatch):
         run = _run_agent(monkeypatch, RuntimeError(self._TEXT))

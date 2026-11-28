@@ -187,11 +187,11 @@ async def _call_gateway(url: str, region: str, tool_suffix: str, arguments: dict
 #: The tool description shown to the model. Module-level so the wording is one
 #: place and the test can assert the tool is registered with it.
 _REPO_CONFIG_DESCRIPTION = (
-    "Look up the ABCA onboarding configuration for a GitHub repository — its "
+    "Look up the ABCA onboarding configuration of the repository of this task — its "
     "compute substrate, model, and the build/lint commands ABCA gates PRs "
     "against. Use this to align your build verification with what the "
     'platform CI expects. The "repo" argument is the "owner/name" slug '
-    '(e.g. "aws-samples/my-repo") — usually the repository you are working in.'
+    '(e.g. "aws-samples/my-repo") of that repository; the tool answers for no other.'
 )
 
 
@@ -222,13 +222,21 @@ def _expected_gateway_errors() -> tuple[type[BaseException], ...]:
     return tuple(expected)
 
 
-async def _repo_config_impl(gateway_url: str, region: str, args: dict[str, Any]) -> dict[str, Any]:
+async def _repo_config_impl(
+    gateway_url: str, region: str, args: dict[str, Any], task_repo: str
+) -> dict[str, Any]:
     """The ``repo_config`` tool body — validates, calls the Gateway, shapes the result.
 
     Extracted from the registered closure so it can be unit-tested directly
     (the SDK server wraps the closure in machinery that is awkward to invoke).
     Always returns an SDK tool-result dict; a federation failure is surfaced as
     ``is_error`` rather than raised, so a Gateway hiccup never aborts the task.
+
+    The tool answers for ``task_repo``, the repository of the task, only. A
+    ``repo`` argument that names another one is a tool error and no call is
+    made. GitHub does not tell names apart by case, so the comparison does not
+    either, and the Gateway is asked with the task's own spelling: the one the
+    repository is onboarded under.
 
     A failure is classified: an EXPECTED transport/gateway error is logged at
     WARN (a routine hiccup), while any other exception — an ``AttributeError``
@@ -245,6 +253,10 @@ async def _repo_config_impl(gateway_url: str, region: str, args: dict[str, Any])
             "content": [{"type": "text", "text": "Error: 'repo' argument is required."}],
             "is_error": True,
         }
+    if repo.lower() != task_repo.lower():
+        text = f"Error: repo_config answers for the repository of this task only: {task_repo!r}."
+        return {"content": [{"type": "text", "text": text}], "is_error": True}
+    repo = task_repo
     try:
         result = await _call_gateway(gateway_url, region, REMOTE_REPO_CONFIG_TOOL, {"repo": repo})
     except Exception as raised:
@@ -274,16 +286,18 @@ async def _repo_config_impl(gateway_url: str, region: str, args: dict[str, Any])
     }
 
 
-def build_gateway_server() -> Any:
+def build_gateway_server(task_repo: str) -> Any:
     """Build the in-process SDK MCP server bridging to the AgentCore Gateway.
+
+    Its tool answers for ``task_repo``, the repository of the task, only.
 
     Returns the SDK server config for ``ClaudeAgentOptions(mcp_servers=...)``,
     or ``None`` when the bridge is disabled — the Gateway URL env is unset
-    (feature off) or the SDK is unavailable. In both cases the runner just
-    doesn't offer the tool.
+    (feature off), the task has no repository or the SDK is unavailable. In
+    each case the runner just doesn't offer the tool.
     """
     gateway_url = os.environ.get(GATEWAY_URL_ENV, "").strip()
-    if not gateway_url:
+    if not gateway_url or not task_repo:
         return None
 
     try:
@@ -318,6 +332,6 @@ def build_gateway_server() -> Any:
     # Thin SDK closure over _repo_config_impl.
     @tool("repo_config", _REPO_CONFIG_DESCRIPTION, {"repo": str})
     async def repo_config(args: dict[str, Any]) -> dict[str, Any]:
-        return await _repo_config_impl(gateway_url, region, args)
+        return await _repo_config_impl(gateway_url, region, args, task_repo)
 
     return create_sdk_mcp_server(name=GATEWAY_SERVER_NAME, tools=[repo_config])

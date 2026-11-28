@@ -63,6 +63,22 @@ def _screened_text(value: Any) -> str:
     return scan_tool_output(str(_map_strings(value, _screened))).redacted_content
 
 
+def _screened_input(tool_input: Any) -> Any:
+    """Return the input of a tool call as it is logged and recorded, screened.
+
+    The two steps of ``_screened_text``, with the shape of the input kept: each
+    string in it is screened, so that the trajectory shows the arguments of a
+    call as an object. Where the scanner then finds more in the text of the
+    whole (a key and its value are two strings), that text takes the place of
+    the input. In both cases the ``str()`` of the result is the text that
+    ``_screened_text`` returns for a dict: what the task's event holds.
+    """
+    screened = _map_strings(tool_input, _screened)
+    whole = str(screened)
+    text = scan_tool_output(whole).redacted_content
+    return screened if text == whole else text
+
+
 def _format_tool_result(block) -> tuple[str, str]:
     """Extract status label and content string from a ToolResultBlock.
 
@@ -473,16 +489,17 @@ def _log_claude_cli_version() -> None:
     log("AGENT", f"claude CLI: {cli_path.stdout.strip()} version={cli_ver.stdout.strip()}")
 
 
-def _register_gateway_server(mcp_servers: dict[str, Any]) -> None:
+def _register_gateway_server(mcp_servers: dict[str, Any], task_repo: str) -> None:
     """Register the AgentCore Gateway bridge into ``mcp_servers`` if enabled.
 
     Mutates ``mcp_servers`` in place, adding the bridge under
     :data:`GATEWAY_SERVER_NAME` when :func:`build_gateway_server` returns a
-    server (feature deployed + SDK present). A no-op otherwise. Extracted from
+    server (feature deployed + SDK present) for ``task_repo``, the repository
+    of the task. A no-op otherwise, also for a task without one. Extracted from
     ``run_agent`` so the registration wiring is unit-testable without driving
     the whole SDK session (the #641 P1 review flagged this path as untested).
     """
-    gateway_server = build_gateway_server()
+    gateway_server = build_gateway_server(task_repo)
     if gateway_server is not None:
         mcp_servers[GATEWAY_SERVER_NAME] = gateway_server
         log("AGENT", "AgentCore Gateway tool bridge registered (mcp__abca_gateway__*)")
@@ -583,8 +600,8 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
     # SigV4-signed bridge to the Gateway's read-only tools when the feature is
     # deployed (ABCA_TOOL_GATEWAY_URL set via --context enableToolGateway=true).
     # Offered regardless of read_only — the tool is itself read-only. No-op when
-    # the URL is unset or the SDK is unavailable.
-    _register_gateway_server(mcp_servers)
+    # the URL is unset, the task has no repository or the SDK is unavailable.
+    _register_gateway_server(mcp_servers, config.repo_url)
 
     options = ClaudeAgentOptions(
         model=config.anthropic_model,
@@ -657,13 +674,14 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
 
                 for block in message.content:
                     if isinstance(block, ThinkingBlock):
-                        log("THINK", truncate(block.thinking, 200))
+                        log("THINK", truncate(_screened(block.thinking), 200))
                         turn_thinking += block.thinking + "\n"
                     elif isinstance(block, TextBlock):
-                        print(block.text, flush=True)
+                        print(_screened(block.text), flush=True)
                         turn_text += block.text + "\n"
                     elif isinstance(block, ToolUseBlock):
                         tool_input = block.input
+                        screened_input = _screened_input(tool_input)
                         # Clarify-before-spend (UX #4): the agent called the
                         # request_clarification tool → capture its question. This
                         # is the deterministic hold signal (a tool call, not a
@@ -678,22 +696,28 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
                             result.clarification_question = (
                                 q or result.clarification_question or " "
                             )
-                            log("TOOL", f"request_clarification: {truncate(q, 300)}")
+                            log("TOOL", f"request_clarification: {truncate(_screened(q), 300)}")
                         elif block.name == "Bash":
                             cmd = tool_input.get("command", "")
-                            log("TOOL", f"Bash: {truncate(cmd, 300)}")
+                            log("TOOL", f"Bash: {truncate(_screened(cmd), 300)}")
                         elif block.name in ("Read", "Glob", "Grep"):
-                            log("TOOL", f"{block.name}: {truncate(str(tool_input))}")
+                            log("TOOL", f"{block.name}: {truncate(str(screened_input))}")
                         elif block.name in ("Write", "Edit"):
                             path = tool_input.get("file_path", "")
-                            log("TOOL", f"{block.name}: {path}")
+                            log("TOOL", f"{block.name}: {_screened(str(path))}")
                         else:
-                            log("TOOL", f"{block.name}: {truncate(str(tool_input))}")
-                        turn_tool_calls.append({"name": block.name, "input": tool_input})
+                            log("TOOL", f"{block.name}: {truncate(str(screened_input))}")
+                        turn_tool_calls.append({"name": block.name, "input": screened_input})
                         # Track for later correlation with ToolResultBlocks in UserMessages
                         tool_use_id = getattr(block, "id", "") or getattr(block, "tool_use_id", "")
                         if tool_use_id:
                             tool_use_id_to_name[tool_use_id] = block.name
+
+                # The trajectory and the events record the same text, screened
+                # before either writer cuts it: a credential cut in two is not
+                # recognised.
+                turn_thinking = _screened(turn_thinking.strip())
+                turn_text = _screened(turn_text.strip())
 
                 # Write trajectory event for this message. The results of its
                 # tool calls are not known yet: write_tool_result records each
@@ -701,25 +725,24 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
                 trajectory.write_turn(
                     turn=result.turns,
                     model=message.model,
-                    thinking=turn_thinking.strip(),
-                    text=turn_text.strip(),
+                    thinking=turn_thinking,
+                    text=turn_text,
                     tool_calls=turn_tool_calls,
                     tool_results=[],
                 )
 
-                # Write progress events for this message. The text is screened before the
-                # writer cuts it to a preview: a credential cut in two is not recognised.
+                # Write progress events for this message.
                 progress.write_agent_turn(
                     turn=result.turns,
                     model=message.model,
-                    thinking=_screened(turn_thinking.strip()),
-                    text=_screened(turn_text.strip()),
+                    thinking=turn_thinking,
+                    text=turn_text,
                     tool_calls_count=len(turn_tool_calls),
                 )
                 for tc in turn_tool_calls:
                     progress.write_agent_tool_call(
                         tool_name=tc["name"],
-                        tool_input=_screened_text(tc.get("input", "")),
+                        tool_input=str(tc["input"]),
                         turn=result.turns,
                     )
                 # Tool result events are written from the UserMessage branch
