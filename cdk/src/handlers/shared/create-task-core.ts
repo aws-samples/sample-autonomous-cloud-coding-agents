@@ -150,6 +150,9 @@ async function taskIdsWithIdempotencyKey(idempotencyKey: string): Promise<string
   return (matches.Items ?? []).map(match => match.task_id as string);
 }
 
+/** What admission reads from the environment: the repository table, the guardrail and the budget table. */
+const ADMISSION_VARIABLES = ['REPO_TABLE_NAME', 'GUARDRAIL_ID', 'GUARDRAIL_VERSION', 'BUDGET_TABLE_NAME'] as const;
+
 /**
  * Core task creation logic shared by the Cognito create-task handler
  * and the webhook create-task handler.
@@ -158,8 +161,29 @@ async function taskIdsWithIdempotencyKey(idempotencyKey: string): Promise<string
  * @param requestId - unique request ID for tracing.
  * @returns the API Gateway proxy result.
  */
-// eslint-disable-next-line complexity -- predates the ceiling (145; 140 when it landed); must not grow
 export async function createTaskCore(
+  body: CreateTaskRequest,
+  context: TaskCreationContext,
+  requestId: string,
+): Promise<APIGatewayProxyResult> {
+  // Inside a Lambda function (the runtime sets AWS_LAMBDA_FUNCTION_NAME) admission needs every
+  // one of its variables: a function that lacks one answers 503 before it reads or writes.
+  // Elsewhere, as in the tests, the variables stay optional.
+  const missing = process.env.AWS_LAMBDA_FUNCTION_NAME ? ADMISSION_VARIABLES.filter(name => !process.env[name]) : [];
+  if (missing.length > 0) {
+    logger.error('Task creation refused: admission variables are not set', {
+      missing_variables: missing,
+      request_id: requestId,
+      metric_type: 'admission_misconfiguration',
+    });
+    return errorResponse(503, ErrorCode.SERVICE_UNAVAILABLE,
+      'Task creation is not configured on this deployment. Please contact your administrator.', requestId);
+  }
+  return validateAndCreateTask(body, context, requestId);
+}
+
+// eslint-disable-next-line complexity -- predates the ceiling (145; 140 when it landed); must not grow
+async function validateAndCreateTask(
   body: CreateTaskRequest,
   context: TaskCreationContext,
   requestId: string,

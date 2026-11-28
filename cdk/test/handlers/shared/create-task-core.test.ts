@@ -1481,3 +1481,42 @@ describe('createTaskCore', () => {
     });
   });
 });
+
+describe('createTaskCore inside a Lambda function', () => {
+  const ADMISSION = { REPO_TABLE_NAME: 'RepoConfig', GUARDRAIL_ID: 'test-guardrail-id', GUARDRAIL_VERSION: '1', BUDGET_TABLE_NAME: 'Budgets' };
+  const missingOrEmpty: Array<[string, string | undefined]> = Object.keys(ADMISSION).flatMap(name => [[name, undefined], [name, '']]);
+
+  /** The environment of a Lambda function that holds the four admission variables, but for `changed`. */
+  function inLambda(changed: Record<string, string | undefined> = {}): void {
+    jest.replaceProperty(process, 'env', { ...process.env, AWS_LAMBDA_FUNCTION_NAME: 'create-task', ...ADMISSION, ...changed });
+  }
+  const submit = () => createTaskCore({ repo: 'org/repo', task_description: 'Fix the bug' }, makeContext(), 'req-lambda');
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('creates the task when the four admission variables are set', async () => {
+    inLambda();
+
+    expect((await submit()).statusCode).toBe(201);
+  });
+
+  test.each(missingOrEmpty)('answers 503 and reads or writes nothing when %s is %p', async (name, value) => {
+    const errorSpy = jest.spyOn(logger, 'error').mockImplementation(() => undefined);
+    inLambda({ [name]: value });
+
+    const result = await submit();
+
+    expect(result.statusCode).toBe(503);
+    expect(JSON.parse(result.body).error.code).toBe('SERVICE_UNAVAILABLE');
+    expect(result.body).not.toContain(name);
+    expect(errorSpy).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+      missing_variables: [name],
+      metric_type: 'admission_misconfiguration',
+    }));
+    for (const call of [mockLookupRepo, mockCheckBudgetAdmission, mockSend, mockBedrockSend, mockLambdaSend]) {
+      expect(call).not.toHaveBeenCalled();
+    }
+  });
+});

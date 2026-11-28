@@ -117,7 +117,8 @@
       "/node_modules/"
     ],
     "setupFiles": [
-      "<rootDir>/test/setup/disable-bundling.ts"
+      "<rootDir>/test/setup/disable-bundling.ts",
+      "<rootDir>/test/setup/outside-lambda.ts"
     ],
     "setupFilesAfterEnv": [
       "aws-cdk-lib/testhelpers/jest-autoclean"

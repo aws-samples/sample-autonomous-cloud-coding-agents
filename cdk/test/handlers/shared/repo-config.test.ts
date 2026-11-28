@@ -67,6 +67,17 @@ describe('lookupRepo', () => {
     }
   });
 
+  test.each([undefined, ''])('inside a Lambda function, rejects without a read when REPO_TABLE_NAME is %p', async (tableName) => {
+    const env = jest.replaceProperty(process, 'env', { ...process.env, AWS_LAMBDA_FUNCTION_NAME: 'orchestrator', REPO_TABLE_NAME: tableName });
+    try {
+      await expect(lookupRepo('org/any')).rejects.toThrow("Unable to look up repo config for 'org/any': the repo table is not configured");
+      expect(mockSend).not.toHaveBeenCalled();
+      expect(jest.requireMock('../../../src/handlers/shared/logger').logger.error).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ metric_type: 'admission_misconfiguration' }));
+    } finally {
+      env.restore();
+    }
+  });
+
   test('throws on DynamoDB error', async () => {
     mockSend.mockRejectedValueOnce(new Error('DynamoDB throttle'));
     await expect(lookupRepo('org/repo')).rejects.toThrow(
