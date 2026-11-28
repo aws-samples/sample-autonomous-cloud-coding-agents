@@ -26,13 +26,13 @@ The orchestrator is deliberately scoped. It handles coordination and bookkeeping
 | Responsibility | Description |
 |---|---|
 | Task lifecycle | Accept tasks, drive them through the state machine to a terminal state, persist state at each transition |
-| Admission control | Validate repo onboarding, concurrency limits, rate limits, idempotency |
+| Admission control | Validate repo onboarding, idempotency, monthly budgets and the per-user concurrency limit |
 | Context hydration | Assemble the agent prompt from user input, GitHub data, memory, and repo config |
 | Session management | Start the compute session, monitor backend liveness and heartbeats where applicable, detect completion |
 | Result inference | Determine success or failure from agent response, DynamoDB record, and GitHub state |
 | Finalization | Update status, emit events, release concurrency, persist audit records |
 | Cancellation | Stop the session and drive the task to CANCELLED at any point |
-| Concurrency | Track per-user and system-wide running task counts with atomic counters |
+| Concurrency | Track each user's running task count with an atomic counter |
 
 ### What the orchestrator does NOT own
 
@@ -178,10 +178,11 @@ The orchestrator (`orchestrate-task.ts`) runs these as distinct durable-executio
 Validates the task before any compute is consumed. Checks run in order:
 
 1. **Repo onboarding** - `GetItem` on `RepoTable`. If not found or inactive, reject with `REPO_NOT_ONBOARDED`. This runs at the API handler level (`createTaskCore`) for fast rejection.
-2. **User concurrency** - Atomic check-and-increment on `UserConcurrency` counter. If at limit (default 10), the task is **queued, not failed** (#441): it transitions `SUBMITTED → QUEUED` and a scheduled admission-queue pickup Lambda re-attempts admission in FIFO order (by `created_at`) as slots free up, flipping `QUEUED → SUBMITTED` and re-invoking the orchestrator. The pickup Lambda does a read-only capacity pre-check; the orchestrator's atomic increment remains the single writer of the counter, so a pickup that loses the race harmlessly re-queues without losing FIFO position. `GET /tasks/{id}` surfaces `queue_position` and `estimated_wait_s` while queued.
-3. **System concurrency** - Compare total running + hydrating tasks to the configured system limit and selected-backend quotas.
-4. **Rate limiting** - Sliding window counter (10 tasks/hour per user). Rate-limit rejections happen at submit time and are rejected, not queued (unlike the concurrency cap, which queues).
-5. **Idempotency** - If the request includes an idempotency key and a task with that key exists, return the existing task.
+2. **Idempotency** - If the request includes an idempotency key and a task of the same user with that key exists, return the existing task.
+3. **Monthly budget** - If a monthly budget of the user or of one of the user's Cognito teams has hard stop enabled and has reached 100%, reject with `BUDGET_EXCEEDED`. Like the two checks above, it runs in `createTaskCore`. See [Cost guardrails](./COST_MODEL.md#cost-guardrails-current).
+4. **User concurrency** - Atomic check-and-increment on `UserConcurrency` counter. If at limit (default 10), the task is **queued, not failed** (#441): it transitions `SUBMITTED → QUEUED` and a scheduled admission-queue pickup Lambda re-attempts admission in FIFO order (by `created_at`) as slots free up, flipping `QUEUED → SUBMITTED` and re-invoking the orchestrator. The pickup Lambda does a read-only capacity pre-check; the orchestrator's atomic increment remains the single writer of the counter, so a pickup that loses the race harmlessly re-queues without losing FIFO position. `GET /tasks/{id}` surfaces `queue_position` and `estimated_wait_s` while queued.
+
+There is no system-wide concurrency limit and no per-user limit on the rate of submissions. Requests to the API are bounded by the API Gateway stage throttle and the WAF rate rule; see [Rate limiting and throttling](./API_CONTRACT.md#rate-limiting-and-throttling).
 
 On acceptance, the concurrency slot is acquired and the orchestrator proceeds to pre-flight.
 
@@ -340,7 +341,7 @@ Long-running distributed systems fail. The orchestrator is designed so that ever
 
 ## Concurrency and scaling
 
-Each task runs in its own isolated compute session with no shared mutable state at the compute layer. The orchestrator manages concurrency purely at the coordination layer: atomic counters track how many tasks are active per user and system-wide, and admission control enforces limits before resources are consumed.
+Each task runs in its own isolated compute session with no shared mutable state at the compute layer. The orchestrator manages concurrency purely at the coordination layer: an atomic counter tracks how many tasks are active per user, and admission control enforces the per-user limit before resources are consumed.
 
 ### Capacity limits
 
@@ -349,12 +350,11 @@ Each task runs in its own isolated compute session with no shared mutable state 
 | `invoke_agent_runtime` TPS | 25 per agent/account | AgentCore quota (adjustable) |
 | Concurrent sessions | Account-level limit | AgentCore quota |
 | Per-user concurrency | Configurable (default 10) | Platform config |
-| System-wide max tasks | Configurable | Bounded by selected-backend quotas |
+| System-wide max tasks | None; users × the per-user limit | Bounded by selected-backend quotas |
 
 ### Counter management
 
 - **UserConcurrency** - DynamoDB item per user with `active_count`. Incremented atomically (`active_count < max`) at admission, decremented at finalization.
-- **SystemConcurrency** - Single DynamoDB item, same pattern.
 
 Concurrency is always released in `finalizeTask` (step 6), never inside the poll loop. ECS poll failure paths call `failTask` with `releaseConcurrency: false` to transition the task to `FAILED` without decrementing — `finalizeTask` handles the single decrement after re-reading the task state. The heartbeat-detected crash path also guards against double-decrement by only releasing the counter after a successful state transition. If the transition fails (task already terminal), it re-reads and acts accordingly.
 

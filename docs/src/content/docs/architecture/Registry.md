@@ -206,12 +206,14 @@ The merged `.mcp.json` may hold secrets (bearer headers, a token in a URL, an AP
 
 Where that cannot be established, the task fails with `RegistryAssetLoadError` before the agent starts:
 
-- The repository's `.mcp.json` is a symbolic link (the config is not written through it).
+- The repository's `.mcp.json` is a symbolic link when the config is merged (the config is not written through it). A link whose target names a Linear server is not one any more at that point: the removal of that server has replaced the link by a regular file in the clone, or removed it when the target held nothing else.
 - The `skip-worktree` flag cannot be read back from the index (another git process holds `index.lock`, `.mcp.json` has an unresolved merge conflict, or sparse checkout is enabled in the clone).
 
 A file that the exclude file covers needs no index entry, so a held `index.lock` or sparse checkout does not fail its task.
 
 For the length of a task that loads a registry `mcp_server`, the file is platform-managed. A change the agent itself makes to `.mcp.json` is not committed either, and git reports the path as ignored or as outside the sparse-checkout definition. The agent log records the cause in a `Registry: … is platform-managed for this task` line. [#760](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/760) tracks lifting that limit.
+
+These measures keep the file out of commits; the file itself stays in the clone for the length of the task. The `runtime` of an `mcp_server` asset should therefore carry only a credential scoped to what any task of a repository that pins the asset may do. [ADR-019](/sample-autonomous-cloud-coding-agents/decisions/adr-019-agentcore-gateway-tool-federation) (proposed) describes a path on which a tool's credential stays outside the session; it is not built for registry assets.
 
 **PR 3** added the `cedar_policy_module` and `skill` loaders: resolved Cedar text is concatenated into the **same** `cedar_policies` payload field as inline blueprint policies (byte-identical from the `PolicyEngine`'s view — cedar-parity holds by construction), and resolved skill `prompt_fragment`s are appended to the system prompt (`prompt_builder.py`, after channel guidance).
 
