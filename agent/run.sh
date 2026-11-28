@@ -12,7 +12,7 @@ Usage: ./agent/run.sh [--server] [--local-events] <owner/repo> [args...]
 
 Modes:
   (default)   Local batch mode — runs the agent, then exits
-  --server    Server mode — starts FastAPI on port 8080 (/invocations + /ping)
+  --server    Server mode — starts FastAPI on 127.0.0.1:8080 (/invocations + /ping)
 
 Flags:
   --local-events  Connect to DynamoDB Local (port 8000) for progress events.
@@ -243,9 +243,9 @@ if [[ "$LOCAL_EVENTS" == true ]]; then
     echo "  Events:    DynamoDB Local (http://localhost:8000)"
 fi
 
-# Server mode: expose port 8080
+# Server mode: publish port 8080 on the loopback interface of this machine only
 if [[ "$MODE" == "server" ]]; then
-    DOCKER_ARGS+=(-p 8080:8080)
+    DOCKER_ARGS+=(-p 127.0.0.1:8080:8080)
 fi
 
 # Apply previously resolved AWS credentials to DOCKER_ARGS

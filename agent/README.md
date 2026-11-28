@@ -330,7 +330,7 @@ Rejections are structured so they are readable in the MicroVM log group: `400 MI
 Use `run.sh --server` to build and start the server locally. It handles credentials, port mapping, and resource constraints automatically:
 
 ```bash
-# Start server (builds image, resolves AWS creds, exposes :8080)
+# Start server (builds image, resolves AWS creds, publishes port 8080 on 127.0.0.1 only)
 ./agent/run.sh --server "owner/repo"
 
 # Health check
