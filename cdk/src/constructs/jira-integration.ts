@@ -81,7 +81,7 @@ export interface JiraIntegrationProps {
   readonly taskEventsTable: dynamodb.ITable;
 
   /** Monthly user/team budget configuration and spend table. */
-  readonly budgetTable?: dynamodb.ITable;
+  readonly budgetTable: dynamodb.ITable;
 
   /** Shared orchestration DAG table. Omit to retain one-issue/one-task mode. */
   readonly orchestrationTable?: dynamodb.ITable;
@@ -95,17 +95,17 @@ export interface JiraIntegrationProps {
   /** Per-user concurrency cap shared with task admission. Default 10. */
   readonly maxConcurrentTasksPerUser?: number;
 
-  /** The DynamoDB repo config table (optional — for repo onboarding checks). */
-  readonly repoTable?: dynamodb.ITable;
+  /** The DynamoDB repo config table, for repo onboarding checks. */
+  readonly repoTable: dynamodb.ITable;
 
   /** Orchestrator Lambda function ARN for async task invocation. */
   readonly orchestratorFunctionArn?: string;
 
   /** Bedrock Guardrail ID for input screening. */
-  readonly guardrailId?: string;
+  readonly guardrailId: string;
 
   /** Bedrock Guardrail version for input screening. */
-  readonly guardrailVersion?: string;
+  readonly guardrailVersion: string;
 
   /**
    * S3 bucket for task attachment storage. Required for the webhook processor

@@ -79,10 +79,10 @@ export interface LinearIntegrationProps {
   readonly taskEventsTable: dynamodb.ITable;
 
   /** Monthly user/team budget configuration and spend table. */
-  readonly budgetTable?: dynamodb.ITable;
+  readonly budgetTable: dynamodb.ITable;
 
-  /** The DynamoDB repo config table (optional — for repo onboarding checks). */
-  readonly repoTable?: dynamodb.ITable;
+  /** The DynamoDB repo config table, for repo onboarding checks. */
+  readonly repoTable: dynamodb.ITable;
 
   /**
    * OrchestrationTable for parent/sub-issue orchestration.
@@ -112,10 +112,10 @@ export interface LinearIntegrationProps {
   readonly maxConcurrentTasksPerUser?: number;
 
   /** Bedrock Guardrail ID for input screening. */
-  readonly guardrailId?: string;
+  readonly guardrailId: string;
 
   /** Bedrock Guardrail version for input screening. */
-  readonly guardrailVersion?: string;
+  readonly guardrailVersion: string;
 
   /**
    * S3 bucket for attachment storage. Required to support image attachments

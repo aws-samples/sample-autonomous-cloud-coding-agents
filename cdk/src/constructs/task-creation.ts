@@ -32,41 +32,35 @@ const DEFAULT_TASK_RETENTION_DAYS = 90;
 export interface TaskCreationInputs {
   readonly taskTable: dynamodb.ITable;
   readonly taskEventsTable: dynamodb.ITable;
-  /** The pool in which the budget check looks up the groups of a user. Used only with `budgetTable`. */
+  /** The pool in which the budget check looks up the groups of a user. */
   readonly userPool: cognito.IUserPool;
-  readonly repoTable?: dynamodb.ITable;
-  readonly budgetTable?: dynamodb.ITable;
+  readonly repoTable: dynamodb.ITable;
+  readonly budgetTable: dynamodb.ITable;
   readonly orchestratorFunctionArn?: string;
-  readonly guardrailId?: string;
-  readonly guardrailVersion?: string;
+  readonly guardrailId: string;
+  readonly guardrailVersion: string;
   readonly attachmentsBucket?: s3.IBucket;
   readonly taskRetentionDays?: number;
 }
 
-/** The environment variables that task creation reads, for the inputs that are given. */
+/** The environment variables that task creation reads, for the inputs that are given. The template keeps the order in which they are set here. */
 export function taskCreationEnvironment(inputs: TaskCreationInputs): Record<string, string> {
   const environment: Record<string, string> = {
     TASK_TABLE_NAME: inputs.taskTable.tableName,
     TASK_EVENTS_TABLE_NAME: inputs.taskEventsTable.tableName,
     TASK_RETENTION_DAYS: String(inputs.taskRetentionDays ?? DEFAULT_TASK_RETENTION_DAYS),
+    REPO_TABLE_NAME: inputs.repoTable.tableName,
   };
-  if (inputs.repoTable) {
-    environment.REPO_TABLE_NAME = inputs.repoTable.tableName;
-  }
   if (inputs.orchestratorFunctionArn) {
     environment.ORCHESTRATOR_FUNCTION_ARN = inputs.orchestratorFunctionArn;
   }
-  if (inputs.guardrailId && inputs.guardrailVersion) {
-    environment.GUARDRAIL_ID = inputs.guardrailId;
-    environment.GUARDRAIL_VERSION = inputs.guardrailVersion;
-  }
+  environment.GUARDRAIL_ID = inputs.guardrailId;
+  environment.GUARDRAIL_VERSION = inputs.guardrailVersion;
   if (inputs.attachmentsBucket) {
     environment.ATTACHMENTS_BUCKET_NAME = inputs.attachmentsBucket.bucketName;
   }
-  if (inputs.budgetTable) {
-    environment.BUDGET_TABLE_NAME = inputs.budgetTable.tableName;
-    environment.USER_POOL_ID = inputs.userPool.userPoolId;
-  }
+  environment.BUDGET_TABLE_NAME = inputs.budgetTable.tableName;
+  environment.USER_POOL_ID = inputs.userPool.userPoolId;
   return environment;
 }
 
@@ -78,34 +72,28 @@ export function taskCreationEnvironment(inputs: TaskCreationInputs): Record<stri
 export function grantTaskCreation(fn: lambda.Function, inputs: TaskCreationInputs): void {
   inputs.taskTable.grantReadWriteData(fn);
   inputs.taskEventsTable.grantReadWriteData(fn);
-  if (inputs.repoTable) {
-    inputs.repoTable.grantReadData(fn);
-  }
-  if (inputs.budgetTable) {
-    inputs.budgetTable.grantReadData(fn);
-    fn.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['cognito-idp:AdminListGroupsForUser'],
-      resources: [inputs.userPool.userPoolArn],
-    }));
-  }
+  inputs.repoTable.grantReadData(fn);
+  inputs.budgetTable.grantReadData(fn);
+  fn.addToRolePolicy(new iam.PolicyStatement({
+    actions: ['cognito-idp:AdminListGroupsForUser'],
+    resources: [inputs.userPool.userPoolArn],
+  }));
   if (inputs.orchestratorFunctionArn) {
     fn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['lambda:InvokeFunction'],
       resources: [inputs.orchestratorFunctionArn],
     }));
   }
-  if (inputs.guardrailId) {
-    fn.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['bedrock:ApplyGuardrail'],
-      resources: [
-        Stack.of(fn).formatArn({
-          service: 'bedrock',
-          resource: 'guardrail',
-          resourceName: inputs.guardrailId,
-        }),
-      ],
-    }));
-  }
+  fn.addToRolePolicy(new iam.PolicyStatement({
+    actions: ['bedrock:ApplyGuardrail'],
+    resources: [
+      Stack.of(fn).formatArn({
+        service: 'bedrock',
+        resource: 'guardrail',
+        resourceName: inputs.guardrailId,
+      }),
+    ],
+  }));
   if (inputs.attachmentsBucket) {
     fn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['s3:PutObject', 's3:DeleteObject'],

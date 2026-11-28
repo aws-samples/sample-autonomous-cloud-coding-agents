@@ -55,6 +55,11 @@ describe('JiraIntegration construct', () => {
       linkAuthorizer: new apigw.CognitoUserPoolsAuthorizer(stack, 'TestAuthorizer', { cognitoUserPools: [userPool] }),
       taskTable,
       taskEventsTable,
+      // The repo and budget tables are outside the stack.
+      repoTable: dynamodb.Table.fromTableName(stack, 'RepoTable', 'Repos'),
+      budgetTable: dynamodb.Table.fromTableName(stack, 'BudgetTable', 'Budgets'),
+      guardrailId: 'gr-abc123',
+      guardrailVersion: '1',
       orchestrationTable,
       userConcurrencyTable,
       maxConcurrentTasksPerUser: 7,

@@ -41,6 +41,10 @@ function minimalInputs(stack: Stack): TaskCreationInputs {
     taskTable: dynamodb.Table.fromTableArn(stack, 'Tasks', tableArn('Tasks')),
     taskEventsTable: dynamodb.Table.fromTableArn(stack, 'TaskEvents', tableArn('TaskEvents')),
     userPool: cognito.UserPool.fromUserPoolArn(stack, 'UserPool', USER_POOL_ARN),
+    repoTable: dynamodb.Table.fromTableArn(stack, 'Repos', tableArn('Repos')),
+    budgetTable: dynamodb.Table.fromTableArn(stack, 'Budgets', tableArn('Budgets')),
+    guardrailId: 'gr-1',
+    guardrailVersion: '3',
   };
 }
 
@@ -48,11 +52,7 @@ function minimalInputs(stack: Stack): TaskCreationInputs {
 function inputsWithoutBucket(stack: Stack): TaskCreationInputs {
   return {
     ...minimalInputs(stack),
-    repoTable: dynamodb.Table.fromTableArn(stack, 'Repos', tableArn('Repos')),
-    budgetTable: dynamodb.Table.fromTableArn(stack, 'Budgets', tableArn('Budgets')),
     orchestratorFunctionArn: ORCHESTRATOR_ARN,
-    guardrailId: 'gr-1',
-    guardrailVersion: '3',
     taskRetentionDays: 30,
   };
 }
@@ -77,18 +77,35 @@ describe('taskCreationEnvironment', () => {
     });
   });
 
-  test('minimal inputs: the two table names and a retention of 90 days', () => {
+  test('minimal inputs: a retention of 90 days; the repo table, the guardrail, the budget table and the user pool are always there', () => {
     expect(taskCreationEnvironment(minimalInputs(new Stack()))).toEqual({
       TASK_TABLE_NAME: 'Tasks',
       TASK_EVENTS_TABLE_NAME: 'TaskEvents',
       TASK_RETENTION_DAYS: '90',
+      REPO_TABLE_NAME: 'Repos',
+      GUARDRAIL_ID: 'gr-1',
+      GUARDRAIL_VERSION: '3',
+      BUDGET_TABLE_NAME: 'Budgets',
+      USER_POOL_ID: 'us-east-1_pool',
     });
   });
 
-  test.each(['guardrailId', 'guardrailVersion'] as const)('%s without the other: neither guardrail variable', (given) => {
-    const environment = taskCreationEnvironment({ ...minimalInputs(new Stack()), [given]: 'gr-1' });
+  // Held by the type check (`mise //cdk:typecheck`), not by jest, which checks no types: once one of the
+  // four can be left out, its directive has no error to expect, and that is an error.
+  test('the repo table, the budget table and the guardrail id and version cannot be left out', () => {
+    const { repoTable, budgetTable, guardrailId, guardrailVersion, ...others } = minimalInputs(new Stack());
+    // @ts-expect-error -- repoTable is missing
+    const noRepoTable: TaskCreationInputs = { ...others, budgetTable, guardrailId, guardrailVersion };
+    // @ts-expect-error -- budgetTable is missing
+    const noBudgetTable: TaskCreationInputs = { ...others, repoTable, guardrailId, guardrailVersion };
+    // @ts-expect-error -- guardrailId is missing
+    const noGuardrailId: TaskCreationInputs = { ...others, repoTable, budgetTable, guardrailVersion };
+    // @ts-expect-error -- guardrailVersion is missing
+    const noGuardrailVersion: TaskCreationInputs = { ...others, repoTable, budgetTable, guardrailId };
 
-    expect(Object.keys(environment)).toEqual(['TASK_TABLE_NAME', 'TASK_EVENTS_TABLE_NAME', 'TASK_RETENTION_DAYS']);
+    // The values are read so that each directive stands on an assignment that is used.
+    expect([noRepoTable.repoTable, noBudgetTable.budgetTable, noGuardrailId.guardrailId, noGuardrailVersion.guardrailVersion])
+      .toEqual([undefined, undefined, undefined, undefined]);
   });
 });
 
@@ -115,6 +132,9 @@ function statementsGranted(inputsIn: (stack: Stack) => TaskCreationInputs): Stat
 const allow = (Action: unknown, Resource: unknown) => ({ Action, Effect: 'Allow', Resource });
 const readWrite = (table: string) => allow(expect.arrayContaining(['dynamodb:GetItem', 'dynamodb:PutItem']), [tableArn(table)]);
 const read = (table: string) => allow(expect.arrayContaining(['dynamodb:GetItem']), [tableArn(table)]);
+const applyGuardrail = allow('bedrock:ApplyGuardrail', {
+  'Fn::Join': ['', ['arn:', { Ref: 'AWS::Partition' }, ':bedrock:', { Ref: 'AWS::Region' }, ':', { Ref: 'AWS::AccountId' }, ':guardrail/gr-1']],
+});
 
 describe('grantTaskCreation', () => {
   test('all inputs: the tables, the group lookup, the orchestrator, the guardrail, then the bucket', () => {
@@ -127,9 +147,7 @@ describe('grantTaskCreation', () => {
       read('Budgets'),
       allow('cognito-idp:AdminListGroupsForUser', USER_POOL_ARN),
       allow('lambda:InvokeFunction', ORCHESTRATOR_ARN),
-      allow('bedrock:ApplyGuardrail', {
-        'Fn::Join': ['', ['arn:', { Ref: 'AWS::Partition' }, ':bedrock:', { Ref: 'AWS::Region' }, ':', { Ref: 'AWS::AccountId' }, ':guardrail/gr-1']],
-      }),
+      applyGuardrail,
       allow(['s3:PutObject', 's3:DeleteObject'], ATTACHMENT_OBJECTS_ARN),
     ]);
     // Read means read only.
@@ -139,8 +157,15 @@ describe('grantTaskCreation', () => {
     expect([...actionsOn('table/Repos'), ...actionsOn('table/Budgets')].filter(action => /Put|Update|Delete|Write|\*/.test(action))).toEqual([]);
   });
 
-  test('minimal inputs: read and write of the two tables, nothing else', () => {
-    expect(statementsGranted(minimalInputs)).toEqual([readWrite('Tasks'), readWrite('TaskEvents')]);
+  test('minimal inputs: the tables, the group lookup and the guardrail, nothing else', () => {
+    expect(statementsGranted(minimalInputs)).toEqual([
+      readWrite('Tasks'),
+      readWrite('TaskEvents'),
+      read('Repos'),
+      read('Budgets'),
+      allow('cognito-idp:AdminListGroupsForUser', USER_POOL_ARN),
+      applyGuardrail,
+    ]);
   });
 });
 

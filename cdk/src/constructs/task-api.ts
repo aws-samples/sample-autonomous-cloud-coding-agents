@@ -255,10 +255,10 @@ export interface TaskApiProps {
   readonly userConcurrencyTable?: dynamodb.ITable;
 
   /**
-   * Monthly user/team budget configuration and spend table. When provided,
-   * task creation resolves Cognito groups and enforces hard-stop budgets.
+   * Monthly user/team budget configuration and spend table. Task creation
+   * resolves Cognito groups and enforces hard-stop budgets.
    */
-  readonly budgetTable?: dynamodb.ITable;
+  readonly budgetTable: dynamodb.ITable;
 
   /**
    * Deployed webhook routes whose payloads exceed CRS SizeRestrictions_BODY
@@ -658,10 +658,8 @@ export class TaskApi extends Construct {
     if (props.attachmentsBucket) {
       createTaskEnv.ATTACHMENTS_BUCKET_NAME = props.attachmentsBucket.bucketName;
     }
-    if (props.budgetTable) {
-      createTaskEnv.BUDGET_TABLE_NAME = props.budgetTable.tableName;
-      createTaskEnv.USER_POOL_ID = this.userPool.userPoolId;
-    }
+    createTaskEnv.BUDGET_TABLE_NAME = props.budgetTable.tableName;
+    createTaskEnv.USER_POOL_ID = this.userPool.userPoolId;
 
     const createTaskFn = new lambda.NodejsFunction(this, 'CreateTaskFn', {
       entry: path.join(handlersDir, 'create-task.ts'),
@@ -693,9 +691,7 @@ export class TaskApi extends Construct {
     });
 
     const listTasksEnv: Record<string, string> = { ...commonEnv };
-    if (props.budgetTable) {
-      listTasksEnv.BUDGET_TABLE_NAME = props.budgetTable.tableName;
-    }
+    listTasksEnv.BUDGET_TABLE_NAME = props.budgetTable.tableName;
     const listTasksFn = new lambda.NodejsFunction(this, 'ListTasksFn', {
       entry: path.join(handlersDir, 'list-tasks.ts'),
       handler: 'handler',
@@ -818,10 +814,8 @@ export class TaskApi extends Construct {
 
     // Repo table read for onboarding gate
     props.repoTable.grantReadData(createTaskFn);
-    if (props.budgetTable) {
-      props.budgetTable.grantReadData(createTaskFn);
-      props.budgetTable.grantReadData(listTasksFn);
-    }
+    props.budgetTable.grantReadData(createTaskFn);
+    props.budgetTable.grantReadData(listTasksFn);
 
     // Read-only for get, list, and events
     props.taskTable.grantReadData(getTaskFn);
@@ -1304,13 +1298,11 @@ export class TaskApi extends Construct {
       props.taskTable.grantReadWriteData(webhookCreateTaskFn);
       props.taskEventsTable.grantReadWriteData(webhookCreateTaskFn);
       props.repoTable.grantReadData(webhookCreateTaskFn);
-      if (props.budgetTable) {
-        props.budgetTable.grantReadData(webhookCreateTaskFn);
-        webhookCreateTaskFn.addToRolePolicy(new iam.PolicyStatement({
-          actions: ['cognito-idp:AdminListGroupsForUser'],
-          resources: [this.userPool.userPoolArn],
-        }));
-      }
+      props.budgetTable.grantReadData(webhookCreateTaskFn);
+      webhookCreateTaskFn.addToRolePolicy(new iam.PolicyStatement({
+        actions: ['cognito-idp:AdminListGroupsForUser'],
+        resources: [this.userPool.userPoolArn],
+      }));
 
       if (props.orchestratorFunctionArn) {
         webhookCreateTaskFn.addToRolePolicy(new iam.PolicyStatement({

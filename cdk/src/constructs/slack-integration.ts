@@ -64,19 +64,19 @@ export interface SlackIntegrationProps {
   readonly taskEventsTable: dynamodb.ITable;
 
   /** Monthly user/team budget configuration and spend table. */
-  readonly budgetTable?: dynamodb.ITable;
+  readonly budgetTable: dynamodb.ITable;
 
-  /** The DynamoDB repo config table (optional — for repo onboarding checks). */
-  readonly repoTable?: dynamodb.ITable;
+  /** The DynamoDB repo config table, for repo onboarding checks. */
+  readonly repoTable: dynamodb.ITable;
 
   /** Orchestrator Lambda function ARN for async task invocation. */
   readonly orchestratorFunctionArn?: string;
 
   /** Bedrock Guardrail ID for input screening. */
-  readonly guardrailId?: string;
+  readonly guardrailId: string;
 
   /** Bedrock Guardrail version for input screening. */
-  readonly guardrailVersion?: string;
+  readonly guardrailVersion: string;
 
   /** Task retention in days for TTL computation. */
   readonly taskRetentionDays?: number;

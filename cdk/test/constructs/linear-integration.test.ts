@@ -25,6 +25,14 @@ import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import { LinearIntegration } from '../../src/constructs/linear-integration';
 
+/** The repo table, the budget table and the guardrail that every LinearIntegration takes. The tables are outside the stack. */
+const admissionInputs = (stack: Stack) => ({
+  repoTable: dynamodb.Table.fromTableName(stack, 'RepoTable', 'Repos'),
+  budgetTable: dynamodb.Table.fromTableName(stack, 'BudgetTable', 'Budgets'),
+  guardrailId: 'gr-abc123',
+  guardrailVersion: '1',
+});
+
 describe('LinearIntegration construct', () => {
   let template: Template;
 
@@ -43,6 +51,7 @@ describe('LinearIntegration construct', () => {
     });
 
     new LinearIntegration(stack, 'LinearIntegration', {
+      ...admissionInputs(stack),
       api,
       userPool,
       linkAuthorizer: new apigw.CognitoUserPoolsAuthorizer(stack, 'TestAuthorizer', { cognitoUserPools: [userPool] }),
@@ -294,6 +303,7 @@ describe('LinearIntegration construct — seed-time root release throttle', () =
       })
       : undefined;
     new LinearIntegration(stack, 'LinearIntegration', {
+      ...admissionInputs(stack),
       api,
       userPool,
       linkAuthorizer: new apigw.CognitoUserPoolsAuthorizer(stack, 'TestAuthorizer', { cognitoUserPools: [userPool] }),
@@ -354,6 +364,7 @@ describe('LinearIntegration construct — attachmentsBucket wiring', () => {
     const attachmentsBucket = new s3.Bucket(stack, 'AttachmentsBucket');
 
     new LinearIntegration(stack, 'LinearIntegration', {
+      ...admissionInputs(stack),
       api,
       userPool,
       linkAuthorizer: new apigw.CognitoUserPoolsAuthorizer(stack, 'TestAuthorizer', { cognitoUserPools: [userPool] }),
@@ -409,7 +420,7 @@ describe('revoked-authorization recording (#812)', () => {
       sortKey: { name: 'event_id', type: dynamodb.AttributeType.STRING },
     });
     const linkAuthorizer = new apigw.CognitoUserPoolsAuthorizer(stack, 'TestAuthorizer', { cognitoUserPools: [userPool] });
-    new LinearIntegration(stack, 'LinearIntegration', { api, userPool, linkAuthorizer, taskTable, taskEventsTable });
+    new LinearIntegration(stack, 'LinearIntegration', { ...admissionInputs(stack), api, userPool, linkAuthorizer, taskTable, taskEventsTable });
     const template = Template.fromStack(stack);
 
     const processorPolicy = Object.values(template.findResources('AWS::IAM::Policy')).find((p) =>
@@ -451,6 +462,7 @@ describe('LinearIntegration construct — agent sessions (ADR-018 Phase 2)', () 
     });
     const userPool = new cognito.UserPool(stack, 'TestUserPool');
     new LinearIntegration(stack, 'LinearIntegration', {
+      ...admissionInputs(stack),
       api: new apigw.RestApi(stack, 'TestApi'),
       userPool,
       linkAuthorizer: new apigw.CognitoUserPoolsAuthorizer(stack, 'TestAuthorizer', { cognitoUserPools: [userPool] }),

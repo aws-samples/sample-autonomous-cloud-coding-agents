@@ -212,6 +212,10 @@ describe.each([
       linkAuthorizer: new apigw.CognitoUserPoolsAuthorizer(stack, 'Authorizer', { cognitoUserPools: [userPool] }),
       taskTable: table('TaskTable'),
       taskEventsTable: table('TaskEventsTable'),
+      repoTable: table('RepoTable'),
+      budgetTable: table('BudgetTable'),
+      guardrailId: 'gr-abc123',
+      guardrailVersion: '1',
     });
     tracker.grantFeedback(consumer(stack, 'WriteBack'), { writeBack: true });
     tracker.grantFeedback(consumer(stack, 'NoWriteBack'), { writeBack: false });
