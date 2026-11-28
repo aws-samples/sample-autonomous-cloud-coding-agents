@@ -13,6 +13,7 @@ annotation-merging logic starts returning subtly-wrong answers.
 
 import json
 import re
+import tomllib
 from pathlib import Path
 
 # Hard import (not importorskip): this module pins what the engine relies on in
@@ -159,9 +160,31 @@ class TestMultiMatchDiagnostics:
         )
 
 
+def _requirements_on_cedarpy(toml: object) -> list[str]:
+    """Every requirement on cedarpy among the strings of a parsed TOML value, whitespace removed."""
+    if isinstance(toml, str):
+        spec = re.sub(r"\s", "", toml)
+        return [spec] if re.match(r"cedarpy(?![\w.-])", spec, re.IGNORECASE) else []
+    if isinstance(toml, dict):
+        toml = list(toml.values())
+    children = toml if isinstance(toml, list) else []
+    return [found for child in children for found in _requirements_on_cedarpy(child)]
+
+
 def test_pyproject_requires_exactly_the_pinned_cedarpy():
-    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
-    requirements = re.findall(
-        r"""["']cedarpy(?![\w-])([^"']*)["']""", pyproject.read_text(encoding="utf-8")
-    )
-    assert [re.sub(r"\s", "", spec) for spec in requirements] == [f"=={_PINNED_CEDARPY}"]
+    agent = Path(__file__).resolve().parents[1]
+    pyproject = tomllib.loads((agent / "pyproject.toml").read_text(encoding="utf-8"))
+    pin = [f"cedarpy=={_PINNED_CEDARPY}"]
+    # Named once in the file, as a dependency of the project itself: the image installs
+    # those, and neither a dependency group nor an optional dependency.
+    assert _requirements_on_cedarpy(pyproject) == pin
+    assert _requirements_on_cedarpy(pyproject["project"]["dependencies"]) == pin
+    # No entry for it in [tool.uv.sources], whose keys are package names.
+    sources = pyproject["tool"].get("uv", {}).get("sources", {})
+    assert _requirements_on_cedarpy(list(sources)) == []
+    # The lock is what gets installed: that version, from PyPI, as a dependency of the project.
+    lock = tomllib.loads((agent / "uv.lock").read_text(encoding="utf-8"))
+    locked = [(p["version"], p["source"]) for p in lock["package"] if p["name"] == "cedarpy"]
+    assert locked == [(_PINNED_CEDARPY, {"registry": "https://pypi.org/simple"})]
+    project = next(p for p in lock["package"] if p["name"] == pyproject["project"]["name"])
+    assert {"name": "cedarpy"} in project["dependencies"]

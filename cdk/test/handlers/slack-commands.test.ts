@@ -103,6 +103,29 @@ describe('slack-commands handler', () => {
     expect(payload.text).toContain('link');
   });
 
+  test('forwards the ten fields of a slash command with source slash, and no other field of the form', async () => {
+    lambdaSend.mockResolvedValueOnce({});
+    const fields = {
+      command: '/bgagent',
+      text: 'link',
+      response_url: 'https://example.com',
+      trigger_id: 'TR1',
+      user_id: 'U1',
+      user_name: 'ada',
+      team_id: 'T1',
+      team_domain: 'acme',
+      channel_id: 'C1',
+      channel_name: 'general',
+    };
+    const otherFields = { source: 'other', api_app_id: 'A1', is_enterprise_install: 'false' };
+    const body = new URLSearchParams({ ...fields, ...otherFields }).toString();
+
+    await handler(makeEvent(body, String(Math.floor(Date.now() / 1000))));
+
+    const forwarded = JSON.parse(new TextDecoder().decode(lambdaSend.mock.calls[0][0].input.Payload));
+    expect(forwarded).toEqual({ ...fields, source: 'slash' });
+  });
+
   test('handles processor invoke failure gracefully', async () => {
     lambdaSend.mockRejectedValueOnce(new Error('lambda down'));
     const body = 'command=%2Fbgagent&text=link&user_id=U1&team_id=T1&channel_id=C1&response_url=https%3A%2F%2Fexample.com';

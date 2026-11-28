@@ -128,7 +128,9 @@ describe('cachedSecrets', () => {
     await expect(secrets.get(SECRET_ID, true)).rejects.toBe(throttled);
     await expect(secrets.get(SECRET_ID)).resolves.toBe('first');
     now.mockReturnValue(FIVE_MINUTES_MS);
+    // The entry has expired and the failed read does not renew it: the next get reads again.
     await expect(secrets.get(SECRET_ID)).rejects.toBe(throttled);
-    expect(smSend).toHaveBeenCalledTimes(3);
+    await expect(secrets.get(SECRET_ID)).rejects.toBe(throttled);
+    expect(smSend).toHaveBeenCalledTimes(4);
   });
 });
