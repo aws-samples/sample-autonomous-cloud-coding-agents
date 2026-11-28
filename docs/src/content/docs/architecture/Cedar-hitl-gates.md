@@ -1369,7 +1369,7 @@ Attributes:
 | `task_id` | S | Yes | PK; ULID matching TaskTable |
 | `request_id` | S | Yes | SK; ULID minted by agent |
 | `tool_name` | S | Yes | "Bash", "Write", etc. |
-| `tool_input_preview` | S | Yes | First 256 chars of serialized tool input, ANSI/control-stripped |
+| `tool_input_preview` | S | Yes | First 256 chars of the serialized tool input after the agent's secret scanner (what the scanner takes for a credential shows as a marker such as `[REDACTED-AWS_KEY]`), ANSI/control-stripped |
 | `tool_input_sha256` | S | Yes | Full-input hash for audit + recent-decision cache |
 | `reason` | S | Yes | Cedar matching rule description |
 | `severity` | S | Yes | "low" \| "medium" \| "high" |

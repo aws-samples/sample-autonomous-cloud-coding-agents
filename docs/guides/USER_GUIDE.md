@@ -924,6 +924,8 @@ node lib/bin/bgagent.js pending
 
 Lists every approval across your tasks that is currently awaiting your decision. The default text output gives you the `request_id`, tool, severity, the reason the rule matched, the tool-input preview, the expiry time, and ready-to-run `approve` / `deny` command lines. Pipe through `--output json` for scripting.
 
+The preview is the first 256 characters of the tool input. Text that the agent's secret scanner takes for a credential is shown as a marker such as `[REDACTED-AWS_KEY]` or `***`. Your decision applies to the call as the agent made it, including what the preview does not show. If the rules named and what is shown are not enough to decide, deny: the agent is told, and tries another way.
+
 ```text
 1 pending approval(s):
 

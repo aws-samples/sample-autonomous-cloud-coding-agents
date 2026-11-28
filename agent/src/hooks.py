@@ -126,12 +126,16 @@ def _truncate(text: str | None, max_len: int) -> str:
 
 
 def _tool_input_preview(tool_input: dict) -> str:
-    """Return an ANSI-stripped, truncated preview of ``tool_input`` for DDB.
+    """Return a screened, ANSI-stripped, truncated preview of ``tool_input`` for DDB.
 
     Uses ``json.dumps`` so the input renders as stable JSON rather than
     Python repr (avoids leaking ``OrderedDict(...)`` wrappers etc.).
+
+    Screened before the cut, in two steps: each string by itself, then the
+    serialised text, for what only a key and its value show together.
     """
-    return _truncate(_strip_ansi(json.dumps(tool_input, default=str)), TOOL_INPUT_PREVIEW_MAX)
+    text = json.dumps(_map_strings(tool_input, _screened), default=str)
+    return _truncate(_strip_ansi(scan_tool_output(text).redacted_content), TOOL_INPUT_PREVIEW_MAX)
 
 
 # ---------------------------------------------------------------------------
@@ -665,7 +669,7 @@ async def pre_tool_use_hook(
                 "write_policy_decision_cached",
                 **decision.cache_hit_metadata,
             )
-        # A fail-closed deny means the Cedar engine errored or was unavailable —
+        # A fail-closed deny means the Cedar engine could not evaluate the call —
         # an ENVIRONMENTAL fault (misconfiguration), NOT an intentional hard-deny.
         # Emit a ``policy_fail_closed`` blocker event so it renders distinctly and
         # carries a remediation hint. We branch on the structured
@@ -681,10 +685,10 @@ async def pre_tool_use_hook(
                 kind="policy_fail_closed",
                 detail=decision.reason,
                 remediation_hint=(
-                    "The Cedar policy engine errored or was unavailable "
-                    "(fail-closed). Check the agent policy-engine logs and the "
-                    "policy bundle; this is a misconfiguration, not an "
-                    "intentional deny."
+                    "The Cedar policy engine could not evaluate the tool call "
+                    "(fail-closed). Look for the Cedar evaluation error in the "
+                    "agent's log and check the repository's Cedar rules and "
+                    "pinned policy modules."
                 ),
                 retryable=False,
             )

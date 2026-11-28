@@ -1159,6 +1159,17 @@ describe('classifyError', () => {
       expect(result!.retryable).toBe(false);
     });
 
+    test('policy_fail_closed says that the engine could not evaluate the call, and where to look', () => {
+      // Compared whole, on purpose: an operator reads both texts in `bgagent status` and in the console.
+      const result = classifyError('BLOCKED[policy_fail_closed]: fail-closed: RuntimeError')!;
+      expect(result.description).toBe(
+        'The Cedar policy engine could not evaluate a tool call, so the call was denied fail-closed. This is a misconfiguration signal, not an intentional hard-deny.',
+      );
+      expect(result.remedy).toBe(
+        'Look for the Cedar evaluation error in the agent\'s log and check the repository\'s Cedar rules and pinned policy modules, then resubmit.',
+      );
+    });
+
     test('handles a blocker reason without a resource suffix', () => {
       const result = classifyError('BLOCKED[missing_secret]: a required secret was not wired');
       expect(result!.category).toBe(ErrorCategory.BLOCKED);
