@@ -91,12 +91,21 @@ describe('listRepoConfigs', () => {
     expect(ddbSend).toHaveBeenCalledTimes(2);
   });
 
-  test('rejects a scanned row with an unexpected status', async () => {
-    ddbSend.mockResolvedValueOnce({
-      Items: [{ repo: 'acme/a', status: 'disabled' }],
-    });
+  test('leaves out a scanned row it cannot read and names it on stderr', async () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
+    try {
+      ddbSend.mockResolvedValueOnce({
+        Items: [{ repo: 'acme/no-status' }, { repo: 'acme/a', status: 'active' }],
+      });
 
-    await expect(listRepoConfigs('us-east-1', 'RepoTable-dev')).rejects.toThrow(/unexpected status/);
+      await expect(listRepoConfigs('us-east-1', 'RepoTable-dev')).resolves.toEqual([
+        { repo: 'acme/a', status: 'active' },
+      ]);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0][0]).toMatch(/'acme\/no-status'.*not onboarded.*status in table 'RepoTable-dev'.*delete the item/);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });
 
@@ -456,6 +465,12 @@ describe('parseRepoConfigRow', () => {
 
   test('throws on an out-of-union status', () => {
     expect(() => parseRepoConfigRow({ repo: 'acme/a', status: 'paused' }))
-      .toThrow(/unexpected status/);
+      .toThrow(/unexpected status 'paused'/);
+  });
+
+  test('throws a CliError that names the row on a status that cannot be converted to text', () => {
+    const parse = () => parseRepoConfigRow({ repo: 'acme/a', status: { toString: 'x' } });
+    expect(parse).toThrow(CliError);
+    expect(parse).toThrow(/'acme\/a'/);
   });
 });

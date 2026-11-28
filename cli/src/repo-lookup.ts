@@ -96,7 +96,7 @@ export function parseRepoConfigRow(item: Record<string, unknown>): RepoConfigRow
   const status = item.status;
   if (status !== 'active' && status !== 'removed') {
     throw new CliError(
-      `RepoTable row for '${repo}' has unexpected status '${String(status)}' `
+      `RepoTable row for '${repo}' has unexpected status '${typeof status === 'string' ? status : typeof status}' `
       + `(expected one of ${REPO_STATUSES.join(', ')}).`,
     );
   }
@@ -154,7 +154,16 @@ export async function listRepoConfigs(
       ExclusiveStartKey: lastEvaluatedKey,
     }));
     for (const item of result.Items ?? []) {
-      items.push(parseRepoConfigRow(item));
+      try {
+        items.push(parseRepoConfigRow(item));
+      } catch (err) {
+        if (!(err instanceof CliError)) throw err;
+        // RepoTable's key is a string `repo`, so a scanned item is refused for its `status` only.
+        console.warn(
+          `⚠ ${err.message} Skipping it; the API treats this repository as not onboarded. `
+          + `Set the item's status in table '${tableName}', or delete the item.`,
+        );
+      }
     }
     lastEvaluatedKey = result.LastEvaluatedKey;
   } while (lastEvaluatedKey);
