@@ -187,3 +187,12 @@ class TestRunTaskFromPayload:
         seen = _capture({"repo_url": "r", "max_turns": "50"})
         assert seen["max_turns"] == 50
         assert isinstance(seen["max_turns"], int)
+
+    def test_max_turns_of_zero_or_less_is_dropped_with_a_warning(self):
+        # Dropped, run_task's default applies, as it does for 0 on the server path.
+        logs: list[tuple[str, str]] = []
+        with patch("pipeline.log", side_effect=lambda level, msg, **kw: logs.append((level, msg))):
+            for value in (0, "0", -1):
+                assert "max_turns" not in _capture({"repo_url": "r", "max_turns": value})
+            assert _capture({"repo_url": "r", "max_turns": 1})["max_turns"] == 1
+        assert [level for level, m in logs if "max_turns" in m] == ["WARN"] * 3

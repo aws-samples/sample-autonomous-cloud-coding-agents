@@ -469,6 +469,16 @@ describe('Blueprint construct', () => {
     expect(() => Template.fromStack(stack)).toThrow(/Invalid security.approvalGateCap: 3.14.*integer/);
   });
 
+  test.each([0, 501, 1.5])('rejects maxTurns %p at synth', (maxTurns) => {
+    expect(() => createStack({ agent: { maxTurns } }))
+      .toThrow(`Invalid agent.maxTurns: ${maxTurns}. Must be an integer between 1 and 500.`);
+  });
+
+  test.each([1, 500])('accepts maxTurns %p', (maxTurns) => {
+    expect(getUpdateJoinParts(createStack({ agent: { maxTurns } }).template).join(''))
+      .toContain(`":max_turns":{"N":"${maxTurns}"}`);
+  });
+
   // --- #748: agent.maxBudgetUsd bounds must match the CLI's 0.01–100 ------
 
   test('rejects maxBudgetUsd below minimum at synth', () => {

@@ -2081,6 +2081,11 @@ def run_task_from_payload(payload: dict) -> dict:
             if isinstance(value, float) and coerced != value:
                 log("WARN", f"run_task_from_payload: ignoring non-integral max_turns {value!r}")
                 continue
+            # Zero or less is not a turn limit either: run_task's default applies, as it
+            # does for 0 on the server path.
+            if coerced < 1:
+                log("WARN", f"run_task_from_payload: ignoring non-positive max_turns {value!r}")
+                continue
             value = coerced
         kwargs[target] = value
 

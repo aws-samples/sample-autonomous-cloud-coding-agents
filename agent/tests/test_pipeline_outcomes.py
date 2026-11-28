@@ -350,8 +350,8 @@ class TestComputeTurnsCompleted:
 
     def test_limit_of_zero_is_no_cap(self):
         # The SDK hands --max-turns to the CLI only for a truthy value, so a run
-        # with max_turns 0 (MAX_TURNS=0 in batch mode, a Blueprint with
-        # agent.maxTurns 0 on ECS) has no turn limit. Its turns are not zero.
+        # with max_turns 0 (MAX_TURNS=0 in batch mode) has no turn limit. Its
+        # turns are not zero.
         assert _compute_turns_completed(37, max_turns=0) == 37
 
     def test_missing_count_round_trips(self):

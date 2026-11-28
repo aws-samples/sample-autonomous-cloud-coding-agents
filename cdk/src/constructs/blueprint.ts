@@ -27,6 +27,7 @@ import { Construct, IValidation } from 'constructs';
 // the construct layer stays decoupled from runtime-side types.
 import sharedConstants from '../../../contracts/constants.json';
 import { parseRef } from '../handlers/shared/registry/ref';
+import { MAX_MAX_TURNS, MIN_MAX_TURNS } from '../handlers/shared/validation';
 import {
   BEDROCK_GEO_REGION_CONTEXT_KEY,
   BEDROCK_MODELS_CONTEXT_KEY,
@@ -111,6 +112,9 @@ export interface BlueprintProps {
 
     /**
      * Default turn limit for tasks against this repo.
+     *
+     * Must be an integer in ``[1, 500]``, the range the task-submit path enforces
+     * for a per-task ``max_turns``; any other value fails at synth.
      */
     readonly maxTurns?: number;
 
@@ -275,6 +279,7 @@ export class Blueprint extends Construct {
     this.node.addValidation(new RepoFormatValidation(props.repo));
     this.node.addValidation(new DomainFormatValidation(egressAllowlist));
     this.node.addValidation(new ApprovalGateCapValidation(approvalGateCap));
+    this.node.addValidation(new MaxTurnsValidation(props.agent?.maxTurns));
     this.node.addValidation(new MaxBudgetUsdValidation(maxBudgetUsd));
     this.node.addValidation(new MemoryTokenBudgetValidation(memoryTokenBudget));
     this.node.addValidation(new RegistryRefValidation('assets.mcpServers', mcpServerRefs, 'mcp_server'));
@@ -458,6 +463,24 @@ class ApprovalGateCapValidation implements IValidation {
         `Invalid security.approvalGateCap: ${this.cap}. ` +
         `Must be between ${APPROVAL_GATE_CAP_MIN} and ${APPROVAL_GATE_CAP_MAX}.`,
       ];
+    }
+    return [];
+  }
+}
+
+/**
+ * The range is the one the task-submit path enforces for a per-task ``max_turns``, so
+ * that a per-repo default cannot be a value a per-task override would be refused for.
+ */
+class MaxTurnsValidation implements IValidation {
+  constructor(private readonly turns: number | undefined) {}
+
+  public validate(): string[] {
+    if (this.turns === undefined) {
+      return [];
+    }
+    if (!Number.isInteger(this.turns) || this.turns < MIN_MAX_TURNS || this.turns > MAX_MAX_TURNS) {
+      return [`Invalid agent.maxTurns: ${this.turns}. Must be an integer between ${MIN_MAX_TURNS} and ${MAX_MAX_TURNS}.`];
     }
     return [];
   }

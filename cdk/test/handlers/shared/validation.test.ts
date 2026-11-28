@@ -392,11 +392,30 @@ describe('boundRepoLimit', () => {
   test.each<['max_turns' | 'max_budget_usd', unknown]>([
     ['max_turns', 50],
     ['max_turns', undefined],
-    ['max_turns', '50'],
     ['max_budget_usd', 5],
   ])('%s %p passes unchanged, without a warning', (column, value) => {
-    expect(boundRepoLimit(column, value as number | undefined, { warn })).toBe(value);
+    expect(boundRepoLimit(column, value, { warn })).toBe(value);
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  // 2 ** 53 is the first number the DynamoDB client returns as a bigint.
+  test.each<['max_turns' | 'max_budget_usd', unknown, number, number | undefined]>([
+    ['max_turns', '50', 50, 50],
+    ['max_turns', '0', 0, undefined],
+    ['max_turns', '100000', 100000, 500],
+    ['max_turns', 2n ** 53n, 2 ** 53, 500],
+    ['max_turns', 'fifty', NaN, undefined],
+    ['max_turns', true, NaN, undefined],
+    ['max_turns', [7], NaN, undefined],
+    ['max_budget_usd', '5', 5, 5],
+    ['max_budget_usd', 2n ** 53n, 2 ** 53, 100],
+    ['max_budget_usd', null, NaN, undefined],
+  ])('%s %p is bounded as the number %p: %p', (column, stored, value, bounded) => {
+    const forTheNumber = jest.fn();
+    expect(boundRepoLimit(column, stored, { warn })).toBe(bounded);
+    expect(boundRepoLimit(column, value, { warn: forTheNumber })).toBe(bounded);
+    // The warnings name the number: the logger cannot serialize a bigint.
+    expect(warn.mock.calls).toEqual(forTheNumber.mock.calls);
   });
 });
 
