@@ -149,8 +149,11 @@ describe('JiraIntegration construct', () => {
       .filter(([logicalId]) => logicalId.startsWith('JiraIntegrationWebhookProcessorFn'))
       .flatMap(([, policy]) => policy.Properties.PolicyDocument.Statement as Array<{ Action: string | string[]; Resource: unknown }>);
     const onTheBucket = statements.filter(statement => JSON.stringify(statement.Resource).includes('AttachmentsBucket'));
-    expect(onTheBucket.flatMap(statement => statement.Action)).toEqual(expect.arrayContaining(['s3:PutObject', 's3:DeleteObject*']));
-    const s3Actions = statements.flatMap(statement => statement.Action).filter(action => action.startsWith('s3:'));
-    expect(s3Actions.filter(action => !/^s3:(PutObject|Abort|DeleteObject)/.test(action))).toEqual([]);
+    expect(onTheBucket).toEqual([{
+      Action: ['s3:PutObject', 's3:DeleteObject'],
+      Effect: 'Allow',
+      Resource: { 'Fn::Join': ['', [{ 'Fn::GetAtt': [expect.stringMatching(/^AttachmentsBucket/), 'Arn'] }, '/attachments/*']] },
+    }]);
+    expect(statements.flatMap(statement => statement.Action).filter(action => action.startsWith('s3:'))).toEqual(['s3:PutObject', 's3:DeleteObject']);
   });
 });

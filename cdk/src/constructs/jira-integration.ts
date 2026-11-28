@@ -428,9 +428,10 @@ export class JiraIntegration extends Construct implements FeedbackTracker {
           id: 'AwsSolutions-IAM5',
           reason:
             'Wildcards cover (a) DynamoDB index ARN patterns from CDK grant helpers, '
-            + 'and (b) the Secrets Manager `bgagent-jira-oauth-*` prefix grant — '
+            + '(b) the Secrets Manager `bgagent-jira-oauth-*` prefix grant — '
             + 'the per-tenant OAuth secret name is not known at synth time '
-            + '(operators add tenants by cloudId at runtime via `bgagent jira setup`).',
+            + '(operators add tenants by cloudId at runtime via `bgagent jira setup`), and (c) the objects under '
+            + '`attachments/` of the attachments bucket, which the webhook processor puts and deletes.',
         },
       ], true);
     }

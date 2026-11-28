@@ -376,21 +376,17 @@ describe('LinearIntegration construct — attachmentsBucket wiring', () => {
     });
   });
 
-  test('processor role can PutObject and DeleteObject on the attachments bucket', () => {
-    template.hasResourceProperties('AWS::IAM::Policy', {
-      PolicyDocument: {
-        Statement: Match.arrayWith([
-          Match.objectLike({
-            Action: Match.arrayWith(['s3:PutObject']),
-            Effect: 'Allow',
-          }),
-          Match.objectLike({
-            Action: 's3:DeleteObject*',
-            Effect: 'Allow',
-          }),
-        ]),
-      },
-    });
+  test('the webhook processor may put and delete attachment objects and holds no other S3 access', () => {
+    const statements = Object.entries(template.findResources('AWS::IAM::Policy'))
+      .filter(([logicalId]) => logicalId.startsWith('LinearIntegrationWebhookProcessorFn'))
+      .flatMap(([, policy]) => policy.Properties.PolicyDocument.Statement as Array<{ Action: string | string[]; Resource: unknown }>);
+    const onTheBucket = statements.filter(statement => JSON.stringify(statement.Resource).includes('AttachmentsBucket'));
+    expect(onTheBucket).toEqual([{
+      Action: ['s3:PutObject', 's3:DeleteObject'],
+      Effect: 'Allow',
+      Resource: { 'Fn::Join': ['', [{ 'Fn::GetAtt': [expect.stringMatching(/^AttachmentsBucket/), 'Arn'] }, '/attachments/*']] },
+    }]);
+    expect(statements.flatMap(statement => statement.Action).filter(action => action.startsWith('s3:'))).toEqual(['s3:PutObject', 's3:DeleteObject']);
   });
 });
 

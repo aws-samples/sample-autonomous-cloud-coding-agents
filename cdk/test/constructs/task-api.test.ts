@@ -735,14 +735,12 @@ describe('TaskApi construct with webhooks', () => {
       .filter(statement => JSON.stringify(statement.Action).includes('"s3:'));
   }
 
-  test.each(['CreateTaskFn', 'WebhookCreateTaskFn'])('%s may store and delete inline attachments, on objects of the bucket only', name => {
-    const statements = s3Statements(attachmentsTemplate, name);
-    const actions = statements.flatMap(statement => statement.Action);
-    expect(actions).toEqual(expect.arrayContaining(['s3:PutObject', 's3:DeleteObject*']));
-    expect(actions.filter(action => !/^s3:(PutObject|Abort|DeleteObject)/.test(action))).toEqual([]);
-    for (const statement of statements) {
-      expect(statement.Resource).toEqual({ 'Fn::Join': ['', [{ 'Fn::GetAtt': [expect.stringMatching(/^AttachmentsBucket/), 'Arn'] }, '/*']] });
-    }
+  test.each(['CreateTaskFn', 'WebhookCreateTaskFn'])('%s may store and delete inline attachments, on the attachment objects of the bucket only', name => {
+    expect(s3Statements(attachmentsTemplate, name)).toEqual([{
+      Action: ['s3:PutObject', 's3:DeleteObject'],
+      Effect: 'Allow',
+      Resource: { 'Fn::Join': ['', [{ 'Fn::GetAtt': [expect.stringMatching(/^AttachmentsBucket/), 'Arn'] }, '/attachments/*']] },
+    }]);
   });
 
   test.each(['CreateTaskFn', 'WebhookCreateTaskFn'])('%s gets no S3 grant without an attachments bucket', name => {
@@ -1075,6 +1073,35 @@ describe('MicroVM approval wake wiring', () => {
       expect(resource.Properties.Timeout).toBe(15);
       expect(resource.Properties.Environment.Variables.MICROVM_IMAGE_IDENTIFIER).toBeUndefined();
     }
+  });
+});
+
+describe('TaskApi construct — pending approvals', () => {
+  test('GetPendingFn may query the approvals table and update its rate-limit rows there, nothing else', () => {
+    const stack = new Stack(new App(), 'PendingStack');
+    const table = (id: string, sortKey?: string) => new dynamodb.Table(stack, id, {
+      partitionKey: { name: 'task_id', type: dynamodb.AttributeType.STRING },
+      ...(sortKey && { sortKey: { name: sortKey, type: dynamodb.AttributeType.STRING } }),
+    });
+    new TaskApi(stack, 'TaskApi', {
+      ...repoTableAndGuardrail(stack),
+      taskTable: table('TaskTable'),
+      taskEventsTable: table('TaskEventsTable', 'event_id'),
+      taskApprovalsTable: table('ApprovalsTable', 'request_id'),
+    });
+    const policies = Object.entries(Template.fromStack(stack).findResources('AWS::IAM::Policy'))
+      .filter(([id]) => id.startsWith('TaskApiGetPendingFnServiceRoleDefaultPolicy'));
+    expect(policies).toHaveLength(1);
+    const approvalsTableArn = { 'Fn::GetAtt': [expect.stringMatching(/^ApprovalsTable/), 'Arn'] };
+    expect(policies[0][1].Properties.PolicyDocument.Statement).toEqual([
+      { Action: 'dynamodb:Query', Effect: 'Allow', Resource: [approvalsTableArn, { 'Fn::Join': ['', [approvalsTableArn, '/index/*']] }] },
+      {
+        Action: 'dynamodb:UpdateItem',
+        Condition: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['RATE#*#PENDING'] } },
+        Effect: 'Allow',
+        Resource: approvalsTableArn,
+      },
+    ]);
   });
 });
 

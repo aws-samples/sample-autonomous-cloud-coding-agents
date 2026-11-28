@@ -32,7 +32,8 @@ import { grantTaskCreation, taskCreationEnvironment, TaskCreationInputs } from '
 const tableArn = (name: string) => `arn:aws:dynamodb:us-east-1:123456789012:table/${name}`;
 const USER_POOL_ARN = 'arn:aws:cognito-idp:us-east-1:123456789012:userpool/us-east-1_pool';
 const ORCHESTRATOR_ARN = 'arn:aws:lambda:us-east-1:123456789012:function:orchestrator:live';
-const ATTACHMENT_OBJECTS_ARN = 'arn:aws:s3:::attachments/*';
+/** The keys under `attachments/` of the bucket, which is itself named `attachments`. */
+const ATTACHMENT_OBJECTS_ARN = 'arn:aws:s3:::attachments/attachments/*';
 
 /** The required inputs, as resources from outside the stack: their names and ARNs are literal. */
 function minimalInputs(stack: Stack): TaskCreationInputs {
@@ -129,15 +130,13 @@ describe('grantTaskCreation', () => {
       allow('bedrock:ApplyGuardrail', {
         'Fn::Join': ['', ['arn:', { Ref: 'AWS::Partition' }, ':bedrock:', { Ref: 'AWS::Region' }, ':', { Ref: 'AWS::AccountId' }, ':guardrail/gr-1']],
       }),
-      allow(expect.arrayContaining(['s3:PutObject']), ATTACHMENT_OBJECTS_ARN),
-      allow('s3:DeleteObject*', ATTACHMENT_OBJECTS_ARN),
+      allow(['s3:PutObject', 's3:DeleteObject'], ATTACHMENT_OBJECTS_ARN),
     ]);
-    // Read means read only, and the objects of the bucket can be put and deleted but not read or listed.
+    // Read means read only.
     const actionsOn = (arnFragment: string) => statements
       .filter(statement => JSON.stringify(statement.Resource).includes(arnFragment))
       .flatMap(statement => statement.Action);
     expect([...actionsOn('table/Repos'), ...actionsOn('table/Budgets')].filter(action => /Put|Update|Delete|Write|\*/.test(action))).toEqual([]);
-    expect(actionsOn(':s3:').filter(action => !/^s3:(PutObject|Abort|DeleteObject)/.test(action))).toEqual([]);
   });
 
   test('minimal inputs: read and write of the two tables, nothing else', () => {
@@ -147,10 +146,11 @@ describe('grantTaskCreation', () => {
 
 // The constructs that create tasks: each hands its processor, and every input its props declare, to both functions.
 test.each([
-  ['LinearIntegration', 'WebhookProcessorFn', LinearIntegration],
-  ['JiraIntegration', 'WebhookProcessorFn', JiraIntegration],
-  ['SlackIntegration', 'CommandProcessorFn', SlackIntegration],
-] as const)('%s gives its %s the environment and the access of task creation', (id, processor, Integration) => {
+  ['LinearIntegration', 'WebhookProcessorFn', LinearIntegration, []],
+  ['JiraIntegration', 'WebhookProcessorFn', JiraIntegration, []],
+  // The OAuth callback creates the workspace's secret: on every resource, under a condition on the name.
+  ['SlackIntegration', 'CommandProcessorFn', SlackIntegration, ['secretsmanager:CreateSecret']],
+] as const)('%s gives its %s the environment and the access of task creation; each of its roles holds one managed policy and, but for the listed actions, no statement for every action or resource', (id, processor, Integration, onEveryResource) => {
   const stack = new Stack(new App(), 'TestStack');
   const inputs = inputsWithoutBucket(stack);
   const linkAuthorizer = new apigw.CognitoUserPoolsAuthorizer(stack, 'Authorizer', { cognitoUserPools: [inputs.userPool] });
@@ -164,6 +164,16 @@ test.each([
 
   expect(ofProcessor('AWS::Lambda::Function').Environment.Variables).toMatchObject(taskCreationEnvironment(inputs));
   expect(ofProcessor('AWS::IAM::Policy').PolicyDocument.Statement).toEqual(expect.arrayContaining(statementsGranted(inputsWithoutBucket)));
+  // Every function of the construct has its own role, whose only managed policy is the basic execution one (the stack defines none).
+  const ofConstruct = (type: string) => Object.entries(template.findResources(type)).filter(([logicalId]) => logicalId.startsWith(id)).map(([, resource]) => resource.Properties);
+  expect(ofConstruct('AWS::IAM::Role').map(role => role.ManagedPolicyArns)).toEqual(ofConstruct('AWS::Lambda::Function').map(() => [
+    { 'Fn::Join': ['', ['arn:', { Ref: 'AWS::Partition' }, ':iam::aws:policy/service-role/AWSLambdaBasicExecutionRole']] },
+  ]));
+  expect(template.findResources('AWS::IAM::ManagedPolicy')).toEqual({});
+  // The statements of the construct's policies that are for every action or for every resource, by their action.
+  const onEveryActionOrResource = ofConstruct('AWS::IAM::Policy').flatMap(policy => policy.PolicyDocument.Statement as Statement[])
+    .filter(({ Action, Resource }) => [Action, Resource].flat().includes('*'));
+  expect(onEveryActionOrResource.map(({ Action }) => Action)).toEqual(onEveryResource);
 });
 
 test('SlackIntegration hands on no bucket, whatever its props object carries', () => {

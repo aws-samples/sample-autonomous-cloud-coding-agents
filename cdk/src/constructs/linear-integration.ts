@@ -589,7 +589,8 @@ export class LinearIntegration extends Construct implements FeedbackTracker {
             + 'session `stop` needs, scoped like the cancel API: `ecs:StopTask` on `*` conditioned on the one '
             + 'cluster ARN (task ARNs are not known at synth time), `StopRuntimeSession` on the one runtime ARN '
             + 'and its `/*` session children, and `TerminateMicrovm` on the one platform image ARN and its '
-            + '`:*` version suffix.',
+            + '`:*` version suffix. With an attachments bucket, it also puts and deletes (d) the objects under '
+            + '`attachments/` of that bucket.',
         },
       ], true);
     }

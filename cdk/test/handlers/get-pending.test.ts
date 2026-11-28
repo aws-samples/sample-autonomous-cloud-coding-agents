@@ -170,6 +170,14 @@ describe('get-pending', () => {
     expect(input.ExpressionAttributeValues[':pending']).toBe('PENDING');
   });
 
+  test('counts the call in the row RATE#<user id>#PENDING of the approvals table', async () => {
+    setupPendingMocks([]);
+    await handler(makeEvent());
+    const rateLimitCall = mockSend.mock.calls.find((c) => c[0]._type === 'Update');
+    // The role of this function may update no other row of the table (GetPendingFn in the TaskApi construct).
+    expect(rateLimitCall![0].input).toMatchObject({ TableName: 'Approvals', Key: { task_id: 'RATE#user-alice#PENDING' } });
+  });
+
   test('maps GSI rows into PendingApprovalSummary with derived expires_at', async () => {
     setupPendingMocks([
       {

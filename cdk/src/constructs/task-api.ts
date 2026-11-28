@@ -31,6 +31,7 @@ import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as wafv2 from 'aws-cdk-lib/aws-wafv2';
 import { NagSuppressions } from 'cdk-nag';
 import { Construct } from 'constructs';
+import { ATTACHMENT_OBJECT_KEY_PREFIX } from '../handlers/shared/storage-names';
 
 /** Default task-record retention used for TTL computation (days). */
 const DEFAULT_TASK_RETENTION_DAYS = 90;
@@ -360,8 +361,10 @@ function signedWebhookXssAlarm(scope: Construct, webAcl: wafv2.CfnWebACL, paths:
 /** Inline attachments: store the screened file, remove it when task creation fails after the upload. */
 function grantInlineAttachmentStorage(fn: lambda.NodejsFunction, bucket?: s3.IBucket): void {
   if (!bucket) return;
-  bucket.grantPut(fn);
-  bucket.grantDelete(fn);
+  fn.addToRolePolicy(new iam.PolicyStatement({
+    actions: ['s3:PutObject', 's3:DeleteObject'],
+    resources: [bucket.arnForObjects(`${ATTACHMENT_OBJECT_KEY_PREFIX}*`)],
+  }));
 }
 
 /**
@@ -1105,6 +1108,8 @@ export class TaskApi extends Construct {
         effect: iam.Effect.ALLOW,
         actions: ['dynamodb:UpdateItem'],
         resources: [props.taskApprovalsTable.tableArn],
+        // This route's rate-limit rows only: their partition key is RATE#<user id>#PENDING.
+        conditions: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['RATE#*#PENDING'] } },
       }));
 
       // --- Routes ---

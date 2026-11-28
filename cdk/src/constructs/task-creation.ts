@@ -23,6 +23,7 @@ import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as s3 from 'aws-cdk-lib/aws-s3';
+import { ATTACHMENT_OBJECT_KEY_PREFIX } from '../handlers/shared/storage-names';
 
 /** Days a task record is kept when `taskRetentionDays` is not given. */
 const DEFAULT_TASK_RETENTION_DAYS = 90;
@@ -106,7 +107,9 @@ export function grantTaskCreation(fn: lambda.Function, inputs: TaskCreationInput
     }));
   }
   if (inputs.attachmentsBucket) {
-    inputs.attachmentsBucket.grantPut(fn);
-    inputs.attachmentsBucket.grantDelete(fn);
+    fn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['s3:PutObject', 's3:DeleteObject'],
+      resources: [inputs.attachmentsBucket.arnForObjects(`${ATTACHMENT_OBJECT_KEY_PREFIX}*`)],
+    }));
   }
 }
