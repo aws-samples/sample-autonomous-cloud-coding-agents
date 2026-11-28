@@ -811,8 +811,7 @@ export async function handler(event: ProcessorEvent): Promise<void> {
       taskId,
       // Deterministic key so an async re-delivery of the same trigger event
       // dedupes instead of minting a second task (and re-downloading every
-      // attachment). Keyed on issue + webhook timestamp, matching the
-      // receiver's dedup key shape.
+      // attachment). Keyed on issue + webhook timestamp.
       idempotencyKey: buildIdempotencyKey(issue.key, payload.timestamp),
       ...(preScreenedAttachments.length > 0 && { preScreenedAttachments }),
     },

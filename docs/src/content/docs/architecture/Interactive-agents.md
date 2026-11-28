@@ -525,7 +525,7 @@ Submitted with the task (optional) or resolved from repo defaults:
 ### 7.4 Event table privacy
 
 - Previews truncate to 200 chars → low risk of accidental secret capture in common cases.
-- The runner screens the text of its events before `ProgressWriter` cuts it to a preview: the model's thinking and text, tool input, tool output and the message of a session error. What the output scanner (`agent/src/output_scanner.py`) or the redaction of log lines takes for a credential is replaced by a marker such as `[REDACTED-AWS_KEY]`.
+- The runner screens the text of its events before `ProgressWriter` cuts it to a preview: the model's thinking and text, tool input, tool output and the message of a session error. What the output scanner (`agent/src/output_scanner.py`) or the redaction of log lines takes for a credential is replaced by a marker such as `[REDACTED-AWS_KEY]`. The trajectory that `--trace` writes passes the same two screens, and so do the task record's `error_message` and `answer_text` before they are cut to 1,000 and 2,000 characters: the task detail, the replies on Linear and Jira and the failure notices show the same markers.
 - `--trace` flag opts into larger previews + S3 trajectory dumps; S3 objects are written to a user-scoped prefix with short TTL.
 
 ---

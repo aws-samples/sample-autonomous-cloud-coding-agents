@@ -236,7 +236,7 @@ export class LinearIntegration extends Construct implements FeedbackTracker {
    */
   public readonly workspaceRegistryTable: dynamodb.Table;
 
-  /** Webhook dedup table — delivery rows keyed on (data.id, action, webhookTimestamp), 8h TTL. */
+  /** Webhook dedup table — delivery rows keyed on (workspace or `stack-wide`, data.id, action, webhookTimestamp), 8h TTL. */
   public readonly webhookDedupTable: dynamodb.Table;
 
   /** Linear webhook signing secret (placeholder — populated by `bgagent linear setup`). */
@@ -264,7 +264,7 @@ export class LinearIntegration extends Construct implements FeedbackTracker {
     this.workspaceRegistryTable = integrationTable(this, 'WorkspaceRegistryTable', { partitionKey: 'linear_workspace_id', removalPolicy });
 
     // Dedup table: linear webhook retries collapse to a single processor invoke
-    // within the 8h TTL window. Keyed on `{data.id}#{action}#{webhookTimestamp}`.
+    // within the 8h TTL window. Keyed on `{workspace|stack-wide}#{data.id}#{action}#{webhookTimestamp}`.
     this.webhookDedupTable = webhookDedupTable(this, removalPolicy);
 
     // --- Webhook signing secret (CDK-created placeholder, populated by `bgagent linear setup`) ---

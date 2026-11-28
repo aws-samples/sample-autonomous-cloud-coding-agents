@@ -1056,7 +1056,7 @@ export class AgentStack extends Stack {
         // scoped to that one topic key — not a wildcard resource.
         pathFragment: '/LinearIntegration/WebhookProcessorFn/ServiceRole/OverflowPolicy',
         reason:
-          'CDK-generated overflow policy on the Linear webhook processor role carries the kms:GenerateDataKey* that SNS Topic.grantPublish emits for the CMK-encrypted operational-alerts topic. Scoped to that single topic key; the wildcard only spans the GenerateDataKey/GenerateDataKeyWithoutPlaintext pair.',
+          'CDK-generated overflow policy on the Linear webhook processor role carries the kms:GenerateDataKey* that SNS Topic.grantPublish emits for the CMK-encrypted operational-alerts topic. Scoped to that single topic key; the wildcard only spans the GenerateDataKey/GenerateDataKeyWithoutPlaintext pair. In some profiles CDK also places in this policy the put and delete of the processor on the objects under attachments/ of the attachments bucket.',
       },
       {
         // Image lifecycle grants can push existing channel secret grants into

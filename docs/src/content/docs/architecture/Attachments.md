@@ -536,7 +536,7 @@ export class AttachmentsBucket extends Construct {
 
 | Principal | Grant | Purpose |
 |---|---|---|
-| Create-task Lambda | `grantPut`, `grantDelete` | Upload inline attachments; delete on partial failure cleanup |
+| Create-task Lambda | `s3:PutObject`, `s3:DeleteObject` on `attachments/*` | Upload inline attachments; delete on partial failure cleanup |
 | Confirm-uploads Lambda | `grantRead`, `grantPut`, `grantDelete` | Read for screening; re-upload cleaned images; delete blocked content |
 | Orchestrator Lambda | `grantReadWrite` | Fetch URL attachments during hydration; write screened content |
 | Agent runtime (AgentCore / ECS) | `grantRead` | Download attachments into workspace via IAM role |
@@ -961,7 +961,7 @@ Same `attachments` array in the JSON body. For attachments > 500 KB, webhook cal
 When a user mentions `@Shoof` in a message that contains file uploads or image attachments:
 
 1. The `slack-events.ts` handler extracts `event.files[]` from the Slack event and passes the file references on with the mention.
-2. `slack-command-processor.ts` refuses a message with more than 10 files, then takes the files one by one and checks each before it downloads it: the size Slack declares against the inline limits (500 KB per file, 3 MB for the files of one message), the MIME type against the allowed image and file types, and that the download URL is on a Slack domain.
+2. `slack-command-processor.ts` refuses a message with more than 10 files, then takes the files one by one and checks each before it downloads it: the size Slack declares against the inline limits (500 KB per file, 3 MB for the files of one message), the MIME type against the allowed image and file types, and that the download URL is an `https` address on `files.slack.com`.
 3. It downloads each file that passed from its `url_private_download` with the workspace's bot token, and checks the downloaded size against the same two limits (the size Slack declares can differ from what arrives).
 4. The files are passed to `createTaskCore()` as inline attachments (`data` in base64), the shape a client sends on the [inline path](#convenience-path-inline-base64-small-attachments), and are validated there like any other inline attachment.
 
@@ -1362,7 +1362,7 @@ EventBridge scheduled rule for auto-cancelling stale `PENDING_UPLOADS` tasks. Ru
 - **Memory:** 256 MB (increased from CDK default 128 MB — needed for base64 decode of inline attachments + screening + S3 upload)
 - **Timeout:** 15 seconds (increased from CDK default 3s — inline screening of small attachments plus S3 operations)
 - Pass the attachments bucket as `ATTACHMENTS_BUCKET` environment variable.
-- Grant `grantPut` and `grantDelete` on the attachments bucket.
+- Grant `s3:PutObject` and `s3:DeleteObject` on the objects under `attachments/` of the attachments bucket.
 
 ### Modified: `TaskOrchestrator`
 
@@ -1537,12 +1537,12 @@ New event types in `TaskEventsTable`:
 | SSRF via URL attachment | URL pointing to internal network | HTTPS-only; DNS resolution with manual connect to resolved IP (prevents rebinding TOCTOU); redirect validation; private IP blocking; applied at fetch time; content-type allowlist + magic bytes validation after fetch (prevents attacker-controlled Content-Type header from bypassing type restrictions) |
 | Data exfiltration via URL attachment | URL pointing to attacker-controlled server (leaks request headers/IP) | No auth headers sent to non-GitHub URLs; minimal request headers; no cookies |
 | Denial of service via large attachments | Many large base64 payloads | 500 KB inline limit; 3 MB total inline; 10 MB per-attachment; 50 MB total; 10 count limit; 6 MB Lambda payload limit |
-| Path traversal via filename | `filename: "../../etc/passwd"` | Filename sanitization regex; reject path separators, dots-prefix, null bytes; use `attachment_id` as primary path component |
+| Path traversal via filename | `filename: "../../etc/passwd"` | Filename sanitization regex; reject path separators, dots-prefix, null bytes; use `attachment_id` as primary path component; the agent refuses an attachment whose id or file name is not one path component |
 | Zip bomb / decompression bomb | Compressed content that expands massively | No archive types in MIME allowlist; PDF text extraction capped at 50 pages and 1 MB output |
 | Polyglot files | File with valid image header + appended executable | Magic bytes validation at upload; only PNG/JPEG image types accepted; Bedrock screens the actual image content |
 | Presigned URL abuse | Leaked presigned POST policy used to upload different content | Content-Type fixed in presigned POST policy; `content-length-range` enforced by S3 (rejects > 10 MB before writing); 10-minute expiry; screening runs after upload regardless; size verified via HeadObject (defense-in-depth) |
 | S3 object replacement (TOCTOU) | Client uploads benign content (passes screening), then replaces object with malicious content before agent downloads | S3 versioning enabled; `VersionId` pinned at screening time and stored in `AttachmentRecord`; agent downloads with pinned `VersionId`; `noncurrentVersionExpiration: 7 days` prevents storage bloat while allowing long-running tasks to complete |
-| Upload slot exhaustion | Create many tasks in PENDING_UPLOADS, never confirm | 30-minute EventBridge auto-cancel with S3 cleanup; PENDING_UPLOADS does not count against concurrency; rate limiting on task creation already exists |
+| Upload slot exhaustion | Create many tasks in PENDING_UPLOADS, never confirm | 30-minute EventBridge auto-cancel with S3 cleanup; PENDING_UPLOADS does not count against concurrency; requests to the API are bounded by the stage throttle and the WAF rate rule ([Rate limiting and throttling](/sample-autonomous-cloud-coding-agents/architecture/api-contract#rate-limiting-and-throttling)) |
 | Confirm-uploads race | Two concurrent confirm-uploads corrupt state | Early status check short-circuit; DynamoDB conditional write; safe cleanup skips if already SUBMITTED |
 | DNS rebinding | DNS returns public IP at first lookup (passes validation), private IP at second lookup (reaches internal services) | DNS resolution pinning: resolve DNS manually, validate IP, connect directly to the validated IP (preventing a second DNS lookup); re-validate resolved IP after each redirect |
 
