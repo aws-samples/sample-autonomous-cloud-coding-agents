@@ -163,6 +163,34 @@ describe('screenAndStore', () => {
     expect(record).not.toHaveProperty('token_estimate');
   });
 
+  test('stores an attachment under an id of 128 characters, with every kind of character the callers use in an id and a file name', async () => {
+    // The Linear module derives ids of up to 128 characters.
+    const attachmentId = 'Aa0_-'.padEnd(128, 'b');
+    const filename = 'Report_v1.final-2.PNG';
+
+    const record = await screenAndStore(input({ attachmentId, filename }));
+
+    expect(record.s3_key).toBe(`attachments/user-1/task-1/${attachmentId}/${filename}`);
+  });
+
+  test.each<[string, Partial<Input>]>([
+    ['a file name with a separator', { filename: 'dir/stored-name' }],
+    ['a file name that names the parent directory', { filename: '..' }],
+    ['a file name that starts with a dot', { filename: '.stored-name' }],
+    ['an id with a separator', { attachmentId: 'att/1' }],
+    ['an id that names the parent directory', { attachmentId: '..' }],
+    ['an empty id', { attachmentId: '' }],
+  ])('refuses %s before any screening call, and stores nothing', async (_what, names) => {
+    const call = input(names);
+
+    await expect(screenAndStore(call)).rejects.toBe(refused);
+
+    expect(fail).toHaveBeenCalledWith("Attachment 'Display name' could not be stored: its id or file name is not path-safe.");
+    expect(screenImageMock).not.toHaveBeenCalled();
+    expect(s3Send).not.toHaveBeenCalled();
+    expect(call.uploadedKeys).toEqual([]);
+  });
+
   test('refuses bytes that do not match the declared type, before any screening call', async () => {
     await expect(screenAndStore(input({ content: TEXT }))).rejects.toBe(refused);
 

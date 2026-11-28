@@ -31,7 +31,10 @@ import { estimateImageTokensFromBuffer } from './image-tokens';
 import { logger } from './logger';
 import { ATTACHMENT_OBJECT_KEY_PREFIX } from './storage-names';
 import { createAttachmentRecord, type PassedAttachmentRecord } from './types';
-import { validateMagicBytes } from './validation';
+import { isValidFilename, validateMagicBytes } from './validation';
+
+/** An attachment id as both callers form it: letters, digits, `_` and `-`. */
+const ATTACHMENT_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 /**
  * Check the bytes of one downloaded attachment against its type, screen them
@@ -42,8 +45,9 @@ import { validateMagicBytes } from './validation';
  *
  * `displayName` is for people: the messages, the log lines and the screening
  * call, which never uses it as a path. The S3 key and the record use
- * `filename`, which must be path-safe: the agent writes the attachment to disk
- * under it.
+ * `attachmentId` and `filename`, and the agent writes the attachment to disk
+ * under both: each is one path-safe name, or the attachment is refused before
+ * anything is screened or stored.
  *
  * The key goes onto `uploadedKeys`, the caller's list, as soon as the object is
  * stored: the caller deletes that list when anything after the put throws.
@@ -65,6 +69,10 @@ export async function screenAndStore(input: {
   const { surface, content, mimeType, displayName, store, fail } = input;
   const logFields = { ...input.logFields, attachment_filename: displayName };
   const isImage = mimeType.startsWith('image/');
+
+  if (!ATTACHMENT_ID_PATTERN.test(input.attachmentId) || !isValidFilename(input.filename)) {
+    throw fail(`Attachment '${displayName}' could not be stored: its id or file name is not path-safe.`);
+  }
 
   // Blocks a masquerading or polyglot payload. A text type has no signature:
   // validateMagicBytes checks for valid, null-free UTF-8 instead.

@@ -97,6 +97,14 @@ class AttachmentConfig(BaseModel):
     token_estimate: int | None = None
     checksum_sha256: str
 
+    @field_validator("attachment_id", "filename", mode="after")
+    @classmethod
+    def _one_path_component(cls, v: str) -> str:
+        # The file is written to <workspace>/.attachments/<attachment_id>/<filename>.
+        if v in ("", ".", "..") or any(c in v for c in ("/", "\\", "\0")):
+            raise ValueError("must be one path component")
+        return v
+
     @model_validator(mode="after")
     def _validate_integrity_fields(self) -> Self:
         if not self.s3_version_id:
