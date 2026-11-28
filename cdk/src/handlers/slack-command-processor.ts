@@ -80,9 +80,6 @@ const LINK_CODE_TTL_S = 10 * 60; // 10 minutes
 /** Random bytes for slash-command account-link codes (→ 6 hex chars). */
 const LINK_CODE_ENTROPY_BYTES = 3;
 
-/** Prefix length when logging Slack response_url values (avoid leaking tokens). */
-const RESPONSE_URL_LOG_PREFIX_LEN = 80;
-
 /**
  * Async processor for Slack slash commands and @mention triggers.
  *
@@ -579,8 +576,7 @@ async function extractSlackFileAttachments(
 function isSlackFileUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
-    return parsed.protocol === 'https:'
-      && (parsed.hostname === 'files.slack.com' || parsed.hostname.endsWith('.slack.com'));
+    return parsed.protocol === 'https:' && parsed.hostname === 'files.slack.com';
   } catch {
     return false;
   }
@@ -635,7 +631,6 @@ async function lookupChannelDefaultRepo(teamId: string, channelId: string): Prom
 
 async function postToSlack(responseUrl: string, text: string): Promise<void> {
   logger.info('Posting to Slack response_url', {
-    response_url: responseUrl.substring(0, RESPONSE_URL_LOG_PREFIX_LEN),
     text_length: text.length,
   });
   try {
@@ -648,7 +643,6 @@ async function postToSlack(responseUrl: string, text: string): Promise<void> {
       const body = await response.text().catch(() => '');
       logger.warn('Failed to post to Slack response_url', {
         status: response.status,
-        response_url: responseUrl.substring(0, RESPONSE_URL_LOG_PREFIX_LEN),
         body,
       });
     } else {

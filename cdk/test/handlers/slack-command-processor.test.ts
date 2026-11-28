@@ -381,6 +381,27 @@ describe('slack-command-processor handler', () => {
     expect(posted).toBeTruthy();
   });
 
+  test('a slash-command reply that Slack refuses is logged with the status and the answer, and no part of the response URL', async () => {
+    const responseUrl = 'https://hooks.slack.com/commands/T0123456789/1234567890123/AbCdEfGhIjKlMnOpQrStUvWx';
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 404, text: () => Promise.resolve('expired_url') });
+    const stdout = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    let lines: string[];
+    try {
+      await handler(slashCommand({ response_url: responseUrl }));
+      lines = stdout.mock.calls.map(([line]) => String(line));
+    } finally {
+      stdout.mockRestore();
+    }
+
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([responseUrl]);
+    expect(lines.map(line => JSON.parse(line))).toEqual([
+      expect.objectContaining({ message: 'Posting to Slack response_url', text_length: expect.any(Number) }),
+      expect.objectContaining({ message: 'Failed to post to Slack response_url', status: 404, body: 'expired_url' }),
+    ]);
+    expect(lines.join('')).not.toContain('hooks.slack.com/commands');
+    expect(lines.join('')).not.toContain('AbCdEfGh');
+  });
+
   // ─── Which word of the message is the repository ─────────────────────────────
 
   describe('repo and description of a mention', () => {
@@ -719,6 +740,24 @@ describe('slack-command-processor handler', () => {
         ([url, opts]) => String(url).includes('chat.postMessage') && String((opts as { body: string }).body).includes('unsupported type'),
       );
       expect(reply).toBeTruthy();
+    });
+
+    test.each([
+      ['on another host under slack.com', 'https://other.slack.com/files/F1/screenshot.png'],
+      ['on a host whose name only begins with files.slack.com', 'https://files.slack.com.example.com/files/F1/screenshot.png'],
+      ['on files.slack.com over http', 'http://files.slack.com/files/F1/screenshot.png'],
+    ])('refuses a file whose download URL is %s, and requests nothing from that host', async (_what, url) => {
+      await handler(mention({
+        text: 'submit org/repo fix',
+        files: [{ id: 'F1', name: 'screenshot.png', mimetype: 'image/png', size: 1024, url_private_download: url }],
+      }));
+
+      // Every request of the run went to the Web API.
+      expect(new Set(fetchMock.mock.calls.map(([requested]) => new URL(String(requested)).host))).toEqual(new Set(['slack.com']));
+      expect(createTaskCoreMock).not.toHaveBeenCalled();
+      expect(slackCalls('chat.postMessage')).toEqual([
+        expect.objectContaining({ text: expect.stringContaining('`screenshot.png` (invalid download URL — not a Slack domain)') }),
+      ]);
     });
 
     // ─── Size limits: those of an inline attachment ────────────────────────────
