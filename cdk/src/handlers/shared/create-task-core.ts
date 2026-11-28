@@ -79,6 +79,13 @@ export interface TaskCreationContext {
   readonly channelMetadata: Record<string, string>;
   readonly idempotencyKey?: string;
   /**
+   * True when the client chose the key (the Idempotency-Key header of the API and
+   * of the webhook route). Such a key is one namespace for all users: a task of
+   * another user under it refuses the request with 409. A key the platform builds
+   * for a trigger is matched within the caller's own tasks.
+   */
+  readonly idempotencyKeyFromClient?: boolean;
+  /**
    * Task ID to use instead of minting one. Only trusted server-side callers
    * set this — a webhook processor that downloads + screens + uploads
    * attachments to S3 *before* calling createTaskCore needs the task ID up
@@ -127,6 +134,20 @@ function describeRequiredInputs(requiredInputs: { allOf?: readonly string[]; one
     parts.push(`one of ${requiredInputs.oneOf.join(' or ')}`);
   }
   return parts.length > 0 ? parts.join(', plus ') : 'a task specification';
+}
+
+/**
+ * The tasks that carry an idempotency key, whoever created them. One page of the
+ * index is read: an entry holds the two keys only, so a page holds thousands.
+ */
+async function taskIdsWithIdempotencyKey(idempotencyKey: string): Promise<string[]> {
+  const matches = await ddb.send(new QueryCommand({
+    TableName: TABLE_NAME,
+    IndexName: 'IdempotencyIndex',
+    KeyConditionExpression: 'idempotency_key = :key',
+    ExpressionAttributeValues: { ':key': idempotencyKey },
+  }));
+  return (matches.Items ?? []).map(match => match.task_id as string);
 }
 
 /**
@@ -402,16 +423,10 @@ export async function createTaskCore(
       return errorResponse(400, ErrorCode.VALIDATION_ERROR, 'Invalid Idempotency-Key format.', requestId);
     }
 
-    const existing = await ddb.send(new QueryCommand({
-      TableName: TABLE_NAME,
-      IndexName: 'IdempotencyIndex',
-      KeyConditionExpression: 'idempotency_key = :key',
-      ExpressionAttributeValues: { ':key': context.idempotencyKey },
-      Limit: 1,
-    }));
-
-    if (existing.Items && existing.Items.length > 0) {
-      const existingTaskId = existing.Items[0].task_id as string;
+    // Tasks of several users can carry one key. The caller's own task is replayed;
+    // a task of another user refuses the request only when the client chose the key.
+    let clientKeyOfAnotherUser = false;
+    for (const existingTaskId of await taskIdsWithIdempotencyKey(context.idempotencyKey)) {
       const existingTask = await ddb.send(new GetCommand({
         TableName: TABLE_NAME,
         Key: { task_id: existingTaskId },
@@ -437,7 +452,15 @@ export async function createTaskCore(
           return errorResponse(500, ErrorCode.INTERNAL_ERROR, 'Failed to retrieve existing task for idempotent replay.', requestId);
         }
         if (existingRecord.user_id !== context.userId) {
-          return errorResponse(409, ErrorCode.DUPLICATE_TASK, 'A task with this idempotency key already exists.', requestId);
+          clientKeyOfAnotherUser = context.idempotencyKeyFromClient === true;
+          logger.warn('Idempotency key is carried by a task of another user', {
+            idempotency_key: context.idempotencyKey,
+            other_task_id: existingRecord.task_id,
+            user_id: context.userId,
+            key_from_client: clientKeyOfAnotherUser,
+            request_id: requestId,
+          });
+          continue;
         }
         logger.info('Idempotent task submit replay', {
           task_id: existingRecord.task_id,
@@ -452,6 +475,9 @@ export async function createTaskCore(
         user_id: context.userId,
         request_id: requestId,
       });
+    }
+    if (clientKeyOfAnotherUser) {
+      return errorResponse(409, ErrorCode.DUPLICATE_TASK, 'A task with this idempotency key already exists.', requestId);
     }
   }
 
