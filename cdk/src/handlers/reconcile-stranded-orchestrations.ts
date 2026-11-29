@@ -95,13 +95,24 @@ const RELEASING_GRACE_MS = 10 * 60 * 1000;
 /**
  * How long after an epic was settled the sweep still settles it again. Rows of
  * finished epics stay in the table, and each settle renders the panel anew and
- * edits its comment: with no limit every run would do that for every epic that
- * ever finished, and a render made after the epic's task records have expired
- * has no pull request links left to show. The hour leaves the repeat what it
- * is good for: about six more attempts at a panel edit that failed right after
- * the stamp was written, or at a link that landed late.
+ * edits its comment when the text differs: with no limit every run would do
+ * that for every epic that ever finished, and a render made after the epic's
+ * task records have expired has no pull request links left to show. The hour
+ * leaves the repeat what it is good for: about six more attempts at a panel
+ * edit that failed right after the stamp was written, or at a link that landed
+ * late.
  */
 const SETTLED_GRACE_MS = 60 * 60 * 1000;
+
+/**
+ * How long after its end the sweep still settles an epic that was never
+ * settled. The panel is rendered from the task records of the sub-issues, and
+ * those expire (after 90 days by default): a render made later has no pull
+ * request links, failure reasons or preview, and would replace a panel that
+ * shows them. Seven days is far inside that time, and far more than the sweep
+ * needs to reach an epic: it runs every ten minutes by default.
+ */
+const UNSETTLED_MAX_AGE_DAYS = 7;
 
 /** A task is success for gating iff COMPLETED with build not-failed. */
 function taskIsSuccess(rec: Record<string, unknown> | undefined): boolean {
@@ -167,6 +178,14 @@ async function reconcileOrchestration(orchestrationId: string, rollupPostedAt?: 
   if (allTerminal) {
     // Settled long enough ago: leave it alone (see SETTLED_GRACE_MS).
     if (rollupPostedAt && Date.now() - Date.parse(rollupPostedAt) > SETTLED_GRACE_MS) return 0;
+    // Never settled, and ended too long ago: leave it alone (see UNSETTLED_MAX_AGE_DAYS).
+    // The end is the one refreshPanelAndSettle measures from: the last write of a
+    // child row, or the last re-open, which stamps the meta row.
+    const endedAt = Math.max(
+      ...snap.children.map((c) => Date.parse(c.updated_at)),
+      snap.meta.updated_at === undefined ? -Infinity : Date.parse(snap.meta.updated_at),
+    );
+    if (!rollupPostedAt && Date.now() - endedAt > UNSETTLED_MAX_AGE_DAYS * 24 * 60 * 60 * 1000) return 0;
     try {
       await refreshPanelAndSettle(orchestrationId, snap.children, snap.meta, now);
     } catch (err) {

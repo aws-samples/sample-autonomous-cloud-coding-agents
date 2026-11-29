@@ -42,6 +42,7 @@
  * the just-finished parent, allowing at most one dependency wave of overshoot.
  */
 
+import { createHash } from 'crypto';
 import {
   BatchGetCommand,
   GetCommand,
@@ -82,13 +83,14 @@ import {
 } from './shared/orchestration-reconcile';
 import { applyTerminalCreateFailures, readConcurrencyBudget, releaseReadyChildren } from './shared/orchestration-release';
 import { planDirectRestack, type RestackStep } from './shared/orchestration-restack';
-import { cascadeNodeLabel, upsertEpicPanel } from './shared/orchestration-rollup';
+import { cascadeNodeLabel, epicPanelBody, upsertEpicPanel, type UpsertEpicPanelParams } from './shared/orchestration-rollup';
 import {
   claimRollup,
   clearRollupClaim,
   loadOrchestration,
   ORCHESTRATION_META_SK,
   setRetryCommentId,
+  setStatusCommentHash,
   setStatusCommentId,
   type OrchestrationChildRow,
 } from './shared/orchestration-store';
@@ -965,7 +967,8 @@ async function reconcileTerminalChild(evt: TerminalTaskEvent, record: DynamoDBRe
  * no-dependents node returned early and never refreshed).
  *
  * Best-effort; only when the orchestration's surface has a usable adapter. The
- * panel BODY edit is idempotent (same body = no-op), so it always runs; the
+ * panel is rendered on every call, and its comment is edited unless it shows
+ * that text already (see ``panelHash``); the
  * parent-STATE mirror is claimed once via ``claimRollup`` on the first
  * all-terminal caller, which gives the claim back when its edit of the panel
  * does not land, for one day after the epic ended or was re-opened last.
@@ -977,6 +980,7 @@ export async function refreshPanelAndSettle(
     credentials_ref: string;
     parent_issue_ref: string;
     status_comment_id?: string;
+    status_comment_hash?: string;
     retry_comment_id?: string;
     updated_at?: string;
     release_context?: {
@@ -1040,7 +1044,7 @@ export async function refreshPanelAndSettle(
   // all-terminal caller. The panel BODY edit is naturally idempotent.
   const won = !allTerminal || await claimRollup(ddb, ORCHESTRATION_TABLE, orchestrationId, now);
 
-  const panel = await upsertEpicPanel({
+  const panelParams: UpsertEpicPanelParams = {
     channel,
     parent: issueRef(meta.parent_issue_ref, meta.credentials_ref, meta.release_context),
     ...(meta.status_comment_id !== undefined && { statusCommentId: meta.status_comment_id }),
@@ -1054,7 +1058,15 @@ export async function refreshPanelAndSettle(
     mirrorParentState: allTerminal ? won : false,
     ...(meta.release_context?.trigger_label !== undefined
       && { labelFilter: meta.release_context.trigger_label }),
-  });
+  };
+  // No edit of a comment that shows this text already (see panelHash): the
+  // tracker may notify the watchers of the issue of each one. The record on
+  // the meta row is that hash, a dot and a token (see setStatusCommentHash).
+  const body = epicPanelBody(panelParams);
+  const hashIn = (commentId: string): string => panelHash(commentId, meta.updated_at, body);
+  const unchanged = meta.status_comment_id !== undefined
+    && meta.status_comment_hash?.startsWith(`${hashIn(meta.status_comment_id)}.`) === true;
+  const panel = await upsertEpicPanel({ ...panelParams, skipCommentEdit: unchanged });
   const newId = lookupValueOr(panel, null);
   // Persist a freshly-created panel comment id so later edits reuse it.
   if (newId && !meta.status_comment_id) {
@@ -1062,6 +1074,16 @@ export async function refreshPanelAndSettle(
       await setStatusCommentId(ddb, ORCHESTRATION_TABLE, orchestrationId, newId);
     } catch (err) {
       logger.warn('Failed to persist panel comment id (non-fatal)', {
+        orchestration_id: orchestrationId, error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+  // Record what the comment shows after this write.
+  if (newId && !unchanged) {
+    try {
+      await setStatusCommentHash(ddb, ORCHESTRATION_TABLE, orchestrationId, hashIn(newId), meta.status_comment_hash);
+    } catch (err) {
+      logger.warn('Failed to record what the panel comment shows (non-fatal)', {
         orchestration_id: orchestrationId, error: err instanceof Error ? err.message : String(err),
       });
     }
@@ -1098,6 +1120,21 @@ export async function refreshPanelAndSettle(
   if (allTerminal && won && meta.retry_comment_id) {
     await settleRetryComment(orchestrationId, meta.retry_comment_id, children, channel, meta);
   }
+}
+
+/**
+ * What a settle records of the panel it wrote: a hash of the text, of the
+ * comment that holds it and of the meta row's stamp as the settle read it.
+ *
+ * The settle is not the only writer of the panel. A cascade, an extend and a
+ * retry write it too, and record nothing. Each of them re-opens the epic
+ * first, which stamps the meta row, and a retry on Linear posts the panel as
+ * a new comment. So a hash recorded before either never equals one taken
+ * after it, also when the text is the same again: the settle that follows
+ * edits.
+ */
+function panelHash(commentId: string, metaUpdatedAt: string | undefined, body: string): string {
+  return createHash('sha256').update(JSON.stringify([commentId, metaUpdatedAt, body])).digest('hex');
 }
 
 /** How long after its last sub-issue ended, or after its last re-open, a finished epic still gets its claim back. */

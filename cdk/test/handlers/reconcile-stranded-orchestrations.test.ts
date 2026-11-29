@@ -382,6 +382,45 @@ describe('stranded-orchestration backstop', () => {
     });
   });
 
+  // An epic without the stamp is settled whenever a run finds it, also the first
+  // run after a deploy. Its panel is rendered from task records that expire: a
+  // render made long after the end would replace a panel that shows pull request
+  // links by one without them. The end is the newest stamp of its rows.
+  describe('an epic that ended and was never settled', () => {
+    const daysAgo = (n: number) => minutesAgo(n * 24 * 60);
+    const endedDaysAgo = (n: number) => [
+      { sk: 'A', status: 'succeeded', updatedAt: daysAgo(n + 30) },
+      { sk: 'B', deps: ['A'], status: 'failed', updatedAt: daysAgo(n) },
+    ];
+
+    test('its newest row is six days old → settled', async () => {
+      seed('o-ended-6d', endedDaysAgo(6));
+      await handler();
+      expect(refreshPanelAndSettleMock).toHaveBeenCalledTimes(1);
+    });
+
+    test('its newest row is eight days old → left as it is', async () => {
+      seed('o-ended-8d', endedDaysAgo(8));
+      await handler();
+      expect(refreshPanelAndSettleMock).not.toHaveBeenCalled();
+    });
+
+    test('rows that old, re-opened a day ago → settled: a re-open stamps the meta row, not the child rows', async () => {
+      // A comment on a sub-issue re-opened the epic and its change was re-stacked
+      // onto the dependents; the event that ended the re-stack was lost.
+      seed('o-reopened-1d', endedDaysAgo(8), { updated_at: daysAgo(1) });
+      await handler();
+      expect(refreshPanelAndSettleMock).toHaveBeenCalledTimes(1);
+    });
+
+    test('rows that old under a stamp written minutes ago → still refreshed: the limit is for an epic without one', async () => {
+      // A late write on a task record let the reconciler settle the old epic.
+      seed('o-settled-late', endedDaysAgo(8), { rollup_posted_at: minutesAgo(5) });
+      await handler();
+      expect(refreshPanelAndSettleMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
   // ``releasing`` is the claim a releaser holds while it creates the task. Taking
   // it from a releaser that is still running starts a second task for the child.
   describe('a child found in releasing', () => {

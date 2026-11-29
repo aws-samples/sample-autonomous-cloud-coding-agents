@@ -306,6 +306,35 @@ export interface UpsertEpicPanelParams {
    * label that project renamed.
    */
   readonly labelFilter?: string;
+  /**
+   * Leave the comment ``statusCommentId`` as it is: the caller knows that it
+   * shows {@link epicPanelBody} of these parameters already. The result is that
+   * id, as after an edit that landed, and the parent's state is mirrored as
+   * without it. Without a ``statusCommentId`` the panel is posted all the same.
+   */
+  readonly skipCommentEdit?: boolean;
+}
+
+/** The panel for these parameters: its rows, whether the epic is in progress, and its text. Pure. */
+function renderPanel(params: UpsertEpicPanelParams): { rows: EpicPanelRow[]; inProgress: boolean; body: string } {
+  const rows = buildPanelRows(params.children, params.prUrls ?? {}, params.updating ?? {}, params.failureReasons ?? {});
+  const terminal = (s: string) => s === 'succeeded' || s === 'failed' || s === 'skipped';
+  const inProgress = params.inProgress
+    ?? rows.some((r) => !terminal(r.child_status) || r.updatingReason !== undefined);
+  const body = renderEpicPanel({
+    rows,
+    inProgress,
+    ...(params.combinedPrUrl !== undefined && { combinedPrUrl: params.combinedPrUrl }),
+    ...(params.combinedScreenshotUrl !== undefined && { combinedScreenshotUrl: params.combinedScreenshotUrl }),
+    ...(params.combinedPreviewUrl !== undefined && { combinedPreviewUrl: params.combinedPreviewUrl }),
+    ...(params.labelFilter !== undefined && { labelFilter: params.labelFilter }),
+  });
+  return { rows, inProgress, body };
+}
+
+/** The text that {@link upsertEpicPanel} writes for these parameters. */
+export function epicPanelBody(params: UpsertEpicPanelParams): string {
+  return renderPanel(params).body;
 }
 
 /**
@@ -321,7 +350,8 @@ export interface UpsertEpicPanelParams {
  * ``found`` id, so they collapse this with ``lookupValueOr(result, null)`` — the
  * failure is already logged at source and never overwrites a stored id.
  *
- * - Edits ``statusCommentId`` in place when given; else posts a fresh comment.
+ * - Edits ``statusCommentId`` in place when given, unless ``skipCommentEdit``
+ *   says that it shows the text already; else posts a fresh comment.
  * - Header/rows via {@link renderEpicPanel}; ``inProgress`` derived if omitted.
  * - On settle (not in progress): advance parent state → awaiting review (clean)
  *   + ✅; on failures, leave the state and let ❌ convey it. On in-progress (a
@@ -333,26 +363,12 @@ export interface UpsertEpicPanelParams {
  */
 export async function upsertEpicPanel(params: UpsertEpicPanelParams): Promise<LookupResult<string>> {
   const { channel, parent } = params;
-  const rows = buildPanelRows(params.children, params.prUrls ?? {}, params.updating ?? {}, params.failureReasons ?? {});
-  const terminal = (s: string) => s === 'succeeded' || s === 'failed' || s === 'skipped';
-  const inProgress = params.inProgress
-    ?? rows.some((r) => !terminal(r.child_status) || r.updatingReason !== undefined);
-  const body = renderEpicPanel({
-    rows,
-    inProgress,
-    ...(params.combinedPrUrl !== undefined && { combinedPrUrl: params.combinedPrUrl }),
-    ...(params.combinedScreenshotUrl !== undefined && { combinedScreenshotUrl: params.combinedScreenshotUrl }),
-    ...(params.combinedPreviewUrl !== undefined && { combinedPreviewUrl: params.combinedPreviewUrl }),
-    ...(params.labelFilter !== undefined && { labelFilter: params.labelFilter }),
-  });
+  const { rows, inProgress, body } = renderPanel(params);
 
   let commentId: string | null;
   try {
-    const ref = await channel.upsertComment(
-      parent,
-      body,
-      params.statusCommentId ? { commentId: params.statusCommentId } : undefined,
-    );
+    const existing = params.statusCommentId ? { commentId: params.statusCommentId } : undefined;
+    const ref = existing && params.skipCommentEdit ? existing : await channel.upsertComment(parent, body, existing);
     // A surface that can't hand back a real comment id reports an empty one.
     // Treat that as "no panel id" rather than persisting a blank id the next
     // edit would try (and fail) to address.

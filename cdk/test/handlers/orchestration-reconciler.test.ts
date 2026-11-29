@@ -2221,6 +2221,8 @@ function conditionHolds(row: StoreRow, expression: unknown, vals: StoreRow): boo
   return String(expression).split(' OR ').some((alternative) => alternative.split(' AND ').every((clause) => {
     const absent = /^attribute_not_exists\((\w+)\)$/.exec(clause);
     if (absent) return row[absent[1]] === undefined;
+    const prefix = /^begins_with\((\w+), (:\w+)\)$/.exec(clause);
+    if (prefix) return typeof row[prefix[1]] === 'string' && (row[prefix[1]] as string).startsWith(String(vals[prefix[2]]));
     const [, attr, op, rhs] = /^(\w+) (=|<>|IN) (.+)$/.exec(clause)!;
     if (op === 'IN') return rhs.slice(1, -1).split(', ').some((v) => row[attr] === vals[v]);
     return (row[attr] === vals[rhs]) === (op === '=');
@@ -2267,7 +2269,7 @@ function orchestrationStore(
       ...c,
     });
   }
-  /** TaskTable records, by task id: what the panel reads of a failed child's task. */
+  /** TaskTable records, by task id: what the panel and the cascade read of a child's task. */
   const tasks = new Map<string, StoreRow>();
   let pending: { when: (cmd: StoreCommand) => boolean; run: () => unknown } | undefined;
 
@@ -2282,8 +2284,10 @@ function orchestrationStore(
       const [[table, { Keys }]] = Object.entries(input.RequestItems as Record<string, { Keys: Array<{ task_id: string }> }>);
       return { Responses: { [table]: Keys.flatMap((k) => tasks.get(k.task_id) ?? []) } };
     }
-    // Any other read of the task table finds nothing.
-    if (input.TableName !== 'OrchestrationTable') return {};
+    // A Get of a task record is answered from ``tasks`` as well; any other command on that table finds nothing.
+    if (input.TableName !== 'OrchestrationTable') {
+      return _type === 'Get' ? { Item: tasks.get((input.Key as { task_id: string }).task_id) } : {};
+    }
     if (_type === 'Query') {
       const taskId = (input.ExpressionAttributeValues as StoreRow)[':tid'];
       const items = [...rows.values()].filter((r) => input.IndexName === undefined || r.child_task_id === taskId);
@@ -3235,6 +3239,281 @@ describe('orchestration-reconciler handler — the once-only claim of the final 
       const kept = await settleAfter(store, 72 * 60, reopened);
       expect(store.meta.rollup_posted_at).toBe(kept);
       expect(swapCommentReactionMock).toHaveBeenCalledTimes(1);
+    });
+  });
+});
+
+describe('orchestration-reconciler handler — a panel that shows the text already', () => {
+  // A settle renders the panel each time. Its comment is edited only when the
+  // text differs from what the last settle wrote there: the tracker may notify
+  // the watchers of the issue of an edit, and the sweep settles a finished epic
+  // again for an hour. What a settle wrote is on the meta row as a hash.
+  beforeEach(() => {
+    ddbSend.mockReset();
+    createTaskCoreMock.mockReset().mockResolvedValue({ statusCode: 201, body: '{}' });
+    upsertStatusCommentMock.mockReset().mockResolvedValue('panel-1');
+    transitionIssueStateMock.mockReset().mockResolvedValue(true);
+    swapIssueReactionMock.mockReset().mockResolvedValue(true);
+    swapCommentReactionMock.mockReset().mockResolvedValue(true);
+  });
+
+  /** A terminal record of a task of the epic. */
+  const completed = (taskId: string, markers: Parameters<typeof taskRecord>[0] = {}) => ({
+    Records: [taskRecord({ task_id: taskId, status: 'COMPLETED', orchestration_id: 'orch_1', ...markers })],
+  }) as never;
+  /** The last running sub-issue of the epic; the record of `TA` ends it. */
+  const lastChild = [{ sub_issue_id: 'A', child_status: 'released', child_task_id: 'TA' }];
+  /** The texts written to the panel so far, in the order of the calls. */
+  const panels = () => upsertStatusCommentMock.mock.calls.map((c) => c[2] as string);
+  const FINAL = '✅ **ABCA orchestration complete**';
+
+  test('a second settle with the same sub-issues, links and comment leaves the comment alone', async () => {
+    const store = orchestrationStore(lastChild);
+    await handler(completed('TA'));
+    expect(panels()).toHaveLength(1);
+    expect(store.meta.status_comment_hash).toEqual(expect.any(String));
+
+    await handler(completed('TA')); // a redelivery, or one of the sweep's repeats
+    expect(panels()).toHaveLength(1);
+  });
+
+  test('a link that landed late is written, once', async () => {
+    const store = orchestrationStore(lastChild);
+    await handler(completed('TA'));
+    store.tasks.set('TA', { task_id: 'TA', pr_url: 'https://github.com/o/r/pull/7' });
+
+    await handler(completed('TA'));
+    expect(panels()).toHaveLength(2);
+    expect(panels()[1]).toContain('[PR](https://github.com/o/r/pull/7)');
+
+    await handler(completed('TA'));
+    expect(panels()).toHaveLength(2);
+  });
+
+  test('only an edit that returned an id is recorded: one that failed is made again', async () => {
+    const store = orchestrationStore(lastChild);
+    upsertStatusCommentMock.mockResolvedValueOnce(null);
+
+    await handler(completed('TA'));
+    expect(store.meta.status_comment_hash).toBeUndefined();
+
+    await handler(completed('TA'));
+    expect(panels()).toHaveLength(2);
+    expect(panels()[1]).toBe(panels()[0]);
+    expect(store.meta.status_comment_hash).toEqual(expect.any(String));
+  });
+
+  test('a panel that the settle posted as a new comment is recorded for that comment', async () => {
+    const store = orchestrationStore(lastChild, { status_comment_id: undefined });
+    upsertStatusCommentMock.mockResolvedValue('panel-9');
+
+    await handler(completed('TA'));
+    expect(store.meta.status_comment_id).toBe('panel-9');
+
+    await handler(completed('TA'));
+    expect(panels()).toHaveLength(1);
+  });
+
+  test('a settle that wins the claim over a panel that shows the text settles the parent without an edit', async () => {
+    const store = orchestrationStore(lastChild, { retry_comment_id: 'retry-cmt-1' });
+    // The first settle holds the claim and its edit fails. A second delivery,
+    // processed meanwhile, loses the claim; its edit lands and is recorded.
+    upsertStatusCommentMock.mockImplementationOnce(async () => {
+      await handler(completed('TA'));
+      return null;
+    });
+    await handler(completed('TA'));
+    expect(store.meta.rollup_posted_at).toBeUndefined();
+    expect(panels()).toHaveLength(2);
+    expect(swapCommentReactionMock).not.toHaveBeenCalled();
+    transitionIssueStateMock.mockClear();
+    swapIssueReactionMock.mockClear();
+
+    await handler(completed('TA'));
+    expect(panels()).toHaveLength(2);
+    // The edit that was left out counts as one that landed: the claim is kept,
+    // the parent gets its final state and the retry comment its outcome.
+    expect(store.meta.rollup_posted_at).toEqual(expect.any(String));
+    expect(transitionIssueStateMock.mock.calls.some((c) => c[1] === 'PARENT')).toBe(true);
+    expect(swapIssueReactionMock.mock.calls.some((c) => c[1] === 'PARENT' && c[2] === 'white_check_mark')).toBe(true);
+    expect(swapCommentReactionMock).toHaveBeenCalledWith(expect.anything(), 'retry-cmt-1', 'white_check_mark');
+  });
+
+  // The settle is not the only writer of the panel. What it recorded must not
+  // outlast a write of another one, also when the text is the same again.
+  describe('after another writer of the panel', () => {
+    test('a re-stack that ends on the text shown before it: the settle edits the panel again', async () => {
+      const store = orchestrationStore([
+        { sub_issue_id: 'A', child_status: 'succeeded', child_task_id: 'TA', child_branch_name: 'branch-A' },
+        { sub_issue_id: 'B', depends_on: ['A'], child_status: 'released', child_task_id: 'TB', child_branch_name: 'branch-B' },
+      ]);
+      store.tasks.set('TB', { task_id: 'TB', pr_url: 'https://github.com/o/r/pull/2' });
+
+      // The epic ends: the settle writes the final panel and records it.
+      await handler(completed('TB'));
+      expect(panels()).toHaveLength(1);
+      expect(panels()[0]).toContain(FINAL);
+      const recorded = store.meta.status_comment_hash;
+      expect(recorded).toEqual(expect.any(String));
+
+      // A comment on A is answered by an iteration, whose change is re-stacked
+      // onto B. The cascade re-opens the epic, which stamps the meta row, and
+      // writes the panel itself: B is updating.
+      await handler(completed('iter-1', { orchestration_sub_issue_id: 'A', orchestration_iteration: true }));
+      expect(panels()).toHaveLength(2);
+      expect(panels()[1]).toContain('— updating per');
+      expect(store.meta.updated_at).toEqual(expect.any(String));
+      expect(store.meta.status_comment_hash).toBe(recorded);
+
+      // The re-stack of B ends. No row and no link has changed: the settle
+      // renders the text of the first panel, and the comment shows another.
+      await handler(completed('restack-1', { orchestration_sub_issue_id: 'B', restack_predecessor_sub_issue_id: 'A' }));
+      expect(panels()).toHaveLength(3);
+      expect(panels()[2]).toBe(panels()[0]);
+    });
+
+    test('a panel that was posted anew as another comment is edited, although its text is the recorded one', async () => {
+      const store = orchestrationStore(lastChild);
+      await handler(completed('TA'));
+      expect(store.meta.status_comment_hash).toEqual(expect.any(String));
+      // A retry on Linear deletes the comment of the panel, posts the panel as
+      // a new one below its note and names that one on the meta row.
+      store.meta.status_comment_id = 'panel-2';
+
+      await handler(completed('TA'));
+      expect(panels()).toHaveLength(2);
+      expect(panels()[1]).toBe(panels()[0]);
+      expect(upsertStatusCommentMock.mock.calls[1][3]).toBe('panel-2');
+    });
+
+    describe('settles that wrote the panel at the same time', () => {
+      // With two texts (one settle read the rows while B was running, the other
+      // ends the epic) nothing says whose edit the comment shows, so neither
+      // hash may stand: the next settle writes the panel again. With one text
+      // the comment shows it either way. A third settle that is still on its
+      // way must meet what the two left, whatever it read.
+      const IN_PROGRESS = '🔄 **ABCA orchestration** · 1/2 complete';
+      const headings = () => panels().map((text) => text.split('\n')[0]);
+      const twoChildren = () => orchestrationStore([
+        { sub_issue_id: 'A', child_status: 'succeeded', child_task_id: 'TA' },
+        { sub_issue_id: 'B', child_status: 'released', child_task_id: 'TB' },
+      ]);
+      const row = (subIssueId: string, status: 'succeeded' | 'released' | 'blocked') => ({
+        orchestration_id: 'orch_1',
+        sub_issue_id: subIssueId,
+        parent_issue_ref: 'PARENT',
+        credentials_ref: 'WS',
+        repo: 'o/r',
+        depends_on: [],
+        child_status: status,
+        child_task_id: `T${subIssueId}`,
+        created_at: '2026-06-09T12:00:00.000Z',
+        updated_at: '2026-06-09T12:00:00.000Z',
+      });
+      /** Another settle, which read these rows and found nothing recorded. */
+      const settleOf = (...rows: Array<ReturnType<typeof row>>) => refreshPanelAndSettle(
+        'orch_1',
+        rows,
+        { credentials_ref: 'WS', parent_issue_ref: 'PARENT', status_comment_id: 'panel-1' },
+        new Date().toISOString(),
+      );
+      const settleWithB = (status: 'succeeded' | 'released' | 'blocked') => settleOf(row('A', 'succeeded'), row('B', status));
+      /** The next settles of the finished epic (a redelivery, the sweep): the first writes the final panel, once. */
+      const finalPanelIsWrittenAgainOnce = async () => {
+        const written = panels().length;
+        await handler(completed('TB'));
+        expect(panels()).toHaveLength(written + 1);
+        expect(panels()[written]).toContain(FINAL);
+        await handler(completed('TB'));
+        expect(panels()).toHaveLength(written + 1);
+      };
+
+      test('the older text lands while the other settle moves the parent to its final state → the final panel is written again', async () => {
+        // The settle that ends the epic records last, after the older text landed.
+        twoChildren();
+        transitionIssueStateMock.mockImplementationOnce(async () => {
+          await settleWithB('released');
+          return true;
+        });
+
+        await handler(completed('TB'));
+        expect(headings()).toEqual([FINAL, IN_PROGRESS]);
+        await finalPanelIsWrittenAgainOnce();
+      });
+
+      test('the edit of the older text is answered when the other settle has finished → the final panel is written again', async () => {
+        // The settle of the older rows records last.
+        twoChildren();
+        upsertStatusCommentMock.mockImplementationOnce(async () => {
+          await handler(completed('TB'));
+          return 'panel-1';
+        });
+
+        await settleWithB('released');
+        expect(headings()).toEqual([IN_PROGRESS, FINAL]); // in the order of the calls
+        await finalPanelIsWrittenAgainOnce();
+      });
+
+      test('both wrote the same text → the next settle leaves the comment alone', async () => {
+        // The sweep settles the finished epic in the moment in which the reconciler does.
+        twoChildren();
+        transitionIssueStateMock.mockImplementationOnce(async () => {
+          await settleWithB('succeeded');
+          return true;
+        });
+
+        await handler(completed('TB'));
+        expect(headings()).toEqual([FINAL, FINAL]);
+
+        await handler(completed('TB'));
+        expect(panels()).toHaveLength(2);
+      });
+
+      test('three settles that found nothing recorded, the one that ends the epic records last → the final panel is written again', async () => {
+        // The settle that ends the epic edits first. Two settles of older rows
+        // edit after it, and the second of them finds the record of the first:
+        // what it leaves in its place is not "nothing recorded".
+        twoChildren();
+        transitionIssueStateMock.mockImplementationOnce(async () => {
+          await settleWithB('released');
+          await settleWithB('blocked');
+          return true;
+        });
+
+        await handler(completed('TB'));
+        expect(headings()).toEqual([FINAL, IN_PROGRESS, IN_PROGRESS]);
+        await finalPanelIsWrittenAgainOnce();
+      });
+
+      test('a settle that read the task records before a link landed edits last and records first → the link is written again', async () => {
+        const link = { task_id: 'TA', pr_url: 'https://github.com/o/r/pull/7' };
+        const store = orchestrationStore(lastChild);
+        // The epic ends: the final panel, without a link, is written and recorded.
+        await handler(completed('TA'));
+        // The sweep read the meta row before that settle recorded its panel, and
+        // the task records before the link landed: it found nothing recorded and
+        // renders that text again. A second record of the task is settled
+        // meanwhile, with the link. The sweep edits after that settle, and
+        // records before it.
+        store.tasks.set('TA', link);
+        store.before(
+          (cmd) => cmd._type === 'Update' && String(cmd.input.UpdateExpression).startsWith('SET status_comment_hash'),
+          async () => {
+            store.tasks.delete('TA');
+            await settleOf(row('A', 'succeeded'));
+            store.tasks.set('TA', link);
+          },
+        );
+        await handler(completed('TA'));
+        expect(panels().map((text) => text.includes(link.pr_url))).toEqual([false, true, false]);
+
+        // The comment shows the panel without the link: the next settle writes the link again, once.
+        await handler(completed('TA'));
+        expect(panels()).toHaveLength(4);
+        expect(panels()[3]).toBe(panels()[1]);
+        await handler(completed('TA'));
+        expect(panels()).toHaveLength(4);
+      });
     });
   });
 });

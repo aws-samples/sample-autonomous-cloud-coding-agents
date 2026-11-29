@@ -1006,6 +1006,14 @@ export interface OrchestrationMeta {
    */
   readonly status_comment_id?: string;
   /**
+   * What the last settle wrote to the status comment: the hash it took of it,
+   * a dot, and a token that is new with every write of this attribute. A
+   * settle that would write the text of that hash again leaves the comment as
+   * it is. With nothing before the dot, settles wrote the comment at the same
+   * time and what it shows is not known.
+   */
+  readonly status_comment_hash?: string;
+  /**
    * The ``@bgagent retry`` comment that re-ran this epic, if one did.
    *
    * Recorded so the epic's next settle can move that comment's marker off the
@@ -1038,6 +1046,47 @@ export async function setStatusCommentId(
     UpdateExpression: 'SET status_comment_id = :cid',
     ExpressionAttributeValues: { ':cid': commentId },
   }));
+}
+
+/**
+ * Record what a settle wrote to the status comment: the hash it took of it,
+ * followed by a token that is new with every write of the record.
+ *
+ * ``seen`` is the record that settle read with the meta row. When another
+ * settle has written the record since, the two wrote the comment at the same
+ * time, and nothing says whose edit it shows: unless the record carries this
+ * hash, it is voided (no hash, a new token), so that the next settle writes
+ * the comment again. The record is never removed and never gets a value it
+ * had before, so a settle that is still on its way meets every write made
+ * after its read, whatever it read.
+ */
+export async function setStatusCommentHash(
+  ddb: DynamoDBDocumentClient,
+  tableName: string,
+  orchestrationId: string,
+  hash: string,
+  seen: string | undefined,
+): Promise<void> {
+  const key = { orchestration_id: orchestrationId, sub_issue_id: PARENT_META_SK };
+  const token = crypto.randomUUID();
+  try {
+    await ddb.send(new UpdateCommand({
+      TableName: tableName,
+      Key: key,
+      UpdateExpression: 'SET status_comment_hash = :record',
+      ConditionExpression: (seen === undefined ? 'attribute_not_exists(status_comment_hash)' : 'status_comment_hash = :seen')
+        + ' OR begins_with(status_comment_hash, :same)',
+      ExpressionAttributeValues: { ':record': `${hash}.${token}`, ':same': `${hash}.`, ...(seen !== undefined && { ':seen': seen }) },
+    }));
+  } catch (err) {
+    if ((err as { name?: string })?.name !== 'ConditionalCheckFailedException') throw err;
+    await ddb.send(new UpdateCommand({
+      TableName: tableName,
+      Key: key,
+      UpdateExpression: 'SET status_comment_hash = :record',
+      ExpressionAttributeValues: { ':record': `.${token}` },
+    }));
+  }
 }
 
 /**
@@ -1183,6 +1232,9 @@ export async function loadOrchestration(
     }),
     ...(metaItem.status_comment_id !== undefined && {
       status_comment_id: metaItem.status_comment_id as string,
+    }),
+    ...(metaItem.status_comment_hash !== undefined && {
+      status_comment_hash: metaItem.status_comment_hash as string,
     }),
     ...(metaItem.updated_at !== undefined && { updated_at: metaItem.updated_at as string }),
   };

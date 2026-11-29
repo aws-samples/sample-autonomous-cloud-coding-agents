@@ -27,6 +27,7 @@ import {
   renderEpicPanel,
   buildPanelRows,
   cascadeNodeLabel,
+  epicPanelBody,
   upsertEpicPanel,
   type EpicPanelRow,
 } from '../../../src/handlers/shared/orchestration-rollup';
@@ -199,6 +200,49 @@ describe('upsertEpicPanel — the maturing panel + parent-state mirror', () => {
       channel, parent, children: [row('a', 'succeeded')], inProgress: false, mirrorParentState: true,
     });
     expect(id).toEqual(lookupFound('cmt-1'));
+  });
+
+  test('skipCommentEdit leaves the comment as it is: no write, the id it was given, the parent mirrored all the same', async () => {
+    const id = await upsertEpicPanel({
+      channel,
+      parent,
+      statusCommentId: 'panel-1',
+      children: [row('a', 'succeeded')],
+      inProgress: false,
+      mirrorParentState: true,
+      skipCommentEdit: true,
+    });
+    expect(channel.upsertComment).not.toHaveBeenCalled();
+    expect(id).toEqual(lookupFound('panel-1'));
+    expect(channel.transitionState).toHaveBeenCalledWith(parent, 'in_review');
+    expect(channel.replaceIssueReaction).toHaveBeenCalledWith(parent, 'succeeded');
+  });
+
+  test('skipCommentEdit without a comment to keep posts the panel', async () => {
+    const id = await upsertEpicPanel({ channel, parent, children: [row('a', 'running')], skipCommentEdit: true });
+    expect(channel.upsertComment).toHaveBeenCalledTimes(1);
+    expect(id).toEqual(lookupFound('cmt-1'));
+  });
+
+  test('epicPanelBody is the text that upsertEpicPanel writes for the same parameters', async () => {
+    const params = {
+      channel,
+      parent,
+      children: [row('a', 'succeeded'), row('b', 'failed')],
+      prUrls: { a: 'https://github.com/o/r/pull/1' },
+      failureReasons: { b: 'Build/tests failed' },
+      combinedPrUrl: 'https://github.com/o/r/pull/9',
+      labelFilter: 'agent',
+    };
+    await upsertEpicPanel(params);
+    const [, written] = channel.upsertComment.mock.calls[0];
+    expect(epicPanelBody(params)).toBe(written);
+    // The text carries what the parameters hold, and the progress derived from the rows.
+    expect(written).toContain('⚠️ **ABCA orchestration finished with failures**');
+    expect(written).toContain('[PR](https://github.com/o/r/pull/1)');
+    expect(written).toContain('↳ Build/tests failed');
+    expect(written).toContain('https://github.com/o/r/pull/9');
+    expect(written).toContain('`agent` label');
   });
 });
 
