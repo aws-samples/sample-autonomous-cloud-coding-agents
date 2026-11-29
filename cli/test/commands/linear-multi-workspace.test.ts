@@ -416,6 +416,30 @@ describe('linear commands on a registry that already holds a workspace', () => {
       expect(invite.ttl).toBeGreaterThanOrEqual(before + day);
       expect(invite.ttl).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + day);
       expect(printed).toContain(`      bgagent linear link ${String(invite.linear_identity).slice('pending#'.length)}`);
+      // Written only where no invite is stored under the code.
+      expect(ddbSend.mock.calls.map(([cmd]) => cmd).find((cmd) => cmd instanceof PutCommand)?.input.ConditionExpression)
+        .toBe('attribute_not_exists(linear_identity)');
+    });
+
+    test.each([
+      [
+        'an invite is already stored under the code it drew, and asks to be run again',
+        { name: 'ConditionalCheckFailedException', message: 'The conditional request failed' },
+        'No invite was created: the code that was drawn is already held by another invite. Run the command again to draw a new code.',
+      ],
+      ['the write fails for another reason, which it reports as it is', { name: 'ThrottlingException', message: 'Rate exceeded' }, 'Rate exceeded'],
+    ])('prints no invite when %s', async (_why, failure, reported) => {
+      ddbSend.mockImplementation(async (cmd: unknown) => {
+        if (cmd instanceof PutCommand) throw Object.assign(new Error(failure.message), { name: failure.name });
+        return cmd instanceof ScanCommand ? scanRegistry(registry, cmd.input) : {};
+      });
+      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      try {
+        await expect(makeLinearCommand().parseAsync(['node', 'bgagent', 'invite-user', 'beta'])).rejects.toThrow(reported);
+        expect(logSpy.mock.calls.flat().join('\n')).not.toMatch(/Invite created|bgagent linear link/);
+      } finally {
+        logSpy.mockRestore();
+      }
     });
 
     test('still refuses a workspace that was removed, and sends it to `setup`', async () => {

@@ -35,7 +35,7 @@ import { Command } from 'commander';
 import { ApiClient } from '../api-client';
 import { cognitoSubFromSession } from '../auth';
 import { loadConfig } from '../config';
-import { CliError } from '../errors';
+import { CliError, unknownOptionByName } from '../errors';
 import { requireDeployedFeature } from '../feature-guard';
 import { formatJson } from '../format';
 import { generateInviteCode } from '../invite-code';
@@ -474,7 +474,7 @@ export function makeJiraCommand(): Command {
       .option('--region <region>', 'AWS region (defaults to configured region)')
       .option('--stack-name <name>', 'CloudFormation stack name', 'backgroundagent-dev')
       .option('--client-id <id>', 'Atlassian OAuth app Client ID (else prompted)')
-      .option('--client-secret <secret>', 'Atlassian OAuth app Client Secret (else prompted; prefer interactive)')
+      .configureOutput(unknownOptionByName)
       .option('--no-browser', 'Print the authorization URL instead of opening a browser (for SSH/headless)')
       .action(async (opts) => {
         const config = loadConfig();
@@ -504,7 +504,7 @@ export function makeJiraCommand(): Command {
         if (!clientId) {
           throw new CliError('Client ID is required.');
         }
-        const clientSecret = (opts.clientSecret ?? await promptSecret('Atlassian Client Secret: ')).trim();
+        const clientSecret = (await promptSecret('Atlassian Client Secret: ')).trim();
         if (!clientSecret) {
           throw new CliError('Client Secret is required.');
         }
@@ -733,7 +733,7 @@ export function makeJiraCommand(): Command {
       .description('Configure the dedicated Jira Forge app identity for outbound writes')
       .argument('<cloud-id>', 'Atlassian tenant cloudId (UUID)')
       .requiredOption('--proxy-url <url>', 'v2 URL from `forge webtrigger create`')
-      .option('--shared-secret <secret>', 'Forge BGAGENT_PROXY_SECRET (else prompted; prefer interactive)')
+      .configureOutput(unknownOptionByName)
       .option('--region <region>', 'AWS region (defaults to configured region)')
       .option('--stack-name <name>', 'CloudFormation stack name', 'backgroundagent-dev')
       .action(async (cloudId: string, opts) => {
@@ -765,9 +765,7 @@ export function makeJiraCommand(): Command {
           );
         }
 
-        const sharedSecret = (
-          opts.sharedSecret ?? await promptSecret('Forge BGAGENT_PROXY_SECRET: ')
-        ).trim();
+        const sharedSecret = (await promptSecret('Forge BGAGENT_PROXY_SECRET: ')).trim();
         if (sharedSecret.length < JIRA_APP_ACTOR_MIN_SECRET_LENGTH) {
           throw new CliError('Forge proxy shared secret must be at least 32 characters.');
         }

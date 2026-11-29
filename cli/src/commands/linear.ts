@@ -30,7 +30,7 @@ import { Command } from 'commander';
 import { ApiClient } from '../api-client';
 import { cognitoSubFromSession } from '../auth';
 import { loadConfig } from '../config';
-import { CliError } from '../errors';
+import { CliError, unknownOptionByName } from '../errors';
 import { requireDeployedFeature } from '../feature-guard';
 import { formatJson } from '../format';
 import { generateInviteCode } from '../invite-code';
@@ -1015,12 +1015,7 @@ export function makeLinearCommand(): Command {
       .option('--region <region>', 'AWS region (defaults to configured region)')
       .option('--stack-name <name>', 'CloudFormation stack name', 'backgroundagent-dev')
       .option('--client-id <id>', 'Linear OAuth app Client ID (else prompted)')
-      .option('--client-secret <secret>', 'Linear OAuth app Client Secret (else prompted; prefer interactive)')
-      .option(
-        '--webhook-secret <secret>',
-        'Webhook signing secret from the app\'s Webhooks section (else prompted; prefer interactive). '
-        + 'Pass an empty value to keep the secret already stored for this workspace.',
-      )
+      .configureOutput(unknownOptionByName)
       .option('--no-browser', 'Print the authorization URL instead of opening a browser (for SSH/headless)')
       .option('--no-actor-app', 'Drop actor=app from the OAuth flow (diagnostic: isolates whether agent-install is blocking)')
       .option('--no-force-consent', 'Omit prompt=consent (diagnostic: restores the pre-fix behaviour that dead-ends on an already-installed app)')
@@ -1029,7 +1024,7 @@ export function makeLinearCommand(): Command {
         'Finish a hosted consent: the authorization code shown on the consent page. Uses the PKCE '
         + 'verifier saved by the first run, so it must be the same machine and the same workspace.',
       )
-      // eslint-disable-next-line complexity -- predates the ceiling (93, down from 115 when it landed); must not grow
+      // eslint-disable-next-line complexity -- predates the ceiling (91, down from 115 when it landed); must not grow
       .action(async (slug: string, opts) => {
         assertWorkspaceSlug(slug);
         const config = loadConfig();
@@ -1063,7 +1058,7 @@ export function makeLinearCommand(): Command {
         if (!clientId) {
           throw new CliError('Client ID is required.');
         }
-        const clientSecret = (opts.clientSecret ?? await promptSecret('Linear Client Secret: ')).trim();
+        const clientSecret = (await promptSecret('Linear Client Secret: ')).trim();
         if (!clientSecret) {
           throw new CliError('Client Secret is required.');
         }
@@ -1114,9 +1109,7 @@ export function makeLinearCommand(): Command {
         const webhookSecretPrompt = holdsOwnWebhookSecret
           ? 'Webhook signing secret (Enter to keep the one already stored): '
           : 'Webhook signing secret (lin_wh_…, from the app\'s Webhooks section): ';
-        const suppliedWebhookSecret = (
-          (opts.webhookSecret as string | undefined) ?? await promptSecret(webhookSecretPrompt)
-        ).trim();
+        const suppliedWebhookSecret = (await promptSecret(webhookSecretPrompt)).trim();
         if (!suppliedWebhookSecret && !holdsOwnWebhookSecret) {
           // Nothing entered and nothing legitimate stored. Skipping here is what left
           // a workspace holding the stack-wide secret and 401ing on every delivery,
@@ -2387,6 +2380,8 @@ export function makeLinearCommand(): Command {
         const ttl = Math.floor(Date.now() / 1000) + 24 * 60 * 60;
         await ddb.send(new PutCommand({
           TableName: userMappingTable!,
+          // An invite already stored under the code that was drawn is kept as it is.
+          ConditionExpression: 'attribute_not_exists(linear_identity)',
           Item: {
             linear_identity: `pending#${code}`,
             status: 'pending',
@@ -2399,7 +2394,12 @@ export function makeLinearCommand(): Command {
             invited_by_platform_user_id: callerCognitoSub,
             ttl,
           },
-        }));
+        })).catch((err: unknown) => {
+          if ((err as { name?: string }).name === 'ConditionalCheckFailedException') {
+            throw new CliError('No invite was created: the code that was drawn is already held by another invite. Run the command again to draw a new code.');
+          }
+          throw err;
+        });
         console.log();
         console.log('✅ Invite created.');
         console.log();

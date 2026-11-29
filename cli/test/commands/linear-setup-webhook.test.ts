@@ -125,6 +125,14 @@ jest.mock('readline', () => ({
   }),
 }));
 
+// The masked prompts. `setup` asks for the app's Client Secret, then for the webhook signing
+// secret: each test queues what the operator types, in that order.
+const promptSecretMock = jest.fn();
+jest.mock('../../src/prompt-secret', () => ({
+  ...jest.requireActual('../../src/prompt-secret'),
+  promptSecret: (...args: unknown[]) => promptSecretMock(...args),
+}));
+
 // A syntactically-valid id_token whose payload carries a `sub` claim, so
 // cognitoSubFromSession() (JWT base64url decode) resolves without real creds.
 const FAKE_ID_TOKEN = `x.${Buffer.from(JSON.stringify({ sub: 'sub-abc' })).toString('base64url')}.y`;
@@ -163,6 +171,7 @@ describe('linear setup — second-workspace re-run preserves the per-workspace w
     exchangeAuthorizationCodeMock.mockReset();
     upsertLinearCredentialProviderMock.mockReset();
     beginVaultConsentMock.mockReset();
+    promptSecretMock.mockReset();
     smSend.mockReset();
     cfnSend.mockReset();
     ddbSend.mockReset();
@@ -233,11 +242,12 @@ describe('linear setup — second-workspace re-run preserves the per-workspace w
     const credSpy = jest.spyOn(configMod, 'loadCredentials').mockReturnValue(
       { id_token: FAKE_ID_TOKEN } as ReturnType<typeof configMod.loadCredentials>,
     );
+    // Enter at the signing-secret prompt.
+    promptSecretMock.mockResolvedValueOnce('csecret').mockResolvedValueOnce('');
     try {
       const program = makeLinearCommand();
       await expect(program.parseAsync([
-        'node', 'bgagent', 'setup', 'zzsecondws',
-        '--client-id', 'cid', '--client-secret', 'csecret', '--webhook-secret', '', '--no-browser',
+        'node', 'bgagent', 'setup', 'zzsecondws', '--client-id', 'cid', '--no-browser',
       ])).rejects.toThrow(/no webhook signing secret of its own/);
     } finally {
       cfgSpy.mockRestore();
@@ -285,14 +295,12 @@ describe('linear setup — second-workspace re-run preserves the per-workspace w
       const m = line.match(/[?&]state=([^&\s]+)/);
       if (m) capturedState = decodeURIComponent(m[1]);
     });
+    // Enter at the signing-secret prompt = keep the stored one, which is the PRESERVE
+    // path this test is about.
+    promptSecretMock.mockResolvedValueOnce('csecret').mockResolvedValueOnce('');
     try {
       const program = makeLinearCommand();
-      await program.parseAsync([
-        'node', 'bgagent', 'setup', 'demo',
-        // Empty webhook secret = keep the stored one, which is the PRESERVE path
-        // this test is about. Passed as a flag so the run stays non-interactive.
-        '--client-id', 'cid', '--client-secret', 'csecret', '--webhook-secret', '', '--no-browser',
-      ]);
+      await program.parseAsync(['node', 'bgagent', 'setup', 'demo', '--client-id', 'cid', '--no-browser']);
     } finally {
       cfgSpy.mockRestore();
       credSpy.mockRestore();
@@ -302,6 +310,11 @@ describe('linear setup — second-workspace re-run preserves the per-workspace w
     // Sanity: the wizard actually reached the OAuth callback (state captured).
     expect(capturedState).not.toBe('');
     expect(awaitOauthCallbackMock).toHaveBeenCalled();
+    // The two secrets were asked for at the masked prompts, and the second one offered Enter.
+    expect(promptSecretMock.mock.calls).toEqual([
+      ['Linear Client Secret: '],
+      ['Webhook signing secret (Enter to keep the one already stored): '],
+    ]);
 
     // Every per-workspace PutSecretValue payload must carry THIS workspace's
     // secret and NEVER the stack-wide other's — the #611 clobber regression.
@@ -375,12 +388,9 @@ describe('linear setup — second-workspace re-run preserves the per-workspace w
       const m = line.match(/[?&]state=([^&\s]+)/);
       if (m) capturedState = decodeURIComponent(m[1]);
     });
+    promptSecretMock.mockResolvedValueOnce('csecret').mockResolvedValueOnce('lin_wh_suppliedByOperator');
     try {
-      await makeLinearCommand().parseAsync([
-        'node', 'bgagent', 'setup', 'demo',
-        '--client-id', 'cid', '--client-secret', 'csecret',
-        '--webhook-secret', 'lin_wh_suppliedByOperator', '--no-browser',
-      ]);
+      await makeLinearCommand().parseAsync(['node', 'bgagent', 'setup', 'demo', '--client-id', 'cid', '--no-browser']);
     } finally {
       cfgSpy.mockRestore();
       credSpy.mockRestore();
@@ -451,12 +461,9 @@ describe('linear setup — second-workspace re-run preserves the per-workspace w
       const m = line.match(/[?&]state=([^&\s]+)/);
       if (m) capturedState = decodeURIComponent(m[1]);
     });
+    promptSecretMock.mockResolvedValueOnce('csecret').mockResolvedValueOnce('lin_wh_suppliedByOperator');
     try {
-      await makeLinearCommand().parseAsync([
-        'node', 'bgagent', 'setup', 'demo',
-        '--client-id', 'cid', '--client-secret', 'csecret',
-        '--webhook-secret', 'lin_wh_suppliedByOperator', '--no-browser',
-      ]);
+      await makeLinearCommand().parseAsync(['node', 'bgagent', 'setup', 'demo', '--client-id', 'cid', '--no-browser']);
     } finally {
       typed = [];
       if (stdinIsTTY) Object.defineProperty(process.stdin, 'isTTY', stdinIsTTY);
@@ -590,13 +597,10 @@ describe('linear setup — second-workspace re-run preserves the per-workspace w
       }
     }
 
-    /** `setup demo`, with the app's credentials and the signing secret given as flags. */
+    /** `setup demo`: the Client ID as a flag, the Client Secret and the signing secret typed at the masked prompts. */
     function runSetup(webhookSecret: string, ...more: string[]): Promise<void> {
-      return runLinear(
-        'setup', 'demo',
-        '--client-id', 'cid', '--client-secret', 'csecret', '--webhook-secret', webhookSecret, '--no-browser',
-        ...more,
-      );
+      promptSecretMock.mockResolvedValueOnce('csecret').mockResolvedValueOnce(webhookSecret);
+      return runLinear('setup', 'demo', '--client-id', 'cid', '--no-browser', ...more);
     }
 
     /** What the run sent that changes Secrets Manager or DynamoDB. */
@@ -750,12 +754,26 @@ describe('linear setup — second-workspace re-run preserves the per-workspace w
       expect(writes()).toEqual([]);
     });
 
-    test('and the help of --webhook-secret says what an empty value does: keep, not skip', () => {
-      const setup = makeLinearCommand().commands.find((c) => c.name() === 'setup');
-      const help = setup?.options.find((o) => o.long === '--webhook-secret')?.description;
+    test.each([
+      ['--client-secret', ' ', 'csecret'],
+      ['--client-secret', '=', 'csecret'],
+      ['--webhook-secret', ' ', 'lin_wh_suppliedByOperator'],
+      ['--webhook-secret', '=', 'lin_wh_suppliedByOperator'],
+      ['--webhook-secret', '=', "an=equals'sign,\na quote and a line break"],
+    ])('a secret given as `%s%s%j`, an option that `setup` does not take, naming the option alone', async (option, separator, value) => {
+      // Both secrets are asked for at the masked prompts. Commander ends the run on the option,
+      // before the command reads or asks for anything.
+      const linear = makeLinearCommand();
+      const written: string[] = [];
+      linear.commands.find((c) => c.name() === 'setup')!.exitOverride().configureOutput({ writeErr: (text) => { written.push(text); } });
 
-      expect(help).toMatch(/empty value to keep the secret already stored/);
-      expect(help).not.toMatch(/skip/);
+      await expect(linear.parseAsync([
+        'node', 'bgagent', 'setup', 'demo', '--client-id', 'cid', ...(separator === '=' ? [`${option}=${value}`] : [option, value]),
+      ])).rejects.toMatchObject({ code: 'commander.unknownOption' });
+      expect(written).toEqual([`error: unknown option '${option}'\n`]);
+      expect(cfnSend).not.toHaveBeenCalled();
+      expect(promptSecretMock).not.toHaveBeenCalled();
+      expect(writes()).toEqual([]);
     });
 
     test.each([
