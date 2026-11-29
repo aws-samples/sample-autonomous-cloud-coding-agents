@@ -2,7 +2,7 @@
 title: "Jira integration setup guide"
 ---
 
-Set up the ABCA Jira Cloud integration so that adding a label to a Jira issue triggers an autonomous task. After ABCA opens a pull request, reviewers can comment `@bgagent <instruction>` on the same Jira issue to request another iteration. A dedicated Forge app named `bgagent` writes progress comments and workflow transitions, while the human who triggered the task remains its platform owner.
+Set up the ABCA Jira Cloud integration so that adding a label to a Jira issue triggers an autonomous task. After ABCA opens a pull request, reviewers whose Jira account is linked can comment `@bgagent <instruction>` on the same Jira issue to request another iteration. A dedicated Forge app named `bgagent` writes progress comments and workflow transitions, while the human who triggered the task remains its platform owner.
 
 ## Prerequisites
 
@@ -30,7 +30,7 @@ A Jira-site admin configures two Atlassian identities with distinct responsibili
 - An **OAuth 2.0 (3LO) integration** reads inbound issue context and resolves human users. Atlassian 3LO acts on behalf of the person who authorized it, so it cannot provide a bot author for outbound writes.
 - A **Forge app** handles outbound comments and transitions through `api.asApp().requestJira(...)`. Jira attributes those actions to the app account named `bgagent`.
 
-The OAuth bundle and signed Forge proxy configuration are stored together in the per-tenant Secrets Manager secret (`bgagent-jira-oauth-<cloudId>`). When a user adds the trigger label, Jira fires a webhook to ABCA; the receiver verifies the `X-Hub-Signature` HMAC, dedupes, resolves the human task owner through `JiraUserMappingTable`, enriches the task with issue context, and creates a task. A later `@bgagent` comment runs `coding/pr-iteration-v1` against the issue's latest ABCA pull request. The human trigger attribution is unchanged by the outbound app identity.
+The OAuth bundle and signed Forge proxy configuration are stored together in the per-tenant Secrets Manager secret (`bgagent-jira-oauth-<cloudId>`). When a user adds the trigger label, Jira fires a webhook to ABCA; the receiver verifies the `X-Hub-Signature` HMAC, dedupes, resolves the human task owner through `JiraUserMappingTable`, enriches the task with issue context, and creates a task. A later `@bgagent` comment from a linked Jira account runs `coding/pr-iteration-v1` against the issue's latest ABCA pull request. The human trigger attribution is unchanged by the outbound app identity.
 
 **Tenant key.** Everything is indexed on `cloudId` — the Atlassian tenant UUID, *not* the site domain or name. Webhook payloads and the OAuth flow both surface `cloudId`; it is the join key across the project-mapping, user-mapping, and workspace-registry tables.
 
@@ -144,7 +144,7 @@ bgagent jira setup \
 
 This runs the OAuth 3LO dance:
 
-1. Prompts for the **Client ID** and **Client Secret** (or pass `--client-id` / `--client-secret`; prefer interactive so the secret stays off your shell history).
+1. Prompts for the **Client ID** and **Client Secret**. `--client-id` passes the ID as an option; the secret is typed at the masked prompt. When standard input is piped, each prompt of the run reads its next line, in the order asked.
 2. Opens your browser to Atlassian's consent screen. **Make sure your browser is signed into the right Atlassian site** before authorizing. (Use `--no-browser` on a headless/SSH box to print the URL instead.)
 3. After you Authorize, the browser redirects to a localhost page — that's expected.
 4. If your account can access multiple Atlassian sites, the CLI lists them and asks you to pick one. It records the selected site's `cloud_id` and `site_url`.
@@ -230,7 +230,7 @@ bgagent jira app-setup <cloud-id> \
   --stack-name "$STACK_NAME"
 ```
 
-Paste `BGAGENT_PROXY_SECRET` into the hidden prompt. The CLI sends an HMAC-signed identity probe and refuses to save unless Jira reports `accountType=app` and `/rest/api/3/serverInfo` identifies the selected tenant. It stores the proxy URL and secret on `bgagent-jira-oauth-<cloudId>` and non-secret identity metadata in `JiraWorkspaceRegistryTable`. Run `unset BGAGENT_PROXY_SECRET` after setup. The `--shared-secret` option is available for non-interactive automation, but exposes the value to local process inspection while the command runs.
+Paste `BGAGENT_PROXY_SECRET` into the hidden prompt. The CLI sends an HMAC-signed identity probe and refuses to save unless Jira reports `accountType=app` and `/rest/api/3/serverInfo` identifies the selected tenant. It stores the proxy URL and secret on `bgagent-jira-oauth-<cloudId>` and non-secret identity metadata in `JiraWorkspaceRegistryTable`. Run `unset BGAGENT_PROXY_SECRET` after setup. For non-interactive automation, pipe the value from the variable to the same command as one line, which the prompt then reads: `printf '%s\n' "$BGAGENT_PROXY_SECRET" | bgagent jira app-setup <cloud-id> --proxy-url <url> --region "$REGION" --stack-name "$STACK_NAME"`.
 
 The Forge app scopes authorize API families, but Jira project permissions still apply. Ensure the installed app has **Browse Projects**, **Add Comments**, and **Transition Issues** access in each mapped project.
 
@@ -350,7 +350,7 @@ The body must be verified as the *raw unparsed bytes* — never parsed-and-restr
 
 - **`jira:issue_created`** — triggers if the trigger label is already present on the new issue.
 - **`jira:issue_updated`** — triggers only if the label was **newly added** in this update. Jira reports label changes in `changelog.items[]` (`field: "labels"`, with `fromString` / `toString`), *not* by re-sending the full label list. The processor diffs the changelog rather than inspecting `issue.fields.labels`, so re-saving an issue that already has the label does not re-trigger.
-- **`comment_created`** — triggers only when the new comment contains a token-bounded `@bgagent` mention and the issue has a prior ABCA pull request.
+- **`comment_created`** — triggers only when the new comment contains a token-bounded `@bgagent` mention, the issue has a prior ABCA pull request, and the comment's author has a linked ABCA account.
 - All other event types get a silent `200`.
 - Issues outside active project mappings are always silent, even if they use the same label. This includes explicit `@bgagent` follow-ups after a project mapping is removed: offboarding ends all ABCA interaction for that project. Site-wide Jira activity must not cause ABCA comments in projects that were never onboarded or are no longer connected.
 
@@ -360,7 +360,7 @@ A `comment_created` webhook starts a PR iteration only when the comment contains
 
 ABCA resolves the Jira tenant and issue key to the newest prior task that actually opened a PR. Newer attempts without a PR do not hide an older valid PR target. If no ABCA PR exists, ABCA posts a clear comment and creates no task.
 
-When the comment author has linked their Jira and ABCA accounts, the iteration is attributed to that user. Otherwise, ABCA falls back to the original task owner so a useful reviewer request is not dropped. Comments without the mention, app-authored comments, and ABCA's own generated status comments are no-ops.
+The iteration belongs to the comment's author, whose Jira account must be linked to an ABCA user ([step 6](#6-link-your-jira-identity)). A comment from an account without an active link starts nothing: ABCA answers on the issue with the `bgagent jira invite-user <cloud-id> <account-id>` command for that account and asks to comment again once the link code is redeemed. Comments without the mention, app-authored comments, and ABCA's own generated status comments are no-ops.
 
 The acknowledgement is immediate after task admission and its Jira comment ID is stored on the iteration task. Eligible long-running iterations edit that comment with elapsed time; they do not add heartbeat comments. When the iteration finishes, fan-out owns the terminal edit for a standalone iteration and the orchestration reconciler owns it for a child iteration so dependent restacking remains ordered. Both replace the same comment with the outcome, cost, turns, duration, task ID, and PR link when available.
 
@@ -430,7 +430,7 @@ The receiver dedupes issue events on `{tenant}#{issueKey}#{webhookEvent}#{timest
 ## Usage
 
 - **Trigger a task**: add the trigger label to an issue in a mapped Jira project.
-- **Iterate on its PR**: comment `@bgagent <change>` on the Jira issue after ABCA has opened a PR.
+- **Iterate on its PR**: comment `@bgagent <change>` on the Jira issue, from a linked Jira account, after ABCA has opened a PR.
 - **Check status**: from the Jira issue (progress comments) or `bgagent list` / `bgagent status <task-id>`.
 - **Cancel**: `bgagent cancel <task-id>`. Removing the Jira label does not cancel a running task.
 
@@ -457,9 +457,9 @@ aws secretsmanager get-secret-value \
 
 ### Linking succeeds but a trigger says the Jira user is unlinked
 
-Jira attributes a trigger to the account in the webhook's `user.accountId`. That may differ from the issue reporter, creator, or the OAuth account ABCA uses to post comments. The name shown above an ABCA comment is therefore not proof that the same account triggered the event.
+Jira attributes a label trigger to the account in the webhook's `user.accountId`, and an `@bgagent` comment to the comment's author. That may differ from the issue reporter, creator, or the OAuth account ABCA uses to post comments. The name shown above an ABCA comment is therefore not proof that the same account triggered the event.
 
-Check the webhook-processor warning for `jira_account_id`, `jira_account_source`, and `jira_identity_lookup_key`. The failure comment on an onboarded, explicitly triggered issue also prints the selected account ID. Invite and link that exact account:
+Check the webhook-processor warning for `jira_account_id`, `jira_account_source`, and `jira_identity_lookup_key`; for an `@bgagent` comment the warning ends in `commenter has no linked platform user` and carries `jira_account_id`. The failure comment on an onboarded, explicitly triggered issue also prints the selected account ID. Invite and link that exact account:
 
 ```bash
 bgagent jira invite-user <cloud-id> <jira-account-id-from-the-log>

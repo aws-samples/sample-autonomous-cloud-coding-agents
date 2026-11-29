@@ -88,7 +88,7 @@ In your terminal:
 bgagent slack link <CODE>
 ```
 
-This one-time step connects your Slack identity to your ABCA (Cognito) account. The code expires in 10 minutes.
+This one-time step connects your Slack identity to your ABCA (Cognito) account. The code has ten characters and expires in 10 minutes.
 
 ### Step 7: Test it
 
@@ -121,9 +121,13 @@ For private submissions, DM Shoof directly:
 fix the login bug in org/repo#42
 ```
 
+Attachments in Slack (files, images, snippets) do not reach the agent. When Slack reports one on a mention or a direct message, that message starts no task, with or without text, and Shoof replies in the thread. To give the agent a file, use `bgagent submit --attachment <path-or-url>` from the CLI.
+
+Each mention or direct message starts a task of its own, and a later message is not added to a task that is already running. `bgagent nudge <task-id> "<message>"` does that from the CLI; the "Task submitted" message shows the task ID.
+
 ### Cancel a task
 
-Click the **Cancel Task** button in the thread while the agent is working.
+Click the **Cancel Task** button in the thread while the agent is working. The task is marked cancelled at once, and the orchestrator stops its compute when it next polls the task: polls are 30 seconds apart by default, and at most 300 where the repository sets `poll_interval_ms`.
 
 ### Get help
 
@@ -170,7 +174,11 @@ Click **Retry** — the first attempt times out due to Lambda cold start. The re
 
 ## Multi-workspace support
 
-The integration supports multiple Slack workspaces. Each workspace admin opens the OAuth install URL from `bgagent slack setup` output. Per-workspace bot tokens are stored separately. Users in each workspace link their accounts independently.
+The integration supports multiple Slack workspaces. The app that `bgagent slack setup` has you create can be installed only in the workspace it was created in. Other workspaces can install it once you activate public distribution for the app in Slack (**Manage Distribution → Activate Public Distribution** in the Slack App dashboard); each workspace admin then opens the OAuth install URL from `bgagent slack setup` output. Every workspace that completes the install is stored as an installation with its own bot token, which lets Shoof post there. What lets a person submit tasks is the account link ([Step 6](#step-6-link-your-account)); users in each workspace link their accounts independently.
+
+## Ending a person's account links
+
+`bgagent admin revoke-links <email-or-user-id>` ends a person's Slack, Linear and Jira account links, and `bgagent admin delete-user <email>` does the same before it deletes the person's ABCA account. Both run with operator AWS credentials, like the other `bgagent admin` commands. The links are marked revoked and kept. A revoked link stops working at once: Shoof answers that person's mentions, direct messages and **Cancel Task** clicks with "Your Slack account is not linked". Revoking ends a link and does not prevent a new one: a person who still has an ABCA account can link again with `/bgagent link`.
 
 ## Removing the integration
 
