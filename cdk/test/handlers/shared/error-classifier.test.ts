@@ -211,6 +211,7 @@ describe('classifyError', () => {
       expect(result.retryable).toBe(false);
       expect(result.errorClass).toBe(ErrorClass.SERVICE);
       expect(result.remedy).toContain('bgagent github set-token');
+      expect(result.remedy).toContain("without --repo when the error detail names the platform's token");
       expect(retryGuidance(result)).not.toMatch(/temporary infrastructure/i);
       // Only the 401: a 5xx in the same message is still GitHub being down.
       expect(isTransientError(classifyError(

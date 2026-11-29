@@ -297,7 +297,7 @@ const PATTERNS: readonly ErrorPattern[] = [
       category: ErrorCategory.AUTH,
       title: 'GitHub token rejected',
       description: 'GitHub answered 401 during pre-flight checks: the configured token is invalid, expired or revoked.',
-      remedy: 'Store a valid token (bgagent github set-token, with --repo <owner/repo> when the repository has its own token secret), then resubmit the task.',
+      remedy: 'Store a valid token with bgagent github set-token: without --repo when the error detail names the platform\'s token, else with --repo <owner/repo> when the repository has its own token secret. Then resubmit the task.',
       retryable: false,
       errorClass: ErrorClass.SERVICE,
     },
