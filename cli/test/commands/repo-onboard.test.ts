@@ -17,12 +17,19 @@
  *  SOFTWARE.
  */
 
+import { GetCallerIdentityCommand, STSClient } from '@aws-sdk/client-sts';
 import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { CliError } from '../../src/errors';
 import { RepoNotOnboardedError } from '../../src/repo-lookup';
 import { onboardRepo, offboardRepo, REMOVED_REPO_TTL_DAYS } from '../../src/repo-onboard';
 
 const ddbSend = jest.fn();
+const stsSend = jest.fn();
+
+jest.mock('@aws-sdk/client-sts', () => ({
+  ...jest.requireActual('@aws-sdk/client-sts'),
+  STSClient: jest.fn(() => ({ send: stsSend })),
+}));
 
 jest.mock('@aws-sdk/lib-dynamodb', () => {
   const actual = jest.requireActual('@aws-sdk/lib-dynamodb');
@@ -46,9 +53,11 @@ jest.mock('../../src/repo-lookup', () => {
   };
 });
 
-const BASE_SET = 'SET #status = :active, #updated_at = :now, #onboarded_at = if_not_exists(#onboarded_at, :now)';
-const BASE_NAMES = { '#status': 'status', '#updated_at': 'updated_at', '#onboarded_at': 'onboarded_at', '#ttl': 'ttl' };
-const BASE_VALUES = { ':active': 'active', ':now': expect.any(String) };
+/** The caller as STS names an assumed role; the account is the one of the AWS documentation. */
+const CALLER = 'arn:aws:sts::123456789012:assumed-role/Admin/alice';
+const BASE_SET = 'SET #status = :active, #updated_at = :now, #onboarded_at = if_not_exists(#onboarded_at, :now), #last_cli_change = :last_cli_change';
+const BASE_NAMES = { '#status': 'status', '#updated_at': 'updated_at', '#onboarded_at': 'onboarded_at', '#last_cli_change': 'last_cli_change', '#ttl': 'ttl' };
+const BASE_VALUES = { ':active': 'active', ':now': expect.any(String), ':last_cli_change': expect.any(Object) };
 
 /** DynamoDB refuses a placeholder that is used and not declared, and one that is declared and not used. */
 function expectDeclaredPlaceholders(command: unknown): void {
@@ -63,6 +72,8 @@ describe('repo onboard/offboard', () => {
   beforeEach(() => {
     ddbSend.mockReset();
     ddbSend.mockResolvedValue({ Attributes: { repo: 'acme/a', status: 'active' } });
+    stsSend.mockReset();
+    stsSend.mockResolvedValue({ Arn: CALLER });
   });
 
   afterEach(() => {
@@ -149,6 +160,7 @@ describe('repo onboard/offboard', () => {
     );
 
     expect(ddbSend).not.toHaveBeenCalled();
+    expect(stsSend).not.toHaveBeenCalled();
   });
 
   test.each(['lambda-microvm', 'lambda-microvm,ecs'])('inherits %s and probes availability without persisting a default pin', async computeTypes => {
@@ -222,13 +234,55 @@ describe('repo onboard/offboard', () => {
     expect(ttl).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + REMOVED_REPO_TTL_DAYS * 86400 + 5);
   });
 
-  test('onboardRepo with no option names only status, updated_at, onboarded_at and ttl', async () => {
+  test('onboardRepo with no option names only status, updated_at, onboarded_at, last_cli_change and ttl', async () => {
     await onboardRepo('us-east-1', 'RepoTable', 'acme/a');
 
     const update = ddbSend.mock.calls[0][0] as UpdateCommand;
     expect(update.input.UpdateExpression).toBe(`${BASE_SET} REMOVE #ttl`);
     expect(update.input.ExpressionAttributeNames).toEqual(BASE_NAMES);
     expect(update.input.ExpressionAttributeValues).toEqual(BASE_VALUES);
+    expect(update.input.ExpressionAttributeValues?.[':last_cli_change']).toStrictEqual({
+      by: CALLER, at: update.input.ExpressionAttributeValues?.[':now'], set: [], unset: [],
+    });
+  });
+
+  test('onboardRepo records the caller, the time of the write and exactly the settings it set and unset as last_cli_change', async () => {
+    await onboardRepo('us-east-1', 'RepoTable', 'acme/a', {
+      set: { max_turns: 150, model_id: undefined, cedar_policies: ['policy'] },
+      unset: ['build_command', 'mcp_servers', 'build_command'],
+    });
+
+    const values = (ddbSend.mock.calls[0][0] as UpdateCommand).input.ExpressionAttributeValues;
+    expect(values?.[':last_cli_change']).toStrictEqual({
+      by: CALLER, at: values?.[':now'], set: ['max_turns', 'cedar_policies'], unset: ['build_command', 'mcp_servers'],
+    });
+    // One call, through the client that carries the solution's user agent, in the region of the table.
+    expect(STSClient).toHaveBeenCalledWith({ region: 'us-east-1', customUserAgent: [['md/uksb-wt64nei4u6', 'cli']] });
+    expect(stsSend.mock.calls).toEqual([[expect.any(GetCallerIdentityCommand)]]);
+  });
+
+  test('offboardRepo records the caller, the time of the write and that it was an offboard as last_cli_change', async () => {
+    await offboardRepo('us-east-1', 'RepoTable', 'acme/a');
+
+    const update = ddbSend.mock.calls[0][0] as UpdateCommand;
+    expect(update.input.UpdateExpression).toBe('SET #status = :removed, #updated = :now, #ttl = :ttl, #last_cli_change = :last_cli_change');
+    expect(update.input.ExpressionAttributeNames?.['#last_cli_change']).toBe('last_cli_change');
+    expect(update.input.ExpressionAttributeValues?.[':last_cli_change']).toStrictEqual({
+      by: CALLER, at: update.input.ExpressionAttributeValues?.[':now'], set: [], unset: [], offboard: true,
+    });
+    expect(stsSend.mock.calls).toEqual([[expect.any(GetCallerIdentityCommand)]]);
+  });
+
+  test.each([
+    ['onboardRepo', 'STS fails', () => stsSend.mockRejectedValue(new Error('ExpiredToken')), 'ExpiredToken'],
+    ['onboardRepo', 'STS answers without an ARN', () => stsSend.mockResolvedValue({}), 'STS GetCallerIdentity returned no ARN.'],
+    ['offboardRepo', 'STS fails', () => stsSend.mockRejectedValue(new Error('ExpiredToken')), 'ExpiredToken'],
+    ['offboardRepo', 'STS answers without an ARN', () => stsSend.mockResolvedValue({}), 'STS GetCallerIdentity returned no ARN.'],
+  ])('%s writes nothing when %s', async (name, _case, arrange, message) => {
+    arrange();
+
+    await expect((name === 'onboardRepo' ? onboardRepo : offboardRepo)('us-east-1', 'RepoTable', 'acme/a')).rejects.toThrow(message);
+    expect(ddbSend).not.toHaveBeenCalled();
   });
 
   test('onboardRepo sets exactly the columns of set that have a value', async () => {
@@ -321,6 +375,36 @@ describe('repo onboard/offboard', () => {
     await expect(offboardRepo('us-east-1', 'RepoTable', 'not-a-repo'))
       .rejects.toBeInstanceOf(CliError);
     expect(ddbSend).not.toHaveBeenCalled();
+  });
+
+  test('offboardRepo does not read the row first: it sends one update on the condition that the row exists and returns the row as stored', async () => {
+    const { loadRepoConfig } = jest.requireMock('../../src/repo-lookup') as { loadRepoConfig: jest.Mock };
+    const retired = { repo: 'acme/a', status: 'removed', updated_at: '2026-11-28T00:00:00.000Z', ttl: 1800000000, build_command: 'make' };
+    ddbSend.mockResolvedValue({ Attributes: retired });
+
+    await expect(offboardRepo('us-east-1', 'RepoTable', 'acme/a')).resolves.toEqual(retired);
+
+    expect(loadRepoConfig).not.toHaveBeenCalled();
+    expect(ddbSend).toHaveBeenCalledTimes(1);
+    const update = ddbSend.mock.calls[0][0] as UpdateCommand;
+    expect(update.input.ConditionExpression).toBe('attribute_exists(repo)');
+    expect(update.input.ReturnValues).toBe('ALL_NEW');
+  });
+
+  test('offboardRepo of a repository without a row throws RepoNotOnboardedError', async () => {
+    ddbSend.mockRejectedValue(Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' }));
+
+    await expect(offboardRepo('us-east-1', 'RepoTable', 'acme/a')).rejects.toMatchObject({
+      name: 'RepoNotOnboardedError',
+      message: "Repository 'acme/a' is not onboarded. Register it with 'bgagent repo onboard acme/a' or a Blueprint.",
+    });
+  });
+
+  test('offboardRepo passes on any other failure of the update', async () => {
+    const throttled = Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' });
+    ddbSend.mockRejectedValue(throttled);
+
+    await expect(offboardRepo('us-east-1', 'RepoTable', 'acme/a')).rejects.toBe(throttled);
   });
 
   describe('stored rules and policy modules that a list given would drop', () => {

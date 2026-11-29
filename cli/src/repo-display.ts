@@ -26,7 +26,7 @@ import {
 import type { GithubTokenSecretSource } from './github-token';
 import { geoPrefixOf } from './model-id';
 import { redactSecretArn } from './operator-context';
-import { RepoConfigRow } from './repo-lookup';
+import { RepoCliChange, RepoConfigRow } from './repo-lookup';
 import { REPO_SETTINGS } from './repo-settings';
 
 export type FieldSource = 'blueprint' | 'platform';
@@ -87,6 +87,8 @@ export interface RepoConfigDisplay {
   readonly status: RepoConfigRow['status'];
   readonly onboarded_at?: string;
   readonly updated_at?: string;
+  /** The last change made with `repo onboard` or `repo offboard`, as the row holds it. A Blueprint's deploy records none. */
+  readonly last_cli_change?: RepoCliChange;
   readonly compute_deployment: ComputeDeploymentStatus;
   readonly compute_available: boolean;
   readonly configuration_error?: string;
@@ -162,6 +164,7 @@ export function formatRepoConfigForDisplay(
     status: config.status,
     onboarded_at: config.onboarded_at,
     updated_at: config.updated_at,
+    last_cli_change: config.last_cli_change,
     compute_deployment: describeComputeDeployment(platform.deployment),
     compute_available: compute.compute_available,
     configuration_error: compute.configuration_error,
@@ -194,12 +197,22 @@ function formatSourcedValue(value: string, source: FieldSource): string {
   return `(platform default) ${value}`;
 }
 
+/** When, by whom and with which command the CLI last changed the row, and the settings that command set and unset. */
+function formatCliChange(change: RepoCliChange): string {
+  const settings = [
+    ...(change.set.length > 0 ? [`set ${change.set.join(', ')}`] : []),
+    ...(change.unset.length > 0 ? [`unset ${change.unset.join(', ')}`] : []),
+  ].join('; ');
+  return `${change.at} by ${change.by} (repo ${change.offboard ? 'offboard' : 'onboard'}${settings && `: ${settings}`})`;
+}
+
 /** Text lines for ``repo show`` — omits unset optional customization fields. */
 export function buildRepoShowLines(display: RepoConfigDisplay): RepoShowLine[] {
   const lines: RepoShowLine[] = [
     { key: 'status', text: display.status },
     { key: 'onboarded_at', text: display.onboarded_at ?? '-' },
     { key: 'updated_at', text: display.updated_at ?? '-' },
+    ...(display.last_cli_change ? [{ key: 'last_cli_change', text: formatCliChange(display.last_cli_change) }] : []),
     {
       key: 'deployed_compute_types',
       text: display.compute_deployment.compute_types?.join(', ') ?? '(legacy additive deployment)',

@@ -91,22 +91,47 @@ describe('listRepoConfigs', () => {
     expect(ddbSend).toHaveBeenCalledTimes(2);
   });
 
-  test('leaves out a scanned row it cannot read and names it on stderr', async () => {
+  test('leaves out a scanned row it cannot read; its line on stderr names the row, the reason and the command that retires it, and nothing else of the row', async () => {
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
     try {
       ddbSend.mockResolvedValueOnce({
-        Items: [{ repo: 'acme/no-status' }, { repo: 'acme/a', status: 'active' }],
+        Items: [
+          { repo: 'acme/no-status', build_command: 'make release', cedar_policies: ['forbid (principal, action, resource);'] },
+          { repo: 'acme/a', status: 'active' },
+        ],
       });
 
       await expect(listRepoConfigs('us-east-1', 'RepoTable-dev')).resolves.toEqual([
         { repo: 'acme/a', status: 'active' },
       ]);
-      expect(warnSpy).toHaveBeenCalledTimes(1);
-      expect(warnSpy.mock.calls[0][0]).toMatch(/'acme\/no-status'.*not onboarded.*status in table 'RepoTable-dev'.*delete the item/);
+      expect(warnSpy.mock.calls).toEqual([[
+        "⚠ RepoTable row for 'acme/no-status' has unexpected status 'undefined' (expected one of active, removed). "
+        + "Skipping it; the API treats this repository as not onboarded. 'bgagent repo offboard acme/no-status' marks the record removed.",
+      ]]);
     } finally {
       warnSpy.mockRestore();
     }
   });
+
+  // Without a slash, with two, and with a character that a repository name cannot hold.
+  test.each(['acme-typo', 'acme/team/repo', 'acme/my repo'])(
+    "the line for a row it leaves out whose key is not of the form owner/repo ('%s') names the table to delete the item from, and no command",
+    async (key) => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
+      try {
+        ddbSend.mockResolvedValueOnce({ Items: [{ repo: key, build_command: 'make release' }] });
+
+        await expect(listRepoConfigs('us-east-1', 'RepoTable-dev')).resolves.toEqual([]);
+        expect(warnSpy.mock.calls).toEqual([[
+          `⚠ RepoTable row for '${key}' has unexpected status 'undefined' (expected one of active, removed). `
+          + 'Skipping it; the API treats this repository as not onboarded. '
+          + "Its key is not of the form owner/repo, so no bgagent command takes it: delete the item from table 'RepoTable-dev'.",
+        ]]);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    },
+  );
 });
 
 describe('repo command JSON output', () => {
@@ -259,6 +284,21 @@ describe('repo command JSON output', () => {
       const output = consoleSpy.mock.calls.map(call => call[0]).join('\n');
       expect(output).toContain(`(platform default) ${deployedDefault}`);
       expect(output).not.toContain(PLATFORM_REPO_DEFAULTS.model_id);
+    }
+  });
+
+  test.each(['text', 'json'])('repo show prints the last change made with the CLI in %s', async format => {
+    const change = { by: 'arn:aws:sts::123456789012:assumed-role/Admin/alice', at: '2026-11-28T10:00:00.000Z', set: ['max_turns'], unset: ['model_id'] };
+    ddbSend.mockResolvedValueOnce({ Item: { repo: 'acme/a', status: 'active', max_turns: 150, last_cli_change: change } });
+
+    await makeRepoCommand().parseAsync(['node', 'test', 'show', 'acme/a', '--region', 'us-east-1', '--output', format]);
+
+    if (format === 'json') {
+      expect(JSON.parse(consoleSpy.mock.calls[0][0] as string).last_cli_change).toEqual(change);
+    } else {
+      expect(consoleSpy.mock.calls.map(call => call[0])).toContain(
+        `last_cli_change              ${change.at} by ${change.by} (repo onboard: set max_turns; unset model_id)`,
+      );
     }
   });
 
@@ -459,8 +499,10 @@ describe('parseRepoConfigRow', () => {
     expect(row.status).toBe('active');
   });
 
-  test('throws on a non-string repo', () => {
-    expect(() => parseRepoConfigRow({ status: 'active' })).toThrow(CliError);
+  test('throws on a non-string repo, with an error that prints nothing of the row', () => {
+    const parse = () => parseRepoConfigRow({ status: 'active', build_command: 'make release' });
+    expect(parse).toThrow(CliError);
+    expect(parse).toThrow(/^RepoTable row is missing a string 'repo' key\.$/);
   });
 
   test('throws on an out-of-union status', () => {

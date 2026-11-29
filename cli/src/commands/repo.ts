@@ -332,14 +332,20 @@ export function makeRepoCommand(): Command {
         }
 
         const config = await offboardRepo(region, tableName, repoId);
+        const notes = [
+          'If a Blueprint declares this repository, the next CDK deploy activates it again, and it then stays active.',
+          'To stop it for good, remove its Blueprint.',
+        ];
 
         if (opts.output === 'json') {
-          console.log(JSON.stringify({ repo: redactRepoRow(config) }, null, 2));
+          console.log(JSON.stringify({ repo: redactRepoRow(config), notes }, null, 2));
           return;
         }
 
         console.log(`Repository '${repoId}' offboarded (status: ${config.status}).`);
-        console.log('Existing Blueprint constructs will re-activate this repo on the next CDK deploy.');
+        for (const note of notes) {
+          console.log(note);
+        }
       }),
   );
 

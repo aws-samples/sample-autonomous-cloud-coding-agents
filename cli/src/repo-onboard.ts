@@ -17,6 +17,7 @@
  *  SOFTWARE.
  */
 
+import { GetCallerIdentityCommand, STSClient } from '@aws-sdk/client-sts';
 import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { assertComputeSubstrateDeployed, defaultComputeType, type ComputeDeployment } from './compute-substrate';
 import { documentClient } from './dynamo-clients';
@@ -29,10 +30,12 @@ import {
   assertRepoFormat,
   loadRepoConfig,
   parseRepoConfigRow,
+  RepoCliChange,
   RepoConfigRow,
   RepoNotOnboardedError,
   RepoSettings,
 } from './repo-lookup';
+import { makeClient } from './ua';
 
 /** TTL (days) for soft-deleted repo rows — matches Blueprint construct. */
 export const REMOVED_REPO_TTL_DAYS = 30;
@@ -70,9 +73,17 @@ function ruleLine(rule: string): string {
   return `${rule.trim().split(/\r?\n/, 1)[0]}${ids.length > 0 ? ` (rule_id: ${ids.join(', ')})` : ''}`;
 }
 
+/** The ARN the AWS credentials resolve to: the `by` of `last_cli_change`. */
+async function callerArn(region: string): Promise<string> {
+  const { Arn } = await makeClient(STSClient, { region }).send(new GetCallerIdentityCommand({}));
+  if (!Arn) throw new CliError('STS GetCallerIdentity returned no ARN.');
+  return Arn;
+}
+
 /**
  * Register a repository in RepoTable, or change or re-activate its row (operator path).
- * The write names `status`, the two timestamps, `ttl` and the columns of `set` and `unset`; no other attribute changes.
+ * The write names `status`, the two timestamps, `last_cli_change`, `ttl` and the columns of `set` and `unset`; no other attribute changes.
+ * `last_cli_change` is the CLI's own record of its last change; a Blueprint's deploy does not name it, so it stays.
  */
 export async function onboardRepo(
   region: string,
@@ -142,11 +153,13 @@ export async function onboardRepo(
   }
 
   const written = Object.entries(set).filter(([, value]) => value !== undefined);
-  const named = ['status', 'updated_at', 'onboarded_at', 'ttl', ...written.map(([column]) => column), ...unset];
+  const change: RepoCliChange = { by: await callerArn(region), at: now, set: written.map(([column]) => column), unset };
+  const named = ['status', 'updated_at', 'onboarded_at', 'last_cli_change', 'ttl', ...written.map(([column]) => column), ...unset];
   const result = await ddb.send(new UpdateCommand({
     TableName: tableName,
     Key: { repo },
     UpdateExpression: 'SET #status = :active, #updated_at = :now, #onboarded_at = if_not_exists(#onboarded_at, :now)'
+      + ', #last_cli_change = :last_cli_change'
       + written.map(([column]) => `, #${column} = :${column}`).join('')
       + ' REMOVE #ttl'
       + unset.map((column) => `, #${column}`).join(''),
@@ -154,6 +167,7 @@ export async function onboardRepo(
     ExpressionAttributeValues: {
       ':active': 'active',
       ':now': now,
+      ':last_cli_change': change,
       ...Object.fromEntries(written.map(([column, value]) => [`:${column}`, value])),
     },
     ReturnValues: 'ALL_NEW',
@@ -162,34 +176,44 @@ export async function onboardRepo(
   return { config: parseRepoConfigRow(result.Attributes ?? {}), previous: existing };
 }
 
-/** Soft-delete a repository (Blueprint delete semantics). */
+/**
+ * Soft-delete a repository (Blueprint delete semantics).
+ * The row is not read first, so one whose `status` the CLI cannot read is retired as well.
+ */
 export async function offboardRepo(
   region: string,
   tableName: string,
   repo: string,
 ): Promise<RepoConfigRow> {
   assertRepoFormat(repo);
-  await loadRepoConfig(region, tableName, repo);
 
   const now = new Date().toISOString();
   const ttl = Math.floor(Date.now() / 1000) + REMOVED_REPO_TTL_DAYS * 86400;
   const ddb = documentClient(region);
+  const change: RepoCliChange = { by: await callerArn(region), at: now, set: [], unset: [], offboard: true };
 
-  await ddb.send(new UpdateCommand({
+  const result = await ddb.send(new UpdateCommand({
     TableName: tableName,
     Key: { repo },
-    UpdateExpression: 'SET #status = :removed, #updated = :now, #ttl = :ttl',
+    UpdateExpression: 'SET #status = :removed, #updated = :now, #ttl = :ttl, #last_cli_change = :last_cli_change',
+    // Without the condition the update would create a row for a repository that has none.
+    ConditionExpression: 'attribute_exists(repo)',
     ExpressionAttributeNames: {
       '#status': 'status',
       '#updated': 'updated_at',
       '#ttl': 'ttl',
+      '#last_cli_change': 'last_cli_change',
     },
     ExpressionAttributeValues: {
       ':removed': 'removed',
       ':now': now,
       ':ttl': ttl,
+      ':last_cli_change': change,
     },
-  }));
+    ReturnValues: 'ALL_NEW',
+  })).catch((err: unknown) => {
+    throw (err as { name?: string })?.name === 'ConditionalCheckFailedException' ? new RepoNotOnboardedError(repo) : err;
+  });
 
-  return loadRepoConfig(region, tableName, repo);
+  return parseRepoConfigRow(result.Attributes ?? {});
 }

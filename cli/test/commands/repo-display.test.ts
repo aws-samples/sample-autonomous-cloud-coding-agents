@@ -32,6 +32,7 @@ const PLATFORM = {
   githubTokenSecretArn: 'arn:aws:secretsmanager:us-east-1:123456789012:secret:GitHubTokenSecret-AbCdEf',
   bedrockGeoRegion: null,
 };
+const CALLER = 'arn:aws:sts::123456789012:assumed-role/Admin/alice';
 const BLUEPRINT_ARN = 'arn:aws:secretsmanager:us-east-1:123456789012:secret:AcmeRepoToken-XyZ123';
 /** The shipped default without its geography (no geography name holds a dot). */
 const BARE_DEFAULT_MODEL = PLATFORM_REPO_DEFAULTS.model_id.slice(PLATFORM_REPO_DEFAULTS.model_id.indexOf('.') + 1);
@@ -155,6 +156,15 @@ describe('formatRepoConfigForDisplay', () => {
       'arn:aws:secretsmanager:us-east-1:123456789012:secret:****-XyZ123',
     );
     expect(JSON.stringify(display)).not.toContain(BLUEPRINT_ARN);
+  });
+
+  test('carries the last change made with the CLI as the row holds it, and not among the overrides', () => {
+    const change = { by: CALLER, at: '2026-11-28T10:00:00.000Z', set: ['max_turns'], unset: ['model_id'] };
+    const display = formatRepoConfigForDisplay({ repo: 'acme/foo', status: 'active', max_turns: 150, last_cli_change: change }, PLATFORM);
+
+    // `repo show --output json` prints the display.
+    expect(JSON.parse(JSON.stringify(display)).last_cli_change).toEqual(change);
+    expect(display.blueprint_overrides).toEqual({ max_turns: 150 });
   });
 });
 
@@ -299,6 +309,30 @@ describe('buildRepoShowLines', () => {
     expect(text('skills')).toBeUndefined();
     const keys = lines.map((l) => l.key);
     expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  test.each([
+    ['an onboard that set and unset settings', { set: ['max_turns', 'cedar_policies'], unset: ['model_id'] }, '(repo onboard: set max_turns, cedar_policies; unset model_id)'],
+    ['an onboard that only unset a setting', { set: [], unset: ['model_id'] }, '(repo onboard: unset model_id)'],
+    ['an onboard that named no setting', { set: [], unset: [] }, '(repo onboard)'],
+    ['an offboard', { set: [], unset: [], offboard: true as const }, '(repo offboard)'],
+  ])('shows %s as the last change made with the CLI: when, by whom, the command and its settings', (_change, named, what) => {
+    const display = formatRepoConfigForDisplay(
+      { repo: 'acme/foo', status: 'active', last_cli_change: { by: CALLER, at: '2026-11-28T10:00:00.000Z', ...named } },
+      PLATFORM,
+    );
+    const lines = buildRepoShowLines(display);
+    const index = lines.findIndex((l) => l.key === 'last_cli_change');
+
+    expect(lines[index].text).toBe(`2026-11-28T10:00:00.000Z by ${CALLER} ${what}`);
+    expect(lines[index - 1].key).toBe('updated_at');
+  });
+
+  test('has no line and no JSON key for the last change made with the CLI when the row records none', () => {
+    const display = formatRepoConfigForDisplay({ repo: 'acme/foo', status: 'active' }, PLATFORM);
+
+    expect(buildRepoShowLines(display).map((l) => l.key)).not.toContain('last_cli_change');
+    expect(JSON.parse(JSON.stringify(display))).not.toHaveProperty('last_cli_change');
   });
 
   test('warns when platform stack output is missing', () => {

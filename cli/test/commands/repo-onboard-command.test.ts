@@ -436,6 +436,8 @@ describe('repo onboard/offboard commands', () => {
     ['--skill', ' ', emptyRefusal('--skill', 'skills')],
     ['--unset', 'nope', `--unset 'nope' is not a per-repo setting. Valid names: ${COLUMNS}.`],
     ['--unset', 'toString', "--unset 'toString' is not a per-repo setting."],
+    // The CLI's own record of its last change is no setting.
+    ['--unset', 'last_cli_change', `--unset 'last_cli_change' is not a per-repo setting. Valid names: ${COLUMNS}.`],
   ])('repo onboard refuses %s %p before it reads the stack', async (flag, value, message) => {
     await expect(makeRepoCommand().parseAsync(['node', 'test', 'onboard', 'acme/a', '--region', 'us-east-1', flag, value]))
       .rejects.toThrow(message);
@@ -579,5 +581,21 @@ describe('repo onboard/offboard commands', () => {
 
     expect(offboardRepo).toHaveBeenCalled();
     expect(consoleSpy.mock.calls[0][0]).toContain('offboarded');
+  });
+
+  test('repo offboard says what the next deploy of a Blueprint that declares the repository does, in the text and in the JSON output', async () => {
+    const notes = [
+      'If a Blueprint declares this repository, the next CDK deploy activates it again, and it then stays active.',
+      'To stop it for good, remove its Blueprint.',
+    ];
+    const offboard = ['node', 'test', 'offboard', 'acme/a', '--region', 'us-east-1'];
+
+    await makeRepoCommand().parseAsync(offboard);
+    expect(consoleSpy.mock.calls.map((c) => c[0])).toEqual(["Repository 'acme/a' offboarded (status: removed).", ...notes]);
+
+    consoleSpy.mockClear();
+    await makeRepoCommand().parseAsync([...offboard, '--output', 'json']);
+    expect(consoleSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(consoleSpy.mock.calls[0][0] as string)).toEqual({ repo: { repo: 'acme/a', status: 'removed' }, notes });
   });
 });
