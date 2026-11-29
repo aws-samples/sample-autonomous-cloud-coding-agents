@@ -282,3 +282,30 @@ export async function resolveCognitoUsername(
 
   return username;
 }
+
+/**
+ * The `sub` attribute of the user with this email: the platform user id that tasks and
+ * account links are recorded under. The Cognito `Username` is not always that value.
+ */
+export async function resolveCognitoSub(ctx: CognitoAdminContext, email: string): Promise<string> {
+  // The same guard of the Filter interpolation as in resolveCognitoUsername.
+  if (email.includes('"') || email.includes('\\')) {
+    throw new CliError(`Invalid email '${email}': contains a quote or backslash character.`);
+  }
+
+  const result = await cognitoClient(ctx.region).send(new ListUsersCommand({
+    UserPoolId: ctx.userPoolId,
+    Filter: `email = "${email}"`,
+    Limit: 1,
+  }));
+
+  const user = result.Users?.[0];
+  if (!user) {
+    throw new CliError(`User ${email} was not found in pool ${ctx.userPoolId}.`);
+  }
+  const sub = user.Attributes?.find((a) => a.Name === 'sub')?.Value;
+  if (!sub) {
+    throw new CliError(`User ${email} has no sub attribute in pool ${ctx.userPoolId}.`);
+  }
+  return sub;
+}

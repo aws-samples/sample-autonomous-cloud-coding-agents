@@ -27,6 +27,7 @@ import {
   listCognitoUsers,
   mapCognitoUser,
   resolveCognitoAdminContext,
+  resolveCognitoSub,
   resolveCognitoUsername,
   resolveUserEmailForDisplay,
 } from '../../src/cognito-admin';
@@ -216,6 +217,60 @@ describe('resolveCognitoUsername', () => {
 
     await expect(resolveCognitoUsername(client, 'pool', 'bad\\@example.com'))
       .rejects.toThrow(/quote or backslash/);
+    expect(cognitoSend).not.toHaveBeenCalled();
+  });
+});
+
+describe('resolveCognitoSub', () => {
+  const ctx = { region: 'us-east-1', userPoolId: 'pool', configureBundle: null };
+
+  beforeEach(() => {
+    cognitoSend.mockReset();
+  });
+
+  test('returns the sub attribute of a user whose Username is another value', async () => {
+    cognitoSend.mockResolvedValueOnce({
+      Users: [{
+        Username: 'you@example.com',
+        Attributes: [
+          { Name: 'email', Value: 'you@example.com' },
+          { Name: 'sub', Value: 'e4c80468-8051-7062-032c-01689f5711d3' },
+        ],
+      }],
+    });
+
+    await expect(resolveCognitoSub(ctx, 'you@example.com'))
+      .resolves.toBe('e4c80468-8051-7062-032c-01689f5711d3');
+    expect(cognitoSend).toHaveBeenCalledTimes(1);
+    expect(cognitoSend.mock.calls[0][0].input).toEqual({
+      UserPoolId: 'pool',
+      Filter: 'email = "you@example.com"',
+      Limit: 1,
+    });
+  });
+
+  test('throws a CliError when no user has the email', async () => {
+    cognitoSend.mockResolvedValueOnce({ Users: [] });
+
+    const failure = resolveCognitoSub(ctx, 'missing@example.com');
+    await expect(failure).rejects.toThrow(CliError);
+    await expect(failure).rejects.toThrow('User missing@example.com was not found in pool pool.');
+  });
+
+  test('throws a CliError for a user without a sub attribute', async () => {
+    cognitoSend.mockResolvedValueOnce({
+      Users: [{ Username: 'uuid-a', Attributes: [{ Name: 'email', Value: 'a@example.com' }] }],
+    });
+
+    const failure = resolveCognitoSub(ctx, 'a@example.com');
+    await expect(failure).rejects.toThrow(CliError);
+    await expect(failure).rejects.toThrow('User a@example.com has no sub attribute in pool pool.');
+  });
+
+  test.each(['bad"@example.com', 'bad\\@example.com'])('refuses the email %s before any call', async (email) => {
+    const failure = resolveCognitoSub(ctx, email);
+    await expect(failure).rejects.toThrow(CliError);
+    await expect(failure).rejects.toThrow(/quote or backslash/);
     expect(cognitoSend).not.toHaveBeenCalled();
   });
 });
