@@ -182,6 +182,35 @@ describe('buildApp — deferred migration settings', () => {
   });
 });
 
+describe('buildApp — operator console dev origins', () => {
+  test.each([
+    'https://console.example.com',
+    'https://localhost:5173',
+    'http://example.com:5173',
+    'http://localhost.example.com:5173',
+    'http://127000001:5173',
+    'http://example.com/http://localhost:5173',
+    'http://localhost:5173/',
+    '*',
+  ])('refuses an entry that is not an http loopback origin before resolving AWS inputs: %s', async origin => {
+    const lookup = jest.fn(okZones);
+    await expect(app({ describeAzs: lookup, appProps: { context: { operatorConsoleDevOrigins: origin } } }))
+      .rejects.toThrow(`Context 'operatorConsoleDevOrigins' does not take '${origin}'.`);
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('checks every entry of a list, and names the ones it refuses and the form it takes', async () => {
+    await expect(app({ appProps: { context: { operatorConsoleDevOrigins: 'http://localhost:5173, *,https://console.example.com' } } }))
+      .rejects.toThrow("Context 'operatorConsoleDevOrigins' does not take '*', 'https://console.example.com'. "
+        + 'It takes loopback origins only: http://localhost, http://127.0.0.1 or http://[::1], each with an optional port');
+  });
+
+  const LOOPBACK = ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://[::1]:5173'];
+  test.each([...LOOPBACK, LOOPBACK.join(','), 'http://localhost'])('accepts a loopback origin, alone or in a list: %s', async origins => {
+    await expect(app({ appProps: { context: { operatorConsoleDevOrigins: origins } } })).resolves.toBeInstanceOf(App);
+  });
+});
+
 describe('buildApp — compact template output', () => {
   // Read the emitted artifact: parsing with Template.fromStack loses indentation.
   // synthesis/deployment.test.ts owns byte budgets across the full profile product.

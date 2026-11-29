@@ -109,6 +109,18 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<App> {
     );
   }
   app.node.setContext(STACK_RESOURCE_LIMIT_CONTEXT, resourceLimit);
+  // `-c operatorConsoleDevOrigins=http://localhost:5173` lets a local `vite` sign in against this stack.
+  // The setting is for a dev server on the operator's own machine, so it takes loopback origins only.
+  const devOrigins = String(app.node.tryGetContext('operatorConsoleDevOrigins') ?? '')
+    .split(',').map((o) => o.trim()).filter(Boolean);
+  const refusedOrigins = devOrigins.filter((o) => !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$/.test(o));
+  if (refusedOrigins.length > 0) {
+    throw new Error(
+      `Context 'operatorConsoleDevOrigins' does not take ${refusedOrigins.map((o) => `'${o}'`).join(', ')}. `
+      + 'It takes loopback origins only: http://localhost, http://127.0.0.1 or http://[::1], '
+      + 'each with an optional port and nothing after it.',
+    );
+  }
 
   Aspects.of(app).add(new AwsSolutionsChecks());
 
@@ -179,9 +191,6 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<App> {
   // which a bare `mise //cdk:deploy` and existing pipelines do not pass.
   const consoleContext = app.node.tryGetContext('operatorConsole');
   const consoleEnabled = consoleContext === true || consoleContext === 'true';
-  // `-c operatorConsoleDevOrigins=http://localhost:5173` lets a local `vite` sign in against this stack.
-  const devOrigins = String(app.node.tryGetContext('operatorConsoleDevOrigins') ?? '')
-    .split(',').map((o) => o.trim()).filter(Boolean);
   const consoleStack = options.operatorConsoleAssetDirectory && consoleEnabled
     ? new OperatorConsoleStack(app, `${stackName}-console`, {
       env,
