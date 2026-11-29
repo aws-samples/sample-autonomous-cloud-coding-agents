@@ -469,7 +469,7 @@ export async function downloadScreenAndStoreLinearAttachments(
 
       // uploads.linear.app auth failures are terminal here: the caller already
       // resolved a fresh workspace token (resolveLinearOauthToken refreshes
-      // proactively within 60s of expiry), so a 401/403 means the signed URL
+      // ahead of expiry), so a 401/403 means the signed URL
       // itself is stale/invalid, not a refreshable token — fail closed.
       if (outcome.kind === 'auth') {
         throw new LinearAttachmentError(

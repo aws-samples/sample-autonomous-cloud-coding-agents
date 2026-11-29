@@ -39,7 +39,8 @@ const WS_ACME = 'ws-uuid-1';
 
 function makeStoredToken(overrides: Partial<StoredOauthToken> = {}): StoredOauthToken {
   const now = new Date();
-  const future = new Date(now.getTime() + 12 * 3600 * 1000);
+  // Well outside the 12-hour refresh margin: a test of the margin sets its own times.
+  const future = new Date(now.getTime() + 20 * 3600 * 1000);
   return {
     access_token: 'lin_oauth_default',
     refresh_token: 'lin_refresh_default',
@@ -55,6 +56,16 @@ function makeStoredToken(overrides: Partial<StoredOauthToken> = {}): StoredOauth
     ...overrides,
   };
 }
+
+/**
+ * Requests that reached the `fetchImpl` of {@link makeFakeClients}. A test that refreshes
+ * passes its own; the resolver turns a failed request into an answer, so a request that
+ * no test announced fails that test here instead.
+ */
+const unannouncedTokenRequests: unknown[] = [];
+afterEach(() => {
+  expect(unannouncedTokenRequests.splice(0)).toEqual([]);
+});
 
 function makeFakeClients(opts: {
   registryItem?: Partial<{
@@ -99,6 +110,10 @@ function makeFakeClients(opts: {
   return {
     dynamoDbClient: { send: ddbSend } as unknown as Opts['dynamoDbClient'],
     secretsManagerClient: { send: smSend } as unknown as Opts['secretsManagerClient'],
+    fetchImpl: (async (url: unknown) => {
+      unannouncedTokenRequests.push(url);
+      throw new Error('a test that refreshes passes its own fetchImpl');
+    }) as unknown as typeof fetch,
     ddbSend,
     smSend,
   };
@@ -794,7 +809,7 @@ describe('resolveLinearOauthToken', () => {
 describe('LINEAR_OAUTH_REFRESH=off: the stored token is used and never refreshed', () => {
   // LinearIntegration.grantFeedback sets the variable on a function it gives no write on the OAuth secrets.
   let saved: string | undefined;
-  /** Linear's token endpoint, which would grant a refresh. Only the last test may ask it for one. */
+  /** Linear's token endpoint, which would grant a refresh. Only the test without the variable may ask it for one. */
   let tokenEndpoint: jest.Mock;
 
   /** Resolves the token of a workspace whose stored one expires `secondsFromNow` from now. */
@@ -856,6 +871,242 @@ describe('LINEAR_OAUTH_REFRESH=off: the stored token is used and never refreshed
     expect(result?.accessToken).toBe('lin_oauth_new');
     expect(tokenEndpoint).toHaveBeenCalledTimes(1);
     expect(sentToSecretsManager).toEqual(['GetSecretValueCommand', 'PutSecretValueCommand']);
+  });
+
+  /** Resolves twice against one secret whose bundle another function replaces in between. */
+  async function resolveAroundAnotherFunctionsRefresh(hoursLeft: number, secondsBetween = 0) {
+    const secret = {
+      registryItem: { workspace_slug: 'acme', oauth_secret_arn: 'arn:secret:acme', status: 'active' },
+      storedToken: makeStoredToken({
+        access_token: 'lin_oauth_stored',
+        expires_at: new Date(Date.now() + hoursLeft * 3600 * 1000).toISOString(),
+        updated_at: new Date(Date.now() - 13 * 3600 * 1000).toISOString(),
+      }),
+    };
+    const options = { ...makeFakeClients(secret), fetchImpl: tokenEndpoint as unknown as typeof fetch };
+
+    const first = await resolveLinearOauthToken(WS_ACME, REGISTRY_TABLE, options);
+    secret.storedToken = makeStoredToken({ access_token: 'lin_oauth_stored_since' });
+    jest.spyOn(Date, 'now').mockReturnValue(Date.now() + secondsBetween * 1000);
+    const second = await resolveLinearOauthToken(WS_ACME, REGISTRY_TABLE, options);
+    return { first, second };
+  }
+
+  test('with 11 hours left no request is sent, and the next resolve returns a bundle stored in the meantime', async () => {
+    const { first, second } = await resolveAroundAnotherFunctionsRefresh(11);
+
+    expect(first?.accessToken).toBe('lin_oauth_stored');
+    expect(second?.accessToken).toBe('lin_oauth_stored_since');
+    expect(tokenEndpoint).not.toHaveBeenCalled();
+  });
+
+  test('a bundle kept with more than 12 hours left is not reused once less than 12 hours are left', async () => {
+    // 12 hours and 30 seconds left at the first resolve, 10 seconds less than 12 hours at the second.
+    const { first, second } = await resolveAroundAnotherFunctionsRefresh(12 + 30 / 3600, 40);
+
+    expect(first?.accessToken).toBe('lin_oauth_stored');
+    expect(second?.accessToken).toBe('lin_oauth_stored_since');
+  });
+});
+
+describe('a stored token with less than 12 hours left is refreshed ahead of its expiry', () => {
+  const SECRET_ARN = 'arn:secret:acme';
+  const registryItem = { workspace_slug: 'acme', oauth_secret_arn: SECRET_ARN, status: 'active' };
+  const hoursFromNow = (hours: number): string => new Date(Date.now() + hours * 3600 * 1000).toISOString();
+  /** A bundle whose token has `hoursLeft` left and that was written `writtenHoursAgo` ago. */
+  const storedBundle = (hoursLeft = 11, writtenHoursAgo = 13): StoredOauthToken => makeStoredToken({
+    access_token: 'lin_oauth_stored',
+    refresh_token: 'rt-stored',
+    expires_at: hoursFromNow(hoursLeft),
+    updated_at: hoursFromNow(-writtenHoursAgo),
+  });
+  /** Linear's token endpoint, granting a refresh. */
+  const granting = () => jest.fn().mockResolvedValue({
+    ok: true,
+    status: 200,
+    json: async () => ({ access_token: 'lin_oauth_new', expires_in: 86399, refresh_token: 'rt-new' }),
+  });
+  const sentToSecretsManager = (clients: { smSend: jest.Mock }): string[] =>
+    clients.smSend.mock.calls.map((c) => c[0].constructor.name);
+
+  beforeEach(() => _resetCachesForTesting());
+  afterEach(() => jest.restoreAllMocks());
+
+  test('one request is sent, and the rotated bundle is stored and returned', async () => {
+    const clients = makeFakeClients({ registryItem, storedToken: storedBundle() });
+    const tokenEndpoint = granting();
+
+    const result = await resolveLinearOauthToken(WS_ACME, REGISTRY_TABLE, {
+      ...clients,
+      fetchImpl: tokenEndpoint as unknown as typeof fetch,
+    });
+
+    expect(result?.accessToken).toBe('lin_oauth_new');
+    expect(tokenEndpoint).toHaveBeenCalledTimes(1);
+    expect(new URLSearchParams(tokenEndpoint.mock.calls[0][1].body as string).get('refresh_token')).toBe('rt-stored');
+    const puts = clients.smSend.mock.calls.filter((c) => c[0].constructor.name === 'PutSecretValueCommand');
+    expect(puts).toHaveLength(1);
+    expect(JSON.parse(puts[0][0].input.SecretString as string)).toMatchObject({
+      access_token: 'lin_oauth_new',
+      refresh_token: 'rt-new',
+    });
+  });
+
+  test('a bundle whose updated_at is not a date counts as old, and its token is refreshed', async () => {
+    const clients = makeFakeClients({ registryItem, storedToken: { ...storedBundle(), updated_at: 'not a date' } });
+    const tokenEndpoint = granting();
+
+    const result = await resolveLinearOauthToken(WS_ACME, REGISTRY_TABLE, {
+      ...clients,
+      fetchImpl: tokenEndpoint as unknown as typeof fetch,
+    });
+
+    expect(result?.accessToken).toBe('lin_oauth_new');
+    expect(tokenEndpoint).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    { state: '13 hours left: the bundle is kept for the next resolve', hoursLeft: 13, writtenHoursAgo: 13, secretReads: 1 },
+    { state: '11 hours left on a bundle written an hour ago: the next resolve reads the secret again', hoursLeft: 11, writtenHoursAgo: 1, secretReads: 2 },
+  ])('no request is sent with $state', async ({ hoursLeft, writtenHoursAgo, secretReads }) => {
+    const clients = makeFakeClients({ registryItem, storedToken: storedBundle(hoursLeft, writtenHoursAgo) });
+    const tokenEndpoint = granting();
+    const options = { ...clients, fetchImpl: tokenEndpoint as unknown as typeof fetch };
+
+    const first = await resolveLinearOauthToken(WS_ACME, REGISTRY_TABLE, options);
+    const second = await resolveLinearOauthToken(WS_ACME, REGISTRY_TABLE, options);
+
+    expect(first?.accessToken).toBe('lin_oauth_stored');
+    expect(second).toEqual(first);
+    expect(tokenEndpoint).not.toHaveBeenCalled();
+    expect(sentToSecretsManager(clients)).toEqual(Array(secretReads).fill('GetSecretValueCommand'));
+  });
+
+  test('when the token endpoint fails, the stored token is returned, one warning is written, and no request follows for a minute', async () => {
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+    const stored = storedBundle();
+    const clients = makeFakeClients({ registryItem, storedToken: stored });
+    const tokenEndpoint = jest.fn().mockRejectedValue(new Error('ECONNRESET'));
+    const options = { ...clients, fetchImpl: tokenEndpoint as unknown as typeof fetch };
+    const failedAt = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(failedAt);
+
+    const first = await resolveLinearOauthToken(WS_ACME, REGISTRY_TABLE, options);
+    clock.mockReturnValue(failedAt + 59_999);
+    const second = await resolveLinearOauthToken(WS_ACME, REGISTRY_TABLE, options);
+
+    expect(first?.accessToken).toBe('lin_oauth_stored');
+    expect(second).toEqual(first);
+    expect(tokenEndpoint).toHaveBeenCalledTimes(1);
+    // Nothing is stored, and the secret is read again in case another function refreshed.
+    expect(sentToSecretsManager(clients)).toEqual(['GetSecretValueCommand', 'GetSecretValueCommand']);
+    expect(warn.mock.calls).toEqual([[
+      'Linear OAuth token was not refreshed ahead of its expiry; using the stored token',
+      { secret_arn: SECRET_ARN, workspace_id: WS_ACME, expires_at: stored.expires_at },
+    ]]);
+
+    clock.mockReturnValue(failedAt + 60_000);
+    await resolveLinearOauthToken(WS_ACME, REGISTRY_TABLE, options);
+    expect(tokenEndpoint).toHaveBeenCalledTimes(2);
+  });
+
+  test('that minute does not hold back the refresh of a token that has entered its last 60 seconds', async () => {
+    // 90 seconds left when the endpoint fails, 50 seconds left at the next resolve.
+    const failedAt = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(failedAt);
+    const clients = makeFakeClients({ registryItem, storedToken: storedBundle(90 / 3600) });
+    const tokenEndpoint = granting().mockRejectedValueOnce(new Error('ECONNRESET'));
+    const options = { ...clients, fetchImpl: tokenEndpoint as unknown as typeof fetch };
+
+    const ahead = await resolveLinearOauthToken(WS_ACME, REGISTRY_TABLE, options);
+    clock.mockReturnValue(failedAt + 40_000);
+    const inTheLastMinute = await resolveLinearOauthToken(WS_ACME, REGISTRY_TABLE, options);
+
+    expect(ahead?.accessToken).toBe('lin_oauth_stored');
+    expect(inTheLastMinute?.accessToken).toBe('lin_oauth_new');
+  });
+
+  test('a refresh that failed for one workspace does not hold back the refresh of another', async () => {
+    const failing = jest.fn().mockRejectedValue(new Error('ECONNRESET'));
+    await resolveLinearOauthToken(WS_ACME, REGISTRY_TABLE, {
+      ...makeFakeClients({ registryItem, storedToken: storedBundle() }),
+      fetchImpl: failing as unknown as typeof fetch,
+    });
+    const other = makeFakeClients({
+      registryItem: { workspace_slug: 'other', oauth_secret_arn: 'arn:secret:other', status: 'active' },
+      storedToken: { ...storedBundle(), workspace_id: 'ws-uuid-2', workspace_slug: 'other' },
+    });
+    const tokenEndpoint = granting();
+
+    const result = await resolveLinearOauthToken('ws-uuid-2', REGISTRY_TABLE, {
+      ...other,
+      fetchImpl: tokenEndpoint as unknown as typeof fetch,
+    });
+
+    expect(failing).toHaveBeenCalledTimes(1);
+    expect(result?.accessToken).toBe('lin_oauth_new');
+    expect(tokenEndpoint).toHaveBeenCalledTimes(1);
+  });
+
+  test('when Linear rejects the refresh token and the secret still holds it, there is no token and the revocation is recorded once', async () => {
+    const clients = makeFakeClients({ registryItem, storedToken: storedBundle() });
+    const tokenEndpoint = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 400,
+      json: async () => ({ error: 'invalid_request', error_description: 'Refresh token revoked' }),
+    });
+    const recorder = jest.fn();
+
+    const result = await resolveLinearOauthToken(WS_ACME, REGISTRY_TABLE, {
+      ...clients,
+      fetchImpl: tokenEndpoint as unknown as typeof fetch,
+      onAuthorizationRevoked: recorder,
+    });
+
+    expect(result).toBeNull();
+    expect(tokenEndpoint).toHaveBeenCalledTimes(1);
+    expect(recorder).toHaveBeenCalledTimes(1);
+    expect(recorder).toHaveBeenCalledWith(expect.objectContaining({
+      linearWorkspaceId: WS_ACME,
+      source: 'secrets-manager-refresh',
+    }));
+  });
+
+  test('a rejected refresh token is asked about again at the next resolve: there is no token either time', async () => {
+    const clients = makeFakeClients({ registryItem, storedToken: storedBundle() });
+    const tokenEndpoint = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 400,
+      json: async () => ({ error: 'invalid_request', error_description: 'Refresh token revoked' }),
+    });
+    const options = { ...clients, fetchImpl: tokenEndpoint as unknown as typeof fetch };
+
+    const first = await resolveLinearOauthToken(WS_ACME, REGISTRY_TABLE, options);
+    const second = await resolveLinearOauthToken(WS_ACME, REGISTRY_TABLE, options);
+
+    expect([first, second]).toEqual([null, null]);
+    expect(tokenEndpoint).toHaveBeenCalledTimes(2);
+  });
+
+  test('when Linear rejects the refresh token and the secret holds a rotated bundle by then, that bundle is returned without a second request', async () => {
+    const secret = { registryItem, storedToken: storedBundle() };
+    const clients = makeFakeClients(secret);
+    const tokenEndpoint = jest.fn(async () => {
+      // Another function's refresh is stored before this request is answered.
+      secret.storedToken = makeStoredToken({ access_token: 'lin_oauth_rotated_elsewhere', refresh_token: 'rt-rotated-elsewhere' });
+      return { ok: false, status: 400, json: async () => ({ error: 'invalid_grant' }) };
+    });
+    const recorder = jest.fn();
+
+    const result = await resolveLinearOauthToken(WS_ACME, REGISTRY_TABLE, {
+      ...clients,
+      fetchImpl: tokenEndpoint as unknown as typeof fetch,
+      onAuthorizationRevoked: recorder,
+    });
+
+    expect(result?.accessToken).toBe('lin_oauth_rotated_elsewhere');
+    expect(tokenEndpoint).toHaveBeenCalledTimes(1);
+    expect(recorder).not.toHaveBeenCalled();
   });
 });
 

@@ -46,13 +46,18 @@ import { makeClient, makeDocClient } from './ua';
  *   1. Look up workspace registry table by `linearWorkspaceId` →
  *      `oauth_secret_arn`.
  *   2. Fetch the secret JSON via Secrets Manager.
- *   3. If `expires_at` is within 60s, refresh against Linear's
- *      `/oauth/token` (with stored `refresh_token`) and write the new
- *      JSON back to Secrets Manager.
+ *   3. If `expires_at` is less than 12 hours away, refresh against
+ *      Linear's `/oauth/token` (with stored `refresh_token`) and write the
+ *      new JSON back to Secrets Manager. Not where `LINEAR_OAUTH_REFRESH`
+ *      is `off`, and, until the token's last 60s, not while the JSON was
+ *      written less than 12 hours ago. A refresh that yields no token
+ *      leaves the stored one in use until its last 60s, unless Linear
+ *      rejected the refresh token.
  *   4. Return the access token.
  *
  * Both reads (registry row, secret value) are cached in-memory with a
- * short TTL so a hot Lambda doesn't hammer DDB / SM on every invocation.
+ * short TTL so a hot Lambda doesn't hammer DDB / SM on every invocation;
+ * the secret value only while its token has more than 12 hours left.
  */
 
 const LINEAR_TOKEN_ENDPOINT = 'https://api.linear.app/oauth/token';
@@ -61,8 +66,16 @@ const LINEAR_TOKEN_ENDPOINT = 'https://api.linear.app/oauth/token';
 const REGISTRY_CACHE_TTL_MS = 60_000;
 const SECRET_CACHE_TTL_MS = 60_000;
 
-/** Refresh threshold: refresh tokens with <60s remaining. */
+/** The last stretch of a token's life: inside it a function that may refresh hands out no stored token. */
 const REFRESH_THRESHOLD_SECONDS = 60;
+
+/**
+ * Refresh margin, 12 hours. A function that may refresh does so once the stored token
+ * has less than this left, so that one that may not ({@link LINEAR_OAUTH_REFRESH_ENV})
+ * rarely finds it expired: the margin outlasts the longest task. Inside it no cached
+ * bundle is reused, so every call sees a refresh that another function stored.
+ */
+const REFRESH_MARGIN_SECONDS = 43_200;
 
 /**
  * Time limit of one refresh request; without it a Linear that does not answer
@@ -71,6 +84,13 @@ const REFRESH_THRESHOLD_SECONDS = 60;
  * replacement credentials (https://linear.app/developers/oauth-2-0-authentication).
  */
 const REFRESH_TIMEOUT_MS = 10_000;
+
+/**
+ * How long this instance leaves a secret alone after a refresh ahead of the token's
+ * last {@link REFRESH_THRESHOLD_SECONDS} seconds yielded no token: a token endpoint that
+ * does not answer would otherwise add {@link REFRESH_TIMEOUT_MS} to every call.
+ */
+const EARLY_REFRESH_PAUSE_MS = 60_000;
 
 /**
  * Environment variable that `LinearIntegration.grantFeedback` sets to `off` on a function
@@ -280,6 +300,8 @@ const registryCache = new Map<string, CacheEntry<RegistryRow>>();
 const tokenCache = new Map<string, CacheEntry<StoredOauthToken>>();
 /** Access tokens the vault returned, by workspace id. */
 const vaultTokenCache = new Map<string, CacheEntry<string>>();
+/** When the pause after an early refresh without a token ends, by secret ARN. */
+const earlyRefreshPausedUntil = new Map<string, number>();
 
 /**
  * Drop cached values for a workspace. Used after a refresh so the next
@@ -607,7 +629,7 @@ export async function resolveLinearOauthToken(
   // ─── Step 2: Cached or fresh token JSON ──────────────────────────
   const cached = tokenCache.get(row.oauth_secret_arn);
   let token: StoredOauthToken;
-  if (cached && cached.expiresAt > Date.now() && !isTokenExpiring(cached.value.expires_at)) {
+  if (cached && cached.expiresAt > Date.now() && !isTokenExpiring(cached.value.expires_at, REFRESH_MARGIN_SECONDS)) {
     token = cached.value;
   } else {
     // Strict variant deliberately: a throttle must not read as a missing grant,
@@ -656,7 +678,7 @@ export async function resolveLinearOauthToken(
   }
 
   // ─── Step 3: Refresh if expiring ─────────────────────────────────
-  if (isTokenExpiring(token.expires_at)) {
+  if (isTokenExpiring(token.expires_at, REFRESH_MARGIN_SECONDS)) {
     // Pass the RESOLVED recorder (caller-supplied or env-gated default) so the
     // permanent-rejection branch inside the refresh can record + announce — as far
     // as the vault's answer lets that rejection count, see refreshRejectionRecorder.
@@ -665,14 +687,16 @@ export async function resolveLinearOauthToken(
       onAuthorizationRevoked: refreshRejectionRecorder(vaultAnswer, row.installed_at, recordRevocation),
     });
     if (!refreshed) {
-      // Refresh failed — return null so the caller can fall back to
-      // best-effort behaviour. Cache is already invalidated.
+      // No token to use. Either Linear rejected the refresh token, or the stored
+      // token could not be refreshed and is in its last 60 seconds or past them
+      // (where LINEAR_OAUTH_REFRESH is off: has expired). The caller falls back
+      // to best-effort behaviour.
       return null;
     }
     token = refreshed;
   } else {
-    // Cache only when not just-refreshed (just-refreshed value is already
-    // the freshest possible).
+    // Kept only outside the margin: inside it every call reads the secret, so
+    // none goes on using a token that another function's refresh replaced.
     tokenCache.set(row.oauth_secret_arn, { value: token, expiresAt: Date.now() + SECRET_CACHE_TTL_MS });
   }
 
@@ -1260,6 +1284,40 @@ async function refreshLinearToken(
     return null;
   }
 
+  // Ahead of its last 60 seconds the stored token is still good, so a refresh is early.
+  // It waits while the bundle was written less than the margin ago, so that a lifetime
+  // under the documented 24 hours does not make every call spend the single-use refresh
+  // token (an unreadable `updated_at` compares false and counts as old), and during the pause.
+  const early = !isTokenExpiring(current.expires_at);
+  const writtenRecently = Date.now() - Date.parse(current.updated_at) < REFRESH_MARGIN_SECONDS * 1000;
+  const paused = (earlyRefreshPausedUntil.get(secretArn) ?? 0) > Date.now();
+  if (early && (writtenRecently || paused)) return current;
+
+  const refreshed = await tryRefresh(current, sm, secretArn, options);
+  if (refreshed === 'rejected') return null;
+  if (refreshed) return refreshed;
+  if (!early) return null;
+  // An early refresh without a token costs no feedback: the stored one is used.
+  earlyRefreshPausedUntil.set(secretArn, Date.now() + EARLY_REFRESH_PAUSE_MS);
+  logger.warn('Linear OAuth token was not refreshed ahead of its expiry; using the stored token', {
+    secret_arn: secretArn,
+    workspace_id: current.workspace_id,
+    expires_at: current.expires_at,
+  });
+  return current;
+}
+
+/**
+ * One refresh of the stored grant, with a second look at the secret when Linear rejects
+ * the refresh token. `'rejected'` when the secret still holds that refresh token, so
+ * Linear refused the grant itself; null for any other refresh that yielded no token.
+ */
+async function tryRefresh(
+  current: StoredOauthToken,
+  sm: SecretsManagerClient,
+  secretArn: string,
+  options: ResolverOptions,
+): Promise<StoredOauthToken | 'rejected' | null> {
   // First attempt with whatever refresh_token we have.
   const first = await tryRefreshOnce(current, sm, secretArn, options);
   if (first.kind === 'success') return first.token;
@@ -1315,7 +1373,7 @@ async function refreshLinearToken(
       }
     }
     invalidateLinearOauthCache(current.workspace_id, secretArn);
-    return null;
+    return 'rejected';
   }
 
   // Another caller rotated the token. If the freshly-read token is
@@ -1528,4 +1586,5 @@ export function _resetCachesForTesting(): void {
   registryCache.clear();
   tokenCache.clear();
   vaultTokenCache.clear();
+  earlyRefreshPausedUntil.clear();
 }
