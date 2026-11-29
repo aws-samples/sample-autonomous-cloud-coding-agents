@@ -35,6 +35,7 @@ import {
   lookupLinearProjectMapping,
   vaultMetadata,
   workspaceDeliversAgentSessions,
+  type LinearProjectMapping,
 } from './shared/linear-channel-metadata';
 import { readStartClaim, releaseStartClaim } from './shared/linear-console';
 import {
@@ -59,6 +60,7 @@ import {
 import { resolveLinearOauthToken, resolveSoleActiveLinearWorkspace } from './shared/linear-oauth-resolver';
 import { fetchIssueParentId } from './shared/linear-subissue-fetch';
 import { lookupTaskByLinearIssue } from './shared/linear-task-by-issue';
+import { scanActiveLinearWorkspaces } from './shared/linear-verify';
 import { logger } from './shared/logger';
 import { type LookupResult, LOOKUP_ABSENT, isLookupFailure, lookupFailed, lookupFound, lookupValueOr } from './shared/lookup-result';
 import { type Channel, type IssueRef } from './shared/orchestration-channel';
@@ -743,6 +745,41 @@ async function safeReportIssueFailure(
   }
 }
 
+/** An active mapping that records no workspace: a row written before owners were recorded. */
+function recordsNoOwner(mapping: LinearProjectMapping): boolean {
+  return mapping.kind === 'mapped' && !mapping.ownerVerified;
+}
+
+/**
+ * For an issue that carries the trigger label. A mapping that records no workspace is
+ * served while one workspace is active. With more than one, nothing ties the project to
+ * the workspace of the delivery: this says so on the issue and answers `true`, and the
+ * caller creates nothing.
+ *
+ * The count is read here, after the label gate, so an unlabelled issue costs no scan. It
+ * is not cached, and a registry that cannot be read throws, so the invocation is retried.
+ */
+async function refuseUnownedMapping(
+  mapping: LinearProjectMapping,
+  issueId: string,
+  projectId: string,
+  workspaceId: string | undefined,
+): Promise<boolean> {
+  if (!recordsNoOwner(mapping)) return false;
+  if (await scanActiveLinearWorkspaces(WORKSPACE_REGISTRY_TABLE) <= 1) return false;
+  logger.warn('Linear project mapping records no owning workspace and more than one workspace is active — creating no task', {
+    issue_id: issueId,
+    linear_project_id: projectId,
+    event_workspace_id: workspaceId,
+  });
+  await safeReportIssueFailure(
+    issueId,
+    workspaceId,
+    "❌ This Linear project's ABCA mapping doesn't record which Linear workspace it belongs to, so I can't start a task from it. An admin can fix that by onboarding the project again with `bgagent linear onboard-project <project-uuid> --repo <owner>/<repo> --label <trigger>`; then re-apply the label.",
+  );
+  return true;
+}
+
 /** Shape of Linear `Issue` webhook payloads we care about. Undocumented fields are tolerated. */
 interface LinearIssueEvent {
   readonly action: 'create' | 'update' | 'remove' | string;
@@ -937,12 +974,11 @@ export async function handler(event: ProcessorEvent): Promise<void> {
     return;
   }
   const mappingItem = mapping.kind === 'mapped' ? mapping.item : undefined;
-  if (mapping.kind === 'mapped' && !mapping.ownerVerified) {
-    // Allowed for now: rows written before the owning workspace was recorded have
-    // nothing to check against, and rejecting them would break working installs on
-    // deploy. Re-running `bgagent linear onboard-project` records the owner, and
-    // `bgagent platform doctor` reports what is left (failing once more than one
-    // workspace is active), which is what makes it safe to turn this into a rejection later.
+  if (recordsNoOwner(mapping)) {
+    // A row written before the owning workspace was recorded has nothing to check the
+    // delivery against. It is served while one workspace is active; with more, the
+    // trigger label is refused below. Re-running `bgagent linear onboard-project`
+    // records the owner, and `bgagent platform doctor` reports what is left.
     logger.warn('Linear project mapping records no owning workspace — cannot verify the tenant', {
       issue_id: issue.id,
       linear_project_id: projectId,
@@ -1053,6 +1089,7 @@ export async function handler(event: ProcessorEvent): Promise<void> {
     );
     return;
   }
+  if (await refuseUnownedMapping(mapping, issue.id, projectId, payload.organizationId)) return;
   const repo = mappingItem.repo as string;
 
   // Resolve the actor → platform user. Fall back to creator if the actor is missing

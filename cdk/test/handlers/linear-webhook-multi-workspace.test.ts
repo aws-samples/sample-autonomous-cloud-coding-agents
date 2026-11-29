@@ -49,6 +49,7 @@ jest.mock('@aws-sdk/lib-dynamodb', () => ({
   PutCommand: jest.fn((input: unknown) => ({ _type: 'Put', input })),
   DeleteCommand: jest.fn((input: unknown) => ({ _type: 'Delete', input })),
   GetCommand: jest.fn((input: unknown) => ({ _type: 'Get', input })),
+  ScanCommand: jest.fn((input: unknown) => ({ _type: 'Scan', input })),
 }));
 
 const lambdaSend = jest.fn();
@@ -70,7 +71,7 @@ process.env.LINEAR_WORKSPACE_REGISTRY_TABLE_NAME = 'LinearWorkspaceRegistry';
 
 import { handler } from '../../src/handlers/linear-webhook';
 import { invalidateLinearOauthCache } from '../../src/handlers/shared/linear-oauth-resolver';
-import { invalidateLinearSecretCache } from '../../src/handlers/shared/linear-verify';
+import { _resetActiveWorkspaceCountCache, invalidateLinearSecretCache } from '../../src/handlers/shared/linear-verify';
 
 const STACK_WIDE_SECRET = 'lin_wh_stackwide_AAAAAAAAAAAAAAAAAA';
 const WORKSPACE_A_SECRET = 'lin_wh_workspaceA_BBBBBBBBBBBBBBBBBB';
@@ -167,6 +168,7 @@ function configureSecretsManager(secrets: Record<string, string | object>) {
 /**
  * Wire DDB to return registry rows by `linear_workspace_id`.
  * Workspaces not listed return `Item: undefined` (registry miss).
+ * A Scan, which counts the active workspaces, returns the same rows.
  */
 function configureRegistry(rows: Record<string, { oauth_secret_arn: string; status: string; workspace_slug: string }>) {
   ddbSend.mockImplementation((cmd: { _type?: string; input: Record<string, unknown> }) => {
@@ -175,6 +177,9 @@ function configureRegistry(rows: Record<string, { oauth_secret_arn: string; stat
       const workspaceId = key?.linear_workspace_id;
       const item = workspaceId ? rows[workspaceId] : undefined;
       return Promise.resolve(item ? { Item: { linear_workspace_id: workspaceId, ...item } } : { Item: undefined });
+    }
+    if (cmd._type === 'Scan') {
+      return Promise.resolve({ Items: Object.entries(rows).map(([id, row]) => ({ linear_workspace_id: id, ...row })) });
     }
     if (cmd._type === 'Put') {
       // Dedup PutItem — succeed.
@@ -193,6 +198,7 @@ describe('linear-webhook handler — multi-workspace signature verification', ()
     smSend.mockReset();
     lambdaSend.mockReset();
     invalidateLinearSecretCache(process.env.LINEAR_WEBHOOK_SECRET_ARN!);
+    _resetActiveWorkspaceCountCache();
     invalidateLinearOauthCache(WORKSPACE_A_ID, WORKSPACE_A_SECRET_ARN);
     invalidateLinearOauthCache(WORKSPACE_B_ID, WORKSPACE_B_SECRET_ARN);
     lambdaSend.mockResolvedValue({});

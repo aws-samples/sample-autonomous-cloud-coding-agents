@@ -68,6 +68,8 @@ const mockTables = new Map<string, Map<string, Item>>();
 const mockSecrets = new Map<string, string>();
 const mockInvokes: Array<{ FunctionName: string; payload: Record<string, unknown> }> = [];
 const mockLogs: Array<{ level: string; message: string; ctx?: Record<string, unknown> }> = [];
+/** While set, a Scan of the registry fails, as when DynamoDB throttles it. */
+let mockRegistryScanFails = false;
 
 function table(name: string): Map<string, Item> {
   if (!mockTables.has(name)) mockTables.set(name, new Map());
@@ -119,6 +121,7 @@ const mockDdbSend = jest.fn(async (cmd: { _type: string; input: Item }) => {
       t.delete(keyFor(tn, input.Key as Item));
       return {};
     case 'Scan':
+      if (mockRegistryScanFails && tn === TABLE.registry) throw new Error('ProvisionedThroughputExceededException');
       return { Items: [...t.values()].map((i) => ({ ...i })) };
     case 'Query': {
       let items = [...t.values()].filter(keyMatcher(input.KeyConditionExpression as string, values, names));
@@ -465,6 +468,7 @@ beforeEach(() => {
   mockSecrets.clear();
   mockInvokes.length = 0;
   mockLogs.length = 0;
+  mockRegistryScanFails = false;
   mockParentOf.clear();
   for (const fn of Object.values(mockFeedback)) fn.mockClear();
   invalidateLinearSecretCache(STACK_WIDE_ARN);
@@ -571,12 +575,32 @@ describe('several workspaces: the signature must attest the workspace', () => {
     expectNoTask(o);
   });
 
-  test('a project mapped before owners were recorded is still served (reported by platform doctor)', async () => {
-    // Pins the documented back-compat behaviour so a change to it is deliberate.
+  test('a project mapped before owners were recorded creates nothing, and the issue is told to onboard it again', async () => {
     mapProject('proj-legacy', 'org-legacy/repo', null);
     const o = await deliver(issueEvent(T.A.id, 'proj-legacy', T.A.actor), T.A.secret!);
-    expect(o.tasks).toHaveLength(1);
-    expect(o.warnings).toContain('Linear project mapping records no owning workspace — cannot verify the tenant');
+    expectNoTask(o);
+    expect(o.status).toBe(200);
+    expect(o.warnings).toContain('Linear project mapping records no owning workspace and more than one workspace is active — creating no task');
+    expect(mockFeedback.reportIssueFailure).toHaveBeenCalledTimes(1);
+    const [, , message] = mockFeedback.reportIssueFailure.mock.calls[0] as unknown as [unknown, string, string];
+    expect(message).toContain('bgagent linear onboard-project');
+    expect(message).not.toContain('org-legacy/repo');
+  });
+
+  test('...and without the trigger label the same project stays silent', async () => {
+    mapProject('proj-legacy', 'org-legacy/repo', null);
+    const o = await deliver(issueEvent(T.A.id, 'proj-legacy', T.A.actor).replace('"bgagent"', '"other"'), T.A.secret!);
+    expectNoTask(o);
+    expectNoLinearWrites();
+  });
+
+  test('...and while the registry cannot be counted the processor fails the delivery, with no task and no reply', async () => {
+    mapProject('proj-legacy', 'org-legacy/repo', null);
+    mockRegistryScanFails = true;
+    await expect(deliver(issueEvent(T.A.id, 'proj-legacy', T.A.actor), T.A.secret!))
+      .rejects.toThrow('ProvisionedThroughputExceededException');
+    expect(table(TABLE.tasks).size).toBe(0);
+    expectNoLinearWrites();
   });
 
   test('a revoked workspace is refused even with its own secret', async () => {
@@ -645,12 +669,43 @@ describe('one workspace: the stack-wide secret binds to it, never to the body', 
     expect(o.status).toBe(401);
   });
 
+  test('a project mapped before owners were recorded is still served while there is only one workspace', async () => {
+    mapProject('proj-legacy', 'org-legacy/repo', null);
+    const o = await deliver(issueEvent(T.C.id, 'proj-legacy', T.C.actor), STACK_WIDE_SECRET);
+    expect(o.tasks).toHaveLength(1);
+    expect(o.tasks[0].repo).toBe('org-legacy/repo');
+    expect(o.warnings).toContain('Linear project mapping records no owning workspace — cannot verify the tenant');
+  });
+
+  test('...and stops being served by the first delivery after a second workspace is onboarded', async () => {
+    mapProject('proj-legacy', 'org-legacy/repo', null);
+    // Warm the receiver's count cache at 1.
+    await deliver(issueEvent(T.C.id, T.C.project, T.C.actor), STACK_WIDE_SECRET);
+    onboard(T.A);
+    // A signs with its own, recorded secret, so the receiver needs no count; the
+    // processor counts the registry as it is now.
+    const o = await deliver(issueEvent(T.A.id, 'proj-legacy', T.A.actor), T.A.secret!);
+    expectNoTask(o);
+    expect(mockFeedback.reportIssueFailure).toHaveBeenCalledTimes(1);
+  });
+
   test('an unrecorded secret provenance is fine while there is only one workspace', async () => {
     const solo: Tenant = { ...T.D, secret: 'lin_wh_d_dddddddddddddddddddddddd' };
     mockTables.clear();
     onboard(solo);
     const o = await deliver(issueEvent(solo.id, solo.project, solo.actor), solo.secret!);
     expectOneTask(o, solo);
+  });
+
+  test('...but gets a 500, for Linear to deliver again, while the registry cannot be counted', async () => {
+    const solo: Tenant = { ...T.D, secret: 'lin_wh_d_dddddddddddddddddddddddd' };
+    mockTables.clear();
+    onboard(solo);
+    mockRegistryScanFails = true;
+    const o = await deliver(issueEvent(solo.id, solo.project, solo.actor), solo.secret!);
+    expectNoTask(o);
+    expect(o.status).toBe(500);
+    expect(o.forwarded).toBeUndefined();
   });
 });
 

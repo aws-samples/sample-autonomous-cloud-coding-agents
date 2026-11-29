@@ -292,11 +292,10 @@ async function countActiveWorkspaces(
 /**
  * Report project mappings that do not record which workspace owns them.
  *
- * The mapping table is keyed on the project id alone, so a row with no
- * `linear_workspace_id` gives the webhook path nothing to check a body-supplied
- * `projectId` against. Those rows are the population that must be backfilled before
- * the enforcement path can move from warning to rejecting — this check is how an
- * operator knows whether that work is finished.
+ * The mapping table is keyed on the project id alone. The label trigger and the
+ * agent session serve a row with no `linear_workspace_id` while one workspace is
+ * active and refuse it when more are; `bgagent linear onboard-project` records the
+ * owner. This check reports the rows that are left.
  */
 export async function checkLinearProjectWorkspaces(
   region: string,
@@ -356,17 +355,16 @@ export async function checkLinearProjectWorkspaces(
     const unbackedSummary = `${unbacked.length} of ${active.length} active Linear project mapping(s) do not `
       + 'record an owning workspace, so a webhook naming them cannot be checked against the workspace that '
       + `signed it: ${projectIds}.`;
-    // How serious this is depends on how many tenants share the stack. With one, there is
-    // no other tenant to reach. With several, the webhook path admits these rows with only
-    // a warning, so any active workspace can name one and steer a task at its repository.
+    // With one active workspace these rows still start tasks; with several, the label
+    // trigger and the agent session refuse them until they are backfilled.
     const workspaces = registryTableName ? await countActiveWorkspaces(ddb, registryTableName) : undefined;
     if (workspaces !== undefined && workspaces > 1) {
       return {
         id,
         label,
         status: 'fail',
-        detail: `${unbackedSummary} ${workspaces} workspaces are active, so any of them can name these `
-          + `projects. Fix now: ${remedy}.`,
+        detail: `${unbackedSummary} ${workspaces} workspaces are active, so these projects start no `
+          + `new task. Fix now: ${remedy}.`,
       };
     }
     return {

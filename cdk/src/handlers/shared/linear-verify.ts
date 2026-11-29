@@ -54,6 +54,35 @@ export const MAX_WEBHOOK_TIMESTAMP_AGE_MS = 60 * 1000;
 let activeWorkspaceCountCache: { count: number; expiresAt: number } | undefined;
 
 /**
+ * Counts the registry's active workspaces as they are now, and stops reading once it has
+ * found more than one.
+ *
+ * The read is consistent and never cached, and a registry that cannot be read throws: for
+ * a caller that refuses on "more than one" and must not go on without the count. Without
+ * a registry table the answer is 1, as for {@link countActiveLinearWorkspaces}.
+ */
+export async function scanActiveLinearWorkspaces(registryTableName: string | undefined): Promise<number> {
+  if (!registryTableName) return 1;
+  let count = 0;
+  let lastKey: Record<string, unknown> | undefined;
+  do {
+    const page = await ddb.send(new ScanCommand({
+      TableName: registryTableName,
+      ProjectionExpression: 'linear_workspace_id, #s',
+      ExpressionAttributeNames: { '#s': 'status' },
+      ExclusiveStartKey: lastKey,
+      ConsistentRead: true,
+    }));
+    for (const item of page.Items ?? []) {
+      if (item.status === 'active') count += 1;
+    }
+    lastKey = page.LastEvaluatedKey;
+    if (count > 1) break;
+  } while (lastKey);
+  return count;
+}
+
+/**
  * How many active Linear workspaces this stack has, saturating at 2.
  *
  * The distinction that matters is one tenant versus more than one. With a single
@@ -61,12 +90,16 @@ let activeWorkspaceCountCache: { count: number; expiresAt: number } | undefined;
  * there is, so neither the stack-wide fallback nor a shared secret can cross a
  * boundary. With two or more, both can.
  *
- * Returns 1 when the registry cannot be read, and says so in the log. That is the
- * permissive answer, chosen deliberately: a DynamoDB throttle must not start rejecting
- * every delivery on a healthy single-workspace install. The callers that act on this
- * are hardening an already-verified signature, not standing in for one.
+ * By default returns 1 when the registry cannot be read, and says so in the log: a
+ * DynamoDB throttle must not start rejecting every delivery on a healthy
+ * single-workspace install. That permissive answer is for a caller whose decision is
+ * taken again downstream by a read that throws. A caller that must not go on without
+ * the count passes `'throw'`, and the read error reaches it instead.
  */
-export async function countActiveLinearWorkspaces(registryTableName: string | undefined): Promise<number> {
+export async function countActiveLinearWorkspaces(
+  registryTableName: string | undefined,
+  whenUnreadable: 'assume-one' | 'throw' = 'assume-one',
+): Promise<number> {
   if (!registryTableName) return 1;
   const now = Date.now();
   if (activeWorkspaceCountCache && activeWorkspaceCountCache.expiresAt > now) {
@@ -74,25 +107,11 @@ export async function countActiveLinearWorkspaces(registryTableName: string | un
   }
 
   try {
-    let count = 0;
-    let lastKey: Record<string, unknown> | undefined;
-    do {
-      const page = await ddb.send(new ScanCommand({
-        TableName: registryTableName,
-        ProjectionExpression: 'linear_workspace_id, #s',
-        ExpressionAttributeNames: { '#s': 'status' },
-        ExclusiveStartKey: lastKey,
-      }));
-      for (const item of page.Items ?? []) {
-        if (item.status === 'active') count += 1;
-      }
-      lastKey = page.LastEvaluatedKey;
-      if (count > 1) break;
-    } while (lastKey);
-
+    const count = await scanActiveLinearWorkspaces(registryTableName);
     activeWorkspaceCountCache = { count, expiresAt: now + CACHE_TTL_MS };
     return count;
   } catch (err) {
+    if (whenUnreadable === 'throw') throw err;
     logger.warn('Could not count active Linear workspaces — assuming a single-workspace stack', {
       error: err instanceof Error ? err.message : String(err),
     });
@@ -243,8 +262,9 @@ export async function verifyLinearRequestForWorkspace(
   // workspace's secret, and the routing values in the body are read from whichever
   // workspace the sender names. Checked only when another tenant exists to impersonate,
   // so a single-workspace install — where the same secret cannot cross a boundary and
-  // where an unrecorded provenance is the normal state — is untouched.
-  if (row.webhook_secret_owned !== true && await countActiveLinearWorkspaces(registryTableName) > 1) {
+  // where an unrecorded provenance is the normal state — is untouched. A count that
+  // cannot be read throws, like the two reads above.
+  if (row.webhook_secret_owned !== true && await countActiveLinearWorkspaces(registryTableName, 'throw') > 1) {
     return 'shared-secret';
   }
   return 'verified';

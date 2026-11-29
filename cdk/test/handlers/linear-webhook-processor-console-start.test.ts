@@ -45,6 +45,8 @@ jest.mock('../../src/handlers/shared/linear-oauth-resolver', () => ({
   resolveLinearOauthToken: jest.fn(async () => ({ accessToken: 'lin_at', scope: 'read write', workspaceSlug: 'acme', oauthSecretArn: 'arn' })),
   resolveSoleActiveLinearWorkspace: jest.fn(),
 }));
+// One active workspace: the label trigger accepts a project mapping that records no workspace.
+jest.mock('../../src/handlers/shared/linear-verify', () => ({ scanActiveLinearWorkspaces: async () => 1 }));
 jest.mock('../../src/handlers/shared/linear-issue-context-probe', () => {
   const actual = jest.requireActual('../../src/handlers/shared/linear-issue-context-probe');
   return { ...actual, probeLinearIssueContext: jest.fn(async () => ({ attachmentTitles: [], attachments: [], projectName: null, projectHasDocuments: false })) };

@@ -83,6 +83,8 @@ const resolveLinearOauthTokenMock = jest.fn();
 jest.mock('../../src/handlers/shared/linear-oauth-resolver', () => ({
   resolveLinearOauthToken: (...args: unknown[]) => resolveLinearOauthTokenMock(...args),
 }));
+// One active workspace: the label trigger accepts a project mapping that records no workspace.
+jest.mock('../../src/handlers/shared/linear-verify', () => ({ scanActiveLinearWorkspaces: async () => 1 }));
 
 const discoverOrchestrationMock = jest.fn();
 jest.mock('../../src/handlers/shared/orchestration-discovery', () => ({

@@ -70,6 +70,13 @@ jest.mock('../../src/handlers/shared/linear-oauth-resolver', () => ({
   resolveSoleActiveLinearWorkspace: (...args: unknown[]) => resolveSoleActiveLinearWorkspaceMock(...args),
 }));
 
+// The registry's active workspaces, as the label trigger counts them for a project
+// mapping that records no workspace. One unless a test says otherwise.
+const scanActiveLinearWorkspacesMock = jest.fn();
+jest.mock('../../src/handlers/shared/linear-verify', () => ({
+  scanActiveLinearWorkspaces: (...args: unknown[]) => scanActiveLinearWorkspacesMock(...args),
+}));
+
 const probeLinearIssueContextMock = jest.fn();
 jest.mock('../../src/handlers/shared/linear-issue-context-probe', () => {
   const actual = jest.requireActual('../../src/handlers/shared/linear-issue-context-probe');
@@ -131,6 +138,12 @@ function issue(overrides: Record<string, unknown> = {}): Record<string, unknown>
     ...overrides,
   };
 }
+
+// For every describe of this file: the last one has no beforeEach of its own.
+beforeEach(() => {
+  scanActiveLinearWorkspacesMock.mockReset();
+  scanActiveLinearWorkspacesMock.mockResolvedValue(1);
+});
 
 describe('linear-webhook-processor handler', () => {
   beforeEach(() => {
@@ -359,11 +372,13 @@ describe('linear-webhook-processor handler', () => {
 
       expect(createTaskCoreMock).toHaveBeenCalledTimes(1);
       expect(createTaskCoreMock.mock.calls[0][0].repo).toBe('org/repo');
+      // A mapping that names its workspace needs no count of the others.
+      expect(scanActiveLinearWorkspacesMock).not.toHaveBeenCalled();
     });
 
-    test('still proceeds when the mapping predates the owning-workspace field', async () => {
-      // Back-compat: rejecting unbacked rows on deploy would break every install that
-      // has not run the backfill yet. Enforcement for these is a later, gated step.
+    test('still proceeds on a single-workspace stack when the mapping predates the owning-workspace field', async () => {
+      // With one active workspace the project can only be that workspace's, so an install
+      // that has not run the backfill yet keeps working.
       const warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => undefined);
       try {
         ddbSend
@@ -374,6 +389,7 @@ describe('linear-webhook-processor handler', () => {
         await handler(eventWith(issue()));
 
         expect(createTaskCoreMock).toHaveBeenCalledTimes(1);
+        expect(scanActiveLinearWorkspacesMock).toHaveBeenCalledWith('LinearWorkspaceRegistry');
         // The warning is the only signal that this install still has rows to backfill,
         // so it is asserted rather than left to the source comment.
         expect(warnSpy).toHaveBeenCalledWith(
@@ -383,6 +399,64 @@ describe('linear-webhook-processor handler', () => {
       } finally {
         warnSpy.mockRestore();
       }
+    });
+
+    test('creates nothing and answers on the issue when a second workspace is active', async () => {
+      const warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => undefined);
+      try {
+        scanActiveLinearWorkspacesMock.mockResolvedValue(2);
+        // All a task needs is there: the mapping's missing workspace is the only reason to stop.
+        ddbSend
+          .mockResolvedValueOnce({ Item: { repo: 'org/repo', status: 'active' } })
+          .mockResolvedValueOnce({ Item: { platform_user_id: 'cognito-user-1', status: 'active' } });
+        createTaskCoreMock.mockResolvedValueOnce({ statusCode: 201, body: JSON.stringify({ data: { task_id: 'T1' } }) });
+
+        await handler(eventWith(issue()));
+
+        expect(createTaskCoreMock).not.toHaveBeenCalled();
+        // The mapping was the only read: no user lookup, and nothing written.
+        expect(ddbSend).toHaveBeenCalledTimes(1);
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining('more than one workspace is active'),
+          { issue_id: 'issue-1', linear_project_id: 'project-1', event_workspace_id: 'org-1' },
+        );
+        expect(reportIssueFailureMock).toHaveBeenCalledTimes(1);
+        const [ctx, issueId, message] = reportIssueFailureMock.mock.calls[0];
+        expect(ctx).toMatchObject({ linearWorkspaceId: 'org-1' });
+        expect(issueId).toBe('issue-1');
+        expect(String(message)).toContain('bgagent linear onboard-project');
+        expect(String(message)).toContain('--label <trigger>');
+        // The reply says what to do, not which repository the mapping names.
+        expect(String(message)).not.toContain('org/repo');
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    test('an issue without the trigger label, on a mapping that predates the owning-workspace field, gets no reply and costs no registry scan', async () => {
+      scanActiveLinearWorkspacesMock.mockResolvedValue(2);
+      ddbSend.mockResolvedValueOnce({ Item: { repo: 'org/repo', status: 'active' } });
+      const payload = issue();
+      (payload.data as Record<string, unknown>).labels = [{ id: 'l2', name: 'other' }];
+
+      await handler(eventWith(payload));
+
+      expect(scanActiveLinearWorkspacesMock).not.toHaveBeenCalled();
+      expect(reportIssueFailureMock).not.toHaveBeenCalled();
+      expect(createTaskCoreMock).not.toHaveBeenCalled();
+    });
+
+    test('a registry that cannot be read fails the delivery, with no task and no reply', async () => {
+      scanActiveLinearWorkspacesMock.mockRejectedValue(new Error('ProvisionedThroughputExceededException'));
+      ddbSend
+        .mockResolvedValueOnce({ Item: { repo: 'org/repo', status: 'active' } })
+        .mockResolvedValueOnce({ Item: { platform_user_id: 'cognito-user-1', status: 'active' } });
+      createTaskCoreMock.mockResolvedValueOnce({ statusCode: 201, body: JSON.stringify({ data: { task_id: 'T1' } }) });
+
+      await expect(handler(eventWith(issue()))).rejects.toThrow('ProvisionedThroughputExceededException');
+
+      expect(createTaskCoreMock).not.toHaveBeenCalled();
+      expect(reportIssueFailureMock).not.toHaveBeenCalled();
     });
 
     // Asserted on the log rather than on `createTaskCore`, because an event with no

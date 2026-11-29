@@ -220,14 +220,13 @@ describe('doctor verdict for Linear project → workspace binding', () => {
   }
   const UNBACKED = [{ linear_project_id: 'proj-unbacked', status: 'active' }];
 
-  test('FAILS when more than one workspace is active — the exposure is live, not hypothetical', async () => {
-    // With several tenants the webhook path admits an unowned mapping with only a warning,
-    // so any of them can name it. "Harmless while one workspace is active" was printed on
-    // a three-workspace stack.
+  test('FAILS when more than one workspace is active: these projects start no new task', async () => {
+    // With several workspaces the label trigger and the agent session refuse an unowned
+    // mapping, so its projects start nothing until onboard-project is run again.
     tables(UNBACKED, [{ status: 'active' }, { status: 'active' }, { status: 'revoked' }]);
     const check = await checkLinearProjectWorkspaces('us-east-1', MAPPING, 'Reg');
     expect(check.status).toBe('fail');
-    expect(check.detail).toMatch(/2 workspaces are active, so any of them can name these projects/);
+    expect(check.detail).toMatch(/2 workspaces are active, so these projects start no new task/);
     expect(check.detail).not.toMatch(/Harmless/);
   });
 

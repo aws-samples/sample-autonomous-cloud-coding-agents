@@ -41,7 +41,9 @@ import {
   invalidateLinearSecretCache,
   isWebhookTimestampFresh,
   MAX_WEBHOOK_TIMESTAMP_AGE_MS,
+  scanActiveLinearWorkspaces,
   verifyLinearRequest,
+  verifyLinearRequestForWorkspace,
   verifyLinearSignature,
 } from '../../../src/handlers/shared/linear-verify';
 
@@ -223,6 +225,7 @@ describe('countActiveLinearWorkspaces — one tenant versus more than one', () =
     ddbSend.mockResolvedValue({ Items: [{ linear_workspace_id: 'a', status: 'active' }] });
     await countActiveLinearWorkspaces('registry');
     await countActiveLinearWorkspaces('registry');
+    await countActiveLinearWorkspaces('registry', 'throw');
     expect(ddbSend).toHaveBeenCalledTimes(1);
   });
 
@@ -233,8 +236,124 @@ describe('countActiveLinearWorkspaces — one tenant versus more than one', () =
     await expect(countActiveLinearWorkspaces('registry')).resolves.toBe(1);
   });
 
+  test('throws instead for a caller that asks, and then counts again once the registry answers', async () => {
+    ddbSend.mockRejectedValueOnce(new Error('ProvisionedThroughputExceededException'));
+    await expect(countActiveLinearWorkspaces('registry', 'throw')).rejects.toThrow('ProvisionedThroughputExceededException');
+    // The failure was not cached as an answer.
+    ddbSend.mockResolvedValue({ Items: [{ linear_workspace_id: 'a', status: 'active' }] });
+    await expect(countActiveLinearWorkspaces('registry', 'throw')).resolves.toBe(1);
+  });
+
   test('answers 1 when no registry table is configured', async () => {
     await expect(countActiveLinearWorkspaces(undefined)).resolves.toBe(1);
     expect(ddbSend).not.toHaveBeenCalled();
+  });
+});
+
+describe('scanActiveLinearWorkspaces — the registry as it is now', () => {
+  beforeEach(() => {
+    ddbSend.mockReset();
+    _resetActiveWorkspaceCountCache();
+  });
+
+  const twoActive = {
+    Items: [
+      { linear_workspace_id: 'a', status: 'active' },
+      { linear_workspace_id: 'b', status: 'revoked' },
+      { linear_workspace_id: 'c', status: 'active' },
+    ],
+  };
+
+  test('answers 2 for two active rows, read consistently, and stops paging there', async () => {
+    ddbSend
+      .mockResolvedValueOnce({ ...twoActive, LastEvaluatedKey: { linear_workspace_id: 'c' } })
+      .mockRejectedValue(new Error('read past the second active workspace'));
+    await expect(scanActiveLinearWorkspaces('registry')).resolves.toBe(2);
+    expect(ddbSend).toHaveBeenCalledTimes(1);
+    expect(ddbSend.mock.calls[0][0].input).toMatchObject({ TableName: 'registry', ConsistentRead: true });
+  });
+
+  test('pages on while fewer than two are found', async () => {
+    ddbSend
+      .mockResolvedValueOnce({ Items: [{ linear_workspace_id: 'a', status: 'active' }], LastEvaluatedKey: { linear_workspace_id: 'a' } })
+      .mockResolvedValueOnce({ Items: [{ linear_workspace_id: 'b', status: 'revoked' }] });
+    await expect(scanActiveLinearWorkspaces('registry')).resolves.toBe(1);
+    expect(ddbSend.mock.calls[1][0].input.ExclusiveStartKey).toEqual({ linear_workspace_id: 'a' });
+  });
+
+  test('keeps no cache: a workspace that became active is counted by the next call', async () => {
+    ddbSend.mockResolvedValueOnce({ Items: [{ linear_workspace_id: 'a', status: 'active' }] });
+    await expect(scanActiveLinearWorkspaces('registry')).resolves.toBe(1);
+    ddbSend.mockResolvedValueOnce(twoActive);
+    await expect(scanActiveLinearWorkspaces('registry')).resolves.toBe(2);
+  });
+
+  test('does not answer from the count\'s cache either', async () => {
+    ddbSend.mockResolvedValueOnce({ Items: [{ linear_workspace_id: 'a', status: 'active' }] });
+    await expect(countActiveLinearWorkspaces('registry')).resolves.toBe(1);
+    ddbSend.mockResolvedValueOnce(twoActive);
+    await expect(scanActiveLinearWorkspaces('registry')).resolves.toBe(2);
+  });
+
+  test('rejects when the registry cannot be read', async () => {
+    ddbSend.mockRejectedValue(new Error('ProvisionedThroughputExceededException'));
+    await expect(scanActiveLinearWorkspaces('registry')).rejects.toThrow('ProvisionedThroughputExceededException');
+  });
+
+  test('answers 1 when no registry table is configured', async () => {
+    await expect(scanActiveLinearWorkspaces(undefined)).resolves.toBe(1);
+    expect(ddbSend).not.toHaveBeenCalled();
+  });
+});
+
+describe('verifyLinearRequestForWorkspace — a secret the row does not record as its own', () => {
+  const OAUTH_ARN = 'arn:aws:secretsmanager:us-east-1:123:secret:bgagent-linear-oauth-acme';
+  const body = '{"action":"create","organizationId":"org-acme"}';
+
+  /** The workspace's row, without `webhook_secret_owned`, and what the registry scan answers. */
+  function registry(scan: () => Promise<unknown>): void {
+    ddbSend.mockImplementation((cmd: { _type: string }) => (cmd._type === 'Get'
+      ? Promise.resolve({
+        Item: { linear_workspace_id: 'org-acme', workspace_slug: 'acme', oauth_secret_arn: OAUTH_ARN, status: 'active' },
+      })
+      : scan()));
+  }
+
+  beforeEach(() => {
+    ddbSend.mockReset();
+    smSend.mockReset();
+    _resetActiveWorkspaceCountCache();
+    smSend.mockResolvedValue({
+      SecretString: JSON.stringify({
+        access_token: '',
+        refresh_token: '',
+        expires_at: '',
+        scope: '',
+        client_id: 'cid',
+        client_secret: 'csec',
+        workspace_id: 'org-acme',
+        workspace_slug: 'acme',
+        installed_at: '2026-09-01T00:00:00.000Z',
+        updated_at: '2026-09-01T00:00:00.000Z',
+        installed_by_platform_user_id: 'u-1',
+        webhook_signing_secret: SECRET_VALUE,
+      }),
+    });
+  });
+
+  test.each([
+    [1, 'verified'],
+    [2, 'shared-secret'],
+  ])('with %i active workspace(s) a matching signature is %s', async (active, outcome) => {
+    registry(() => Promise.resolve({
+      Items: Array.from({ length: active }, (_, i) => ({ linear_workspace_id: `org-${i}`, status: 'active' })),
+    }));
+    await expect(verifyLinearRequestForWorkspace('registry', 'org-acme', signed(body), body)).resolves.toBe(outcome);
+  });
+
+  test('rejects when the registry cannot be scanned, so the receiver answers 500 and Linear delivers again', async () => {
+    registry(() => Promise.reject(new Error('ProvisionedThroughputExceededException')));
+    await expect(verifyLinearRequestForWorkspace('registry', 'org-acme', signed(body), body))
+      .rejects.toThrow('ProvisionedThroughputExceededException');
   });
 });
