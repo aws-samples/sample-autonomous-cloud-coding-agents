@@ -7,9 +7,13 @@ the SDK loads the file.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import subprocess
+from unittest.mock import patch
+
+import pytest
 
 from channel_mcp import strip_linear_mcp_servers
 
@@ -291,3 +295,85 @@ class TestSessionEditStaysOutOfCommits:
         assert target.read_bytes() == before
         assert not (clone / ".mcp.json").is_symlink()
         assert _read_mcp(str(clone))["mcpServers"] == {"docs": {"command": "docs-mcp"}}
+
+
+#: The calls that write the servers that stay, in their order.
+_WRITE_STEPS = ["tempfile.mkstemp", "json.dump", "os.replace"]
+
+
+class TestWriteOfTheServersThatStay:
+    """The servers that stay are written to a temporary file in the clone, which is
+    then moved onto ``.mcp.json``. When one of those steps fails, the scrub raises
+    the error, and ``.mcp.json`` is what it was. The same holds when a file that held
+    only Linear servers cannot be deleted."""
+
+    @staticmethod
+    def _strip_with_failing(step: str, repo_dir) -> None:
+        error = OSError(errno.ENOSPC, "No space left on device")
+        with patch(step, side_effect=error), pytest.raises(OSError) as raised:
+            strip_linear_mcp_servers(str(repo_dir))
+        assert raised.value is error
+
+    @pytest.mark.parametrize("step", _WRITE_STEPS)
+    def test_regular_file_keeps_its_bytes_when_a_step_fails(self, tmp_path, capfd, step):
+        mcp = tmp_path / ".mcp.json"
+        mcp.write_text(json.dumps({"mcpServers": _LINEAR_AND_DOCS}))
+        before = mcp.read_bytes()
+
+        self._strip_with_failing(step, tmp_path)
+
+        assert mcp.read_bytes() == before
+        assert os.listdir(tmp_path) == [".mcp.json"]  # no temporary file is left
+        # ``shell.log`` writes to fd 1 directly, hence capfd.
+        assert "ERROR strip_linear_mcp_servers: failed to rewrite/remove" in capfd.readouterr().out
+
+    @pytest.mark.parametrize("step", _WRITE_STEPS)
+    def test_linked_file_stays_a_link_to_an_unedited_target_when_a_step_fails(self, tmp_path, step):
+        clone = tmp_path / "clone"
+        clone.mkdir()
+        target = tmp_path / "shared-mcp.json"
+        target.write_text(json.dumps({"mcpServers": _LINEAR_AND_DOCS}))
+        (clone / ".mcp.json").symlink_to(target)
+        before = target.read_bytes()
+
+        self._strip_with_failing(step, clone)
+
+        assert (clone / ".mcp.json").is_symlink()
+        assert target.read_bytes() == before
+        assert os.listdir(clone) == [".mcp.json"]  # no temporary file is left
+
+    def test_error_that_is_not_an_oserror_is_raised_and_leaves_the_file_as_it_was(self, tmp_path):
+        # json.dump raises RecursionError for a value that nests deeper than it can follow.
+        mcp = tmp_path / ".mcp.json"
+        mcp.write_text(json.dumps({"mcpServers": _LINEAR_AND_DOCS}))
+        before = mcp.read_bytes()
+
+        with patch("json.dump", side_effect=RecursionError), pytest.raises(RecursionError):
+            strip_linear_mcp_servers(str(tmp_path))
+
+        assert mcp.read_bytes() == before
+        assert os.listdir(tmp_path) == [".mcp.json"]  # no temporary file is left
+
+    def test_temporary_file_is_made_in_the_clone(self, tmp_path):
+        # A move within one directory stays on one file system.
+        (tmp_path / ".mcp.json").write_text(json.dumps({"mcpServers": _LINEAR_AND_DOCS}))
+
+        with patch("os.replace", wraps=os.replace) as replace:
+            assert strip_linear_mcp_servers(str(tmp_path)) == 1
+
+        [move] = replace.call_args_list
+        source, destination = move.args
+        assert os.path.dirname(source) == str(tmp_path)
+        assert destination == str(tmp_path / ".mcp.json")
+        assert os.listdir(tmp_path) == [".mcp.json"]
+
+    def test_linear_only_file_that_cannot_be_deleted_stays_and_the_error_is_raised(self, tmp_path):
+        mcp = tmp_path / ".mcp.json"
+        mcp.write_text(
+            json.dumps({"mcpServers": {"linear": {"url": "https://mcp.linear.app/mcp"}}})
+        )
+        before = mcp.read_bytes()
+
+        self._strip_with_failing("os.remove", tmp_path)
+
+        assert mcp.read_bytes() == before

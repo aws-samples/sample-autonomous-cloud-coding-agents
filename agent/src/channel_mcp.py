@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tempfile
 from typing import Any
 
 from shell import log
@@ -128,9 +129,9 @@ def strip_linear_mcp_servers(repo_dir: str) -> int:
     from the on-disk config BEFORE the SDK reads it, on every task with a
     repo, regardless of channel_source.
 
-    Returns the number of server entries removed (0 when none / no file).
-    Best-effort: a read/write failure logs and returns 0 (the prompt prohibition
-    + the absence of any platform-written Linear entry still hold).
+    Returns the number of server entries removed (0 when none / no file). A file
+    that cannot be read is treated as absent. When an entry was found and could
+    not be removed, the ``OSError`` is logged and raised: the task fails.
     """
     if not repo_dir or not os.path.isdir(repo_dir):
         return 0
@@ -163,18 +164,26 @@ def strip_linear_mcp_servers(repo_dir: str) -> int:
             os.remove(mcp_path)
             removed_file = True
         else:
-            # A linked ``.mcp.json`` becomes a regular file of the clone: the
-            # link's target keeps its content, and ``_hide_edit_from_git``
-            # covers ``.mcp.json`` alone.
-            if os.path.islink(mcp_path):
-                os.remove(mcp_path)
-            with open(mcp_path, "w", encoding="utf-8") as f:
-                json.dump(config, f, indent=2)
-                f.write("\n")
+            # Written to a temporary file in the clone, which is then moved onto
+            # the name: a write or a move that fails leaves ``.mcp.json`` as it
+            # was. The move swaps the directory entry, so a linked ``.mcp.json``
+            # becomes a regular file of the clone: the link's target keeps its
+            # content, and ``_hide_edit_from_git`` covers ``.mcp.json`` alone.
+            # The file has the mode ``mkstemp`` gives it (0600): git records
+            # only the executable bit, and the agent's processes run as its owner.
+            fd, tmp_path = tempfile.mkstemp(dir=repo_dir)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(config, f, indent=2)
+                    f.write("\n")
+                os.replace(tmp_path, mcp_path)
+            except BaseException:
+                os.remove(tmp_path)
+                raise
             removed_file = False
     except OSError as e:
         log("ERROR", f"strip_linear_mcp_servers: failed to rewrite/remove {mcp_path}: {e}")
-        return 0
+        raise
     _hide_edit_from_git(repo_dir)
     log(
         "WARN",
