@@ -142,6 +142,28 @@ describe('slack-interactions handler', () => {
     expect(UpdateExpression).toContain('completed_at = :now');
     expect(UpdateExpression).toContain('status_created_at = :sca');
     expect(values[':sca']).toBe(`CANCELLED#${values[':now']}`);
+    // The link, which carries no status here, is read consistently.
+    expect(ddbSend.mock.calls[0][0].input).toEqual({
+      TableName: 'SlackMap', Key: { slack_identity: 'T1#U1' }, ConsistentRead: true,
+    });
+  });
+
+  // Any status but active: `suspended` is written by nothing and stands for the rest.
+  test.each(['revoked', 'suspended'])('cancel_task from a link whose status is %s reads no task and cancels nothing', async (status) => {
+    // The same link and task as above, but for the status of the link.
+    ddbSend.mockResolvedValueOnce({ Item: { platform_user_id: 'user-42', status } });
+    ddbSend.mockResolvedValueOnce({ Item: { task_id: 'task-42', user_id: 'user-42', channel_metadata: {} } });
+    ddbSend.mockResolvedValueOnce({});
+
+    const event = makeInteractionEvent(interactionPayload('cancel_task:task-42', 'U1', 'T1'));
+    const result = await handler(event);
+    expect(result.statusCode).toBe(200);
+    expect(ddbSend.mock.calls.map(([cmd]) => cmd._type)).toEqual(['Get']);
+    const posted = fetchMock.mock.calls.find(
+      ([url, opts]) =>
+        isSlackHooksRequestUrl(url) && String((opts as { body: string }).body).includes('not linked'),
+    );
+    expect(posted).toBeTruthy();
   });
 
   test('cancel_task rejects when caller is not task owner', async () => {

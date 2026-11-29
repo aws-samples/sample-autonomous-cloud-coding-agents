@@ -149,6 +149,36 @@ describe('slack-command-processor handler', () => {
     expect(createTaskCoreMock).not.toHaveBeenCalled();
   });
 
+  // Any status but active: `suspended` is written by nothing and stands for the rest.
+  test.each(['pending', 'revoked', 'suspended'])('mention submit from a link whose status is %s creates no task and prompts /bgagent link', async (status) => {
+    ddbSend.mockResolvedValueOnce({ Item: { status, platform_user_id: 'cognito-1' } });
+    // getBotToken → installation lookup, for the reply and the :x: swap
+    ddbSend.mockResolvedValue({ Item: { status: 'active' } });
+    await handler(mention({ text: 'submit org/repo fix' }));
+    expect(slackCalls('chat.postMessage')).toEqual([
+      expect.objectContaining({ text: expect.stringContaining('not linked') }),
+    ]);
+    expect(createTaskCoreMock).not.toHaveBeenCalled();
+  });
+
+  test('mention submit from a link stored without a status creates the task, after a consistent read of the link', async () => {
+    ddbSend.mockResolvedValueOnce({ Item: { platform_user_id: 'cognito-1' } });
+    ddbSend.mockResolvedValue({ Item: { status: 'active' } });
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: () => Promise.resolve({ ok: true, channel: { is_private: false, is_member: true } }),
+    });
+    createTaskCoreMock.mockResolvedValueOnce({
+      statusCode: 201,
+      body: JSON.stringify({ data: { task_id: 'T1', repo: 'org/repo', status: 'SUBMITTED' } }),
+    });
+    await handler(mention({ text: 'submit org/repo fix' }));
+    expect(createTaskCoreMock.mock.calls.map(([, ctx]) => ctx.userId)).toEqual(['cognito-1']);
+    expect(ddbSend.mock.calls[0][0].input).toEqual({
+      TableName: 'SlackMap', Key: { slack_identity: 'T1#U1' }, ConsistentRead: true,
+    });
+  });
+
   test('mention submit with no repo and no channel default replies with guidance', async () => {
     ddbSend.mockResolvedValueOnce({ Item: { status: 'active', platform_user_id: 'cognito-1' } });
     // channel-default lookup returns a row without a repo → no default; then
@@ -369,16 +399,32 @@ describe('slack-command-processor handler', () => {
     await handler(slashCommand({ text: 'link' }));
     const putCall = ddbSend.mock.calls.find(([cmd]) => cmd._type === 'Put');
     expect(putCall).toBeTruthy();
-    expect(putCall![0].input.Item.slack_identity).toMatch(/^pending#/);
+    // Ten hex characters, in the upper case slack-link looks a code up in.
+    expect(putCall![0].input.Item.slack_identity).toMatch(/^pending#[0-9A-F]{10}$/);
+    // Written only under a code that has no row.
+    expect(putCall![0].input.ConditionExpression).toBe('attribute_not_exists(slack_identity)');
     expect(putCall![0].input.Item.status).toBe('pending');
     // slack-link refuses a pending row whose ttl is not a number of seconds in the future.
     const nowSeconds = Math.floor(Date.now() / 1000);
     expect(putCall![0].input.Item.ttl).toBeGreaterThan(nowSeconds);
     expect(putCall![0].input.Item.ttl).toBeLessThanOrEqual(nowSeconds + 600);
+    const code = putCall![0].input.Item.slack_identity.slice('pending#'.length);
     const posted = fetchMock.mock.calls.find(
-      ([_url, opts]) => String((opts as { body: string }).body).includes('bgagent slack link'),
+      ([_url, opts]) => String((opts as { body: string }).body).includes(`bgagent slack link ${code}`),
     );
     expect(posted).toBeTruthy();
+  });
+
+  test('link subcommand leaves a code that already has a row as it is, and asks the user to try again', async () => {
+    // What DynamoDB does when the key has a row: it refuses a Put that requires a new key, and replaces the row otherwise.
+    ddbSend.mockImplementation((cmd: { input: { ConditionExpression?: string } }) => (
+      cmd.input.ConditionExpression === 'attribute_not_exists(slack_identity)'
+        ? Promise.reject(Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' }))
+        : Promise.resolve({})
+    ));
+    await handler(slashCommand({ text: 'link' }));
+    const replies = fetchMock.mock.calls.map(([, opts]) => JSON.parse((opts as { body: string }).body).text);
+    expect(replies).toEqual([':warning: Something went wrong. Please try again.']);
   });
 
   test('a slash-command reply that Slack refuses is logged with the status and the answer, and no part of the response URL', async () => {

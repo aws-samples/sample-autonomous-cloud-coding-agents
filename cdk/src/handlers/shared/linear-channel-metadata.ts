@@ -43,8 +43,10 @@ export function vaultMetadata(resolved: { providerName?: string; vaultUserId?: s
 
 /**
  * Resolve a Linear user to the linked ABCA platform user. ``null`` when the
- * user has no mapping or the link is still pending — the caller must refuse to
- * act, since an unlinked Linear actor cannot be attributed or billed.
+ * user has no mapping or the mapping carries a status other than ``active``
+ * (still pending, or ended) — the caller must refuse to act, since an unlinked
+ * Linear actor cannot be attributed or billed. Read consistently, so a status
+ * written a moment ago already counts.
  */
 export async function lookupLinearPlatformUser(
   ddb: DynamoDBDocumentClient,
@@ -55,8 +57,10 @@ export async function lookupLinearPlatformUser(
   const result = await ddb.send(new GetCommand({
     TableName: userMappingTableName,
     Key: { linear_identity: `${workspaceId}#${userId}` },
+    ConsistentRead: true,
   }));
-  if (!result.Item || result.Item.status === 'pending') return null;
+  const status = result.Item?.status;
+  if (!result.Item || (status !== undefined && status !== 'active')) return null;
   return (result.Item.platform_user_id as string) ?? null;
 }
 

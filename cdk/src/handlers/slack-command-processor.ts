@@ -77,8 +77,8 @@ const CHANNEL_MAPPING_TABLE = process.env.SLACK_CHANNEL_MAPPING_TABLE_NAME;
 /** Link code TTL. */
 const LINK_CODE_TTL_S = 10 * 60; // 10 minutes
 
-/** Random bytes for slash-command account-link codes (→ 6 hex chars). */
-const LINK_CODE_ENTROPY_BYTES = 3;
+/** Random bytes for slash-command account-link codes (→ 10 hex chars). */
+const LINK_CODE_ENTROPY_BYTES = 5;
 
 /**
  * Async processor for Slack slash commands and @mention triggers.
@@ -352,14 +352,16 @@ async function handleSubmit(event: MentionEvent, message: string, reply: ReplyFn
 // ─── Link ─────────────────────────────────────────────────────────────────────
 
 async function handleLink(event: CommandProcessorEvent, reply: ReplyFn): Promise<void> {
-  // Generate a 6-character alphanumeric code.
+  // Generate a 10-character hex code.
   const code = crypto.randomBytes(LINK_CODE_ENTROPY_BYTES).toString('hex').toUpperCase();
   const now = new Date().toISOString();
   const ttl = Math.floor(Date.now() / 1000) + LINK_CODE_TTL_S;
 
-  // Store the pending link record.
+  // Store the pending link record. A code that is already in the table keeps its
+  // row: the write fails, and the handler asks the user to try again.
   await ddb.send(new PutCommand({
     TableName: USER_MAPPING_TABLE,
+    ConditionExpression: 'attribute_not_exists(slack_identity)',
     Item: {
       slack_identity: `pending#${code}`,
       slack_team_id: event.team_id,
@@ -590,14 +592,17 @@ async function lookupPlatformUser(teamId: string, userId: string): Promise<strin
   const result = await ddb.send(new GetCommand({
     TableName: USER_MAPPING_TABLE,
     Key: { slack_identity: key },
+    ConsistentRead: true,
   }));
 
   if (!result.Item) {
     logger.warn('No user mapping found', { slack_identity: key });
     return null;
   }
-  if (result.Item.status === 'pending') {
-    logger.warn('User mapping is pending', { slack_identity: key });
+  // A link stored without a status counts as active: older links carry none.
+  const status = result.Item.status;
+  if (status !== undefined && status !== 'active') {
+    logger.warn('User mapping is not active', { slack_identity: key, status });
     return null;
   }
   logger.info('Found platform user', { slack_identity: key, platform_user_id: result.Item.platform_user_id });
