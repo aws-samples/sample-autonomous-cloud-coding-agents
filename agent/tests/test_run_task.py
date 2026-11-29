@@ -478,8 +478,8 @@ class TestWhatATaskLeavesInTheEnvironment:
         assert changed() == set()
 
     def test_task_without_a_repository_leaves_it_as_it_found_it(self, caller, monkeypatch):
-        # It returns before run_task sets any of the variables: its token is put
-        # into the environment by the runner, when the agent is started.
+        # It returns before run_task sets any of the variables, and it has no
+        # GitHub token: the runner takes the caller's away while the agent runs.
         monkeypatch.setenv("ARTIFACTS_BUCKET_NAME", "artifacts-bkt")
         changed = _environ_watch()
 
@@ -492,6 +492,7 @@ class TestWhatATaskLeavesInTheEnvironment:
 
         assert run.result["status"] == "success"
         run.setup_repo.assert_not_called()
+        assert [name for name in ("GITHUB_TOKEN", "GH_TOKEN") if run.getenv(name) is not None] == []
         assert changed() == set()
 
     def test_token_the_configuration_fetched_is_gone_after_the_task(self, monkeypatch):

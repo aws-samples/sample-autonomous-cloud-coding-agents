@@ -540,7 +540,6 @@ def build_config(
     resolved_repo_url = repo_url or os.environ.get("REPO_URL", "")
     resolved_issue_number = issue_number or os.environ.get("ISSUE_NUMBER", "")
     resolved_task_description = task_description or os.environ.get("TASK_DESCRIPTION", "")
-    resolved_github_token = github_token or resolve_github_token()
     resolved_aws_region = aws_region or os.environ.get("AWS_REGION", "")
     resolved_anthropic_model = anthropic_model or os.environ.get(
         "ANTHROPIC_MODEL", "global.anthropic.claude-opus-5-5"
@@ -574,6 +573,14 @@ def build_config(
     workflow_requires_repo = workflow_obj.resolved_requires_repo
     workflow_allowed_tools = list(workflow_obj.agent_config.allowed_tools)
     is_pr_workflow = workflow_obj.uses_pull_request
+
+    # A task without a repository (the repo-less path of run_task) neither clones
+    # nor pushes: it gets no GitHub token, whatever was passed in, and none is
+    # resolved for it.
+    if workflow_requires_repo or resolved_repo_url:
+        resolved_github_token = github_token or resolve_github_token()
+    else:
+        resolved_github_token = ""
 
     errors = []
     # Repo + GitHub token are required only for repo-bound workflows; a repo-less

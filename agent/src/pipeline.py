@@ -2004,9 +2004,9 @@ _RUN_TASK_PARAMS = frozenset(inspect.signature(run_task).parameters)
 #: ``lint_command``, ``base_branch`` and ``merge_branches`` (see its signature),
 #: so those are forwarded — NOT dropped — and must NOT be listed here (they would
 #: never hit the drop path). ``github_token_secret_arn`` is deliberately omitted
-#: too: it is ALWAYS present and ALWAYS resolved via the
-#: ``GITHUB_TOKEN_SECRET_ARN`` env in build_config, so listing it would fire the
-#: WARN on 100% of ECS boots — pure noise. It falls through as a quiet
+#: too: it is ALWAYS present, and resolved via the ``GITHUB_TOKEN_SECRET_ARN``
+#: env in build_config when the task has a repository, so listing it would fire
+#: the WARN on 100% of ECS boots — pure noise. It falls through as a quiet
 #: foreign-key drop instead.
 _KNOWN_ORCHESTRATOR_KEYS = frozenset(
     {

@@ -181,7 +181,8 @@ class TestBuildConfig:
         assert config.task_id == "test-id"
 
     def test_missing_repo_raises(self):
-        with pytest.raises(ValueError, match="repo_url"):
+        # For the repository alone: the token that was passed in counts.
+        with pytest.raises(ValueError, match=r"^repo_url is required \(e\.g\., 'owner/repo'\)$"):
             build_config(
                 repo_url="",
                 task_description="fix bug",
@@ -198,6 +199,63 @@ class TestBuildConfig:
         )
         assert config.task_id
         assert len(config.task_id) == 12
+
+
+class TestGitHubTokenOfATask:
+    """build_config gives a task a GitHub token when the task has a repository,
+    whatever its workflow. ``requires_repo: false`` leaves the repository
+    optional: a task of such a workflow that names one is cloned, and the clone
+    needs the token.
+
+    ``resolve_github_token`` is stubbed: it answers with the token of the
+    process (``GITHUB_TOKEN``, or the secret that ``GITHUB_TOKEN_SECRET_ARN``
+    names)."""
+
+    @pytest.mark.parametrize("workflow_id", ["default/agent-v1", "knowledge/web-research-v1"])
+    @pytest.mark.parametrize("passed_in", ["", "ghp_passed_in"])
+    def test_task_without_a_repository_gets_none_and_none_is_resolved(self, workflow_id, passed_in):
+        with patch("config.resolve_github_token", return_value="ghp_resolved") as resolve:
+            config = build_config(
+                task_description="Summarise these papers",
+                github_token=passed_in,
+                aws_region="us-east-1",
+                resolved_workflow={"id": workflow_id, "version": "1.0.0"},
+            )
+
+        assert config.github_token == ""
+        resolve.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "workflow_id", ["default/agent-v1", "knowledge/web-research-v1", "coding/new-task-v1"]
+    )
+    @pytest.mark.parametrize(
+        ("passed_in", "expected"), [("", "ghp_resolved"), ("ghp_passed_in", "ghp_passed_in")]
+    )
+    def test_task_with_a_repository_gets_the_token_whatever_its_workflow(
+        self, workflow_id, passed_in, expected
+    ):
+        with patch("config.resolve_github_token", return_value="ghp_resolved"):
+            config = build_config(
+                repo_url="owner/repo",
+                task_description="Fix the flaky test",
+                github_token=passed_in,
+                aws_region="us-east-1",
+                resolved_workflow={"id": workflow_id, "version": "1.0.0"},
+            )
+
+        assert config.github_token == expected
+
+    def test_repository_named_in_the_environment_counts(self, monkeypatch):
+        # REPO_URL names the repository of a local run, and the task is cloned from it.
+        monkeypatch.setenv("REPO_URL", "owner/repo")
+        with patch("config.resolve_github_token", return_value="ghp_resolved"):
+            config = build_config(
+                task_description="Fix the flaky test",
+                aws_region="us-east-1",
+                resolved_workflow={"id": "default/agent-v1", "version": "1.0.0"},
+            )
+
+        assert (config.repo_url, config.github_token) == ("owner/repo", "ghp_resolved")
 
 
 class TestResolveLinearApiToken:

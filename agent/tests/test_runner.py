@@ -653,6 +653,51 @@ class TestSetupAgentEnv:
 
         assert "PYTHONPATH" not in os.environ
 
+    @pytest.mark.parametrize("repo_url", ["", "owner/repo"])
+    @pytest.mark.parametrize("held", [(), ("GITHUB_TOKEN",), ("GITHUB_TOKEN", "GH_TOKEN")])
+    def test_task_without_a_github_token_is_started_with_neither_variable(
+        self, monkeypatch, held, repo_url
+    ):
+        # A task without a repository has no token, and one of a workflow that
+        # leaves the repository optional may have none. The process can hold one
+        # all the same: a local server is started with GITHUB_TOKEN, and
+        # resolve_github_token keeps there what it fetched.
+        import os
+
+        for name in (
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_MODEL_CATALOG",
+        ):
+            monkeypatch.setenv(name, "")
+        for name in held:
+            monkeypatch.setenv(name, "ghp_held_by_the_process")
+
+        _setup_agent_env(_config(requires_repo=False, repo_url=repo_url, github_token=""))
+
+        assert [name for name in ("GITHUB_TOKEN", "GH_TOKEN") if name in os.environ] == []
+
+    @pytest.mark.parametrize("requires_repo", [True, False])
+    def test_task_with_a_github_token_is_started_with_it_in_both_variables(
+        self, monkeypatch, requires_repo
+    ):
+        # The rule reads the token alone, whatever requires_repo says.
+        import os
+
+        for name in (
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_MODEL_CATALOG",
+            "GITHUB_TOKEN",
+            "GH_TOKEN",
+        ):
+            monkeypatch.setenv(name, "")
+
+        _setup_agent_env(_config(requires_repo=requires_repo, github_token="ghp_of_the_task"))
+
+        both = [os.environ.get(name) for name in ("GITHUB_TOKEN", "GH_TOKEN")]
+        assert both == ["ghp_of_the_task", "ghp_of_the_task"]
+
     def test_config_default_haiku_model_is_an_inference_profile(self):
         # The platform default (no override) must be a GEO-PREFIXED profile, never a
         # bare foundation-model id — Claude 4.x cannot be invoked on-demand by bare

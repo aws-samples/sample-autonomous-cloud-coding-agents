@@ -199,8 +199,14 @@ def _setup_agent_env(config: TaskConfig) -> None:
     os.environ["CLAUDE_CODE_MODEL_CATALOG"] = "off"
     os.environ["AWS_REGION"] = config.aws_region
     os.environ["ANTHROPIC_MODEL"] = config.anthropic_model
-    os.environ["GITHUB_TOKEN"] = config.github_token
-    os.environ["GH_TOKEN"] = config.github_token
+    # A task that has no token, as one without a repository, gets neither
+    # variable: resolve_github_token caches the token in GITHUB_TOKEN, and the
+    # CLI and every command the agent starts inherit this environment.
+    for name in ("GITHUB_TOKEN", "GH_TOKEN"):
+        if config.github_token:
+            os.environ[name] = config.github_token
+        else:
+            os.environ.pop(name, None)
 
     _setup_bedrock_cost_attribution(config)
     # DO NOT set ANTHROPIC_LOG — any logging level causes the CLI to write to
