@@ -188,6 +188,11 @@ export function makeRepoCommand(): Command {
         collect,
         [] as readonly string[],
       )
+      .option(
+        '--allow-drop',
+        'Let --cedar-policy-file and --cedar-policy-module drop the stored entries that are not among those given. '
+        + 'Without it such a command stops and lists them.',
+      )
       .option('--output <format>', 'Output format: text or json', 'text')
       .action(async (repoId: string, opts) => {
         assertRepoFormat(repoId);
@@ -269,15 +274,27 @@ export function makeRepoCommand(): Command {
           }),
         });
 
-        const { config, previous } = await onboardRepo(region, tableName, repoId, { deployment, set, unset: opts.unset });
+        const { config, previous } = await onboardRepo(region, tableName, repoId, {
+          deployment, set, unset: opts.unset, allowDrop: opts.allowDrop,
+        });
         const change = !previous ? 'onboarded' : previous.status === 'removed' ? 're-activated' : 'updated';
-        const replaced = Object.entries(set).flatMap(([column, value]) => {
+        const listNotes = Object.entries(set).flatMap(([column, value]) => {
           const stored = previous?.[column as keyof RepoSettings];
           return Array.isArray(value) && Array.isArray(stored) && stored.length > 0
             ? [`${column}: stored entries replaced (${stored.length} before, ${value.length} now).`]
             : [];
         });
-        const notes = [...replaced, ...buildRepoOnboardNotes({
+        if (set.cedar_policies || set.cedar_policy_modules) {
+          listNotes.push('Cedar rules are parsed when a task of this repository starts, not by this command: '
+            + 'a rule file or policy module that the engine cannot load fails those tasks at their start.');
+        }
+        for (const column of ['mcp_servers', 'skills'] as const) {
+          if (set[column]) {
+            listNotes.push(`${column}: a deploy of a Blueprint that declares this repository replaces this list with the Blueprint's, `
+              + 'or removes it when the Blueprint declares none.');
+          }
+        }
+        const notes = [...listNotes, ...buildRepoOnboardNotes({
           config,
           platformRuntimeArn,
           platformGithubTokenSecretArn,

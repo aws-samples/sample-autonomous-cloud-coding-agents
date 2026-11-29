@@ -322,4 +322,177 @@ describe('repo onboard/offboard', () => {
       .rejects.toBeInstanceOf(CliError);
     expect(ddbSend).not.toHaveBeenCalled();
   });
+
+  describe('stored rules and policy modules that a list given would drop', () => {
+    const NO_DESTROY = '// Terraform state is not destroyed.\n@tier("hard")\n@rule_id("no_terraform_destroy")\n'
+      + 'forbid (principal, action == Agent::Action::"execute_bash", resource)\nwhen { context.command like "*terraform destroy*" };';
+    const ASK_PUBLISH = '@tier("soft")\n@rule_id("ask_before_publish")\n'
+      + 'forbid (principal, action == Agent::Action::"execute_bash", resource)\nwhen { context.command like "*npm publish*" };';
+    const ASK_DEPLOY = '@tier("soft")\n@rule_id("ask_before_deploy")\n'
+      + 'forbid (principal, action == Agent::Action::"execute_bash", resource)\nwhen { context.command like "*cdk deploy*" };';
+    const GUARD = 'registry://cedar_policy_module/acme/guard';
+    const AUDIT = 'registry://cedar_policy_module/acme/audit';
+    const DOCS = 'registry://mcp_server/acme/docs@1.0.0';
+    const README = 'registry://skill/acme/readme-helper@1.0.0';
+
+    const storing = (row: Record<string, unknown>): void => {
+      const { loadRepoConfig } = jest.requireMock('../../src/repo-lookup') as { loadRepoConfig: jest.Mock };
+      loadRepoConfig.mockResolvedValueOnce({ repo: 'acme/a', status: 'active', ...row });
+    };
+    const written = (): Record<string, unknown> | undefined => (ddbSend.mock.calls[0][0] as UpdateCommand).input.ExpressionAttributeValues;
+
+    test('refuses, before any write, a rule file given alone and lists each stored rule it would drop by its first line and its rule id', async () => {
+      // The second rule as a Blueprint stores it: with the whitespace of its template literal.
+      storing({ cedar_policies: [NO_DESTROY, `\n        ${ASK_PUBLISH}\n      `] });
+
+      await expect(onboardRepo('us-east-1', 'RepoTable', 'acme/a', { set: { cedar_policies: [ASK_DEPLOY] } })).rejects.toMatchObject({
+        name: 'CliError',
+        message: "This command would drop stored entries of 'acme/a' that are not among those given:\n"
+          + '  cedar_policies: // Terraform state is not destroyed. (rule_id: no_terraform_destroy)\n'
+          + '  cedar_policies: @tier("soft") (rule_id: ask_before_publish)\n'
+          + "Pass them as well to keep them, or add --allow-drop to drop them. 'bgagent repo show acme/a --output json' prints the stored entries in full.",
+      });
+      expect(ddbSend).not.toHaveBeenCalled();
+    });
+
+    test('writes when every stored rule is given again beside a new one', async () => {
+      storing({ cedar_policies: [NO_DESTROY, ASK_PUBLISH] });
+
+      await onboardRepo('us-east-1', 'RepoTable', 'acme/a', { set: { cedar_policies: [NO_DESTROY, ASK_PUBLISH, ASK_DEPLOY] } });
+
+      expect(written()?.[':cedar_policies']).toEqual([NO_DESTROY, ASK_PUBLISH, ASK_DEPLOY]);
+    });
+
+    test('writes a list that drops stored rules and modules when allowDrop is set', async () => {
+      storing({ cedar_policies: [NO_DESTROY, ASK_PUBLISH], cedar_policy_modules: [`${GUARD}@^1.0.0`, `${AUDIT}@1.2.3`] });
+
+      await onboardRepo('us-east-1', 'RepoTable', 'acme/a', {
+        set: { cedar_policies: [ASK_DEPLOY], cedar_policy_modules: [`${GUARD}@^1.0.0`] },
+        allowDrop: true,
+      });
+
+      expect(written()).toMatchObject({ ':cedar_policies': [ASK_DEPLOY], ':cedar_policy_modules': [`${GUARD}@^1.0.0`] });
+    });
+
+    test('a rule that differs from a given one only in surrounding whitespace is the same rule', async () => {
+      storing({ cedar_policies: [`\n  ${NO_DESTROY}\n`, ASK_PUBLISH] });
+
+      await onboardRepo('us-east-1', 'RepoTable', 'acme/a', { set: { cedar_policies: [NO_DESTROY, `${ASK_PUBLISH}\n`] } });
+
+      expect(ddbSend).toHaveBeenCalledTimes(1);
+    });
+
+    test('a policy module whose version constraint moved is the same module', async () => {
+      storing({ cedar_policy_modules: [`${GUARD}@^1.0.0`, `${AUDIT}@1.2.3`] });
+
+      await onboardRepo('us-east-1', 'RepoTable', 'acme/a', { set: { cedar_policy_modules: [`${AUDIT}@1.2.3`, `${GUARD}@^2.0.0`] } });
+
+      expect(written()?.[':cedar_policy_modules']).toEqual([`${AUDIT}@1.2.3`, `${GUARD}@^2.0.0`]);
+    });
+
+    test('refuses, before any write, to drop a policy module whose name is not given and lists it by its ref, after the rules', async () => {
+      storing({ cedar_policies: [ASK_PUBLISH], cedar_policy_modules: [`${GUARD}@^1.0.0`, `${AUDIT}@1.2.3`] });
+
+      await expect(onboardRepo('us-east-1', 'RepoTable', 'acme/a', {
+        set: { cedar_policies: [ASK_DEPLOY], cedar_policy_modules: [`${GUARD}@^2.0.0`] },
+      })).rejects.toMatchObject({
+        name: 'CliError',
+        message: "This command would drop stored entries of 'acme/a' that are not among those given:\n"
+          + '  cedar_policies: @tier("soft") (rule_id: ask_before_publish)\n'
+          + `  cedar_policy_modules: ${AUDIT}@1.2.3\n`
+          + "Pass them as well to keep them, or add --allow-drop to drop them. 'bgagent repo show acme/a --output json' prints the stored entries in full.",
+      });
+      expect(ddbSend).not.toHaveBeenCalled();
+    });
+
+    test('replaces the MCP servers and the skills without a confirmation, and leaves the lists that are not given', async () => {
+      storing({ cedar_policies: [NO_DESTROY], cedar_policy_modules: [`${AUDIT}@1.2.3`], mcp_servers: [DOCS], skills: [README] });
+
+      await onboardRepo('us-east-1', 'RepoTable', 'acme/a', {
+        set: { mcp_servers: ['registry://mcp_server/acme/search@1.0.0'], skills: ['registry://skill/acme/changelog@1.0.0'] },
+      });
+
+      expect((ddbSend.mock.calls[0][0] as UpdateCommand).input.UpdateExpression).toBe(`${BASE_SET}, #mcp_servers = :mcp_servers, #skills = :skills REMOVE #ttl`);
+    });
+
+    test('names each rule id of an entry behind its first line, and none for a rule without one or for a value that is no identifier', async () => {
+      storing({
+        cedar_policies: [
+          'forbid (principal, action, resource);',
+          // The second rule id in kebab case, with white space around its parenthesis.
+          `${ASK_PUBLISH}\n\n${ASK_DEPLOY.replace('@rule_id("ask_before_deploy")', '@rule_id ( "ask-before-deploy" )')}`,
+          '// Releases wait for a person.\n@tier("soft")\n@rule_id("ask before release")\nforbid (principal, action, resource);',
+        ],
+      });
+
+      await expect(onboardRepo('us-east-1', 'RepoTable', 'acme/a', { set: { cedar_policies: [NO_DESTROY] } })).rejects.toThrow(
+        ':\n  cedar_policies: forbid (principal, action, resource);\n'
+        + '  cedar_policies: @tier("soft") (rule_id: ask_before_publish, ask-before-deploy)\n'
+        + '  cedar_policies: // Releases wait for a person.\nPass them',
+      );
+    });
+
+    test('refuses to drop the rules of a removed row, which the command would re-activate', async () => {
+      storing({ status: 'removed', cedar_policies: [NO_DESTROY] });
+
+      await expect(onboardRepo('us-east-1', 'RepoTable', 'acme/a', { set: { cedar_policies: [ASK_DEPLOY] } }))
+        .rejects.toThrow('  cedar_policies: // Terraform state is not destroyed. (rule_id: no_terraform_destroy)\n');
+      expect(ddbSend).not.toHaveBeenCalled();
+    });
+
+    test('a policy module whose name only begins like a given one is not that module', async () => {
+      storing({ cedar_policy_modules: [`${GUARD}@^1.0.0`] });
+
+      await expect(onboardRepo('us-east-1', 'RepoTable', 'acme/a', { set: { cedar_policy_modules: [`${GUARD}-strict@^1.0.0`] } }))
+        .rejects.toThrow(`  cedar_policy_modules: ${GUARD}@^1.0.0\n`);
+      expect(ddbSend).not.toHaveBeenCalled();
+    });
+
+    test('a rule given with CRLF line ends is the stored rule with LF line ends', async () => {
+      storing({ cedar_policies: [NO_DESTROY] });
+
+      await onboardRepo('us-east-1', 'RepoTable', 'acme/a', { set: { cedar_policies: [NO_DESTROY.replace(/\n/g, '\r\n')] } });
+
+      expect(ddbSend).toHaveBeenCalledTimes(1);
+    });
+
+    test.each([
+      ['one string, which is no list of rules', NO_DESTROY, [ASK_DEPLOY]],
+      ['a list with an entry that is no string, beside a rule that is given again', [7, NO_DESTROY], [NO_DESTROY]],
+    ])('writes over stored cedar_policies that are %s', async (_shape, stored, given) => {
+      storing({ cedar_policies: stored });
+
+      await onboardRepo('us-east-1', 'RepoTable', 'acme/a', { set: { cedar_policies: given } });
+
+      expect(written()?.[':cedar_policies']).toEqual(given);
+    });
+
+    test.each([
+      ['a list that also holds an entry that is no string', [7, NO_DESTROY, ASK_PUBLISH]],
+      // A task is given the entries of a string set as it is given those of a list.
+      ['a string set', new Set([NO_DESTROY, ASK_PUBLISH])],
+    ])('lists the rules of %s that are not among those given', async (_shape, stored) => {
+      storing({ cedar_policies: stored });
+
+      await expect(onboardRepo('us-east-1', 'RepoTable', 'acme/a', { set: { cedar_policies: [ASK_PUBLISH] } }))
+        .rejects.toThrow(':\n  cedar_policies: // Terraform state is not destroyed. (rule_id: no_terraform_destroy)\nPass them');
+      expect(ddbSend).not.toHaveBeenCalled();
+    });
+
+    test('lists a stored entry on one line, without its control characters', async () => {
+      // An escape sequence and a tab in the first line of a rule with CRLF line ends, and a line break inside a stored ref.
+      const escape = String.fromCharCode(27);
+      storing({
+        cedar_policies: [`// Nothing under prod/${escape}[2K is\twritten.\r\n${NO_DESTROY.replace(/\n/g, '\r\n')}`],
+        cedar_policy_modules: [`${AUDIT}\n@1.2.3`],
+      });
+
+      await expect(onboardRepo('us-east-1', 'RepoTable', 'acme/a', {
+        set: { cedar_policies: [ASK_DEPLOY], cedar_policy_modules: [`${GUARD}@^1.0.0`] },
+      })).rejects.toThrow(
+        ':\n  cedar_policies: // Nothing under prod/[2K iswritten. (rule_id: no_terraform_destroy)\n'
+        + `  cedar_policy_modules: ${AUDIT}@1.2.3\nPass them`,
+      );
+    });
+  });
 });

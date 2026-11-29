@@ -61,12 +61,24 @@ function textFile(flag: string): (file: string) => string | undefined {
   };
 }
 
+/**
+ * The parser of `--cedar-policy-file`. A file without a `permit (` or `forbid (`, written with or without the space, is no rule file
+ * and is refused. Whether its text is Cedar is the engine's to say, when a task starts.
+ */
+function ruleFile(file: string): string | undefined {
+  const text = textFile('--cedar-policy-file')(file);
+  if (text !== undefined && !/\b(?:permit|forbid)\s*\(/.test(text)) {
+    throw new CliError(`--cedar-policy-file '${file}' holds no permit or forbid statement.`);
+  }
+  return text;
+}
+
 /** The repeatable flag of a column that pins registry assets of one kind. The rest of a ref is checked when a task starts. */
-function registryRefs(flag: string, kind: string, asset: string): RepoSettingFlag {
+function registryRefs(flag: string, kind: string, asset: string, replaceNote = ''): RepoSettingFlag {
   const prefix = `registry://${kind}/`;
   return {
     flag: `${flag} <ref>`,
-    description: `${asset} from the registry, ${prefix}namespace/name@constraint (repeatable). The refs given replace the stored list.`,
+    description: `${asset} from the registry, ${prefix}namespace/name@constraint (repeatable). The refs given replace the stored list${replaceNote}.`,
     list: true,
     parse: (raw) => {
       const ref = trimmed(raw);
@@ -106,7 +118,12 @@ export const REPO_SETTINGS: Readonly<Record<keyof RepoSettings, RepoSettingFlag 
   },
   runtime_arn: { flag: '--runtime-arn <arn>', description: 'Override AgentCore runtime ARN (agentcore only)', parse: trimmed },
   model_id: { flag: '--model <model-id>', description: 'Foundation model ID override', parse: trimmed },
-  github_token_secret_arn: { flag: '--token-secret-arn <arn>', description: 'Per-repo GitHub token Secrets Manager ARN', parse: trimmed },
+  github_token_secret_arn: {
+    flag: '--token-secret-arn <arn>',
+    description: "Secrets Manager ARN of the GitHub token for the platform's own reads, checks and status comments of this repository. "
+      + "The agent clones and pushes with the platform's token.",
+    parse: trimmed,
+  },
   max_turns: {
     flag: '--max-turns <n>',
     description: 'Default max turns for tasks (1-500)',
@@ -179,13 +196,16 @@ export const REPO_SETTINGS: Readonly<Record<keyof RepoSettings, RepoSettingFlag 
   },
   cedar_policies: {
     flag: '--cedar-policy-file <path>',
-    description: 'Cedar rules for this repository, one file per entry (repeatable). The files given replace the stored rules. '
+    description: 'Cedar rules for this repository, one file per entry (repeatable). '
+      + 'The files given replace the stored rules; dropping a stored rule needs --allow-drop. '
       + `One tier per file: hard and soft rules go in separate files. The files are UTF-8, at most ${REPO_TEXT_MAX_BYTES / 1024} KB together.`,
     list: true,
     maxBytes: REPO_TEXT_MAX_BYTES,
-    parse: textFile('--cedar-policy-file'),
+    parse: ruleFile,
   },
   mcp_servers: registryRefs('--mcp-server', 'mcp_server', 'MCP server'),
-  cedar_policy_modules: registryRefs('--cedar-policy-module', 'cedar_policy_module', 'Cedar policy module'),
+  cedar_policy_modules: registryRefs(
+    '--cedar-policy-module', 'cedar_policy_module', 'Cedar policy module', '; dropping a stored module needs --allow-drop',
+  ),
   skills: registryRefs('--skill', 'skill', 'Skill'),
 };

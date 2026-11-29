@@ -43,11 +43,31 @@ export interface OnboardRepoOptions {
   readonly set?: RepoSettings;
   /** Columns to remove from the row. */
   readonly unset?: readonly (keyof RepoSettings)[];
+  /** Let `set` drop the stored rules and policy modules that are not among those it gives. Without it such a call is refused. */
+  readonly allowDrop?: boolean;
 }
 
 export interface OnboardRepoDependencies {
   /** Override for deterministic/offline tests; production uses the regional AWS client. */
   readonly lambdaMicrovmClientFactory?: LambdaMicrovmProbeClientFactory;
+}
+
+/**
+ * The stored entries that are not among those given; `key` says which entries are the same one. None when the list is not given.
+ * The stored entries are those of a list or of a string set: a task is given the entries of either.
+ * Any other stored value, and an entry that is no string, is not compared: the write replaces it.
+ */
+function notAmong(stored: unknown, given: readonly string[] | undefined, key: (entry: string) => string): string[] {
+  if (!given) return [];
+  const kept = new Set(given.map(key));
+  const entries: unknown[] = Array.isArray(stored) || stored instanceof Set ? [...stored] : [];
+  return entries.filter((entry): entry is string => typeof entry === 'string' && !kept.has(key(entry)));
+}
+
+/** A stored rule as the refusal lists it: its first line, then the rule ids that its text names. */
+function ruleLine(rule: string): string {
+  const ids = [...rule.matchAll(/@rule_id\s*\(\s*"([\w-]+)"/g)].map((match) => match[1]);
+  return `${rule.trim().split(/\r?\n/, 1)[0]}${ids.length > 0 ? ` (rule_id: ${ids.join(', ')})` : ''}`;
 }
 
 /**
@@ -88,6 +108,24 @@ export async function onboardRepo(
 
   if (unset.length > 0 && !existing) {
     throw new RepoNotOnboardedError(repo);
+  }
+
+  if (!options.allowDrop) {
+    // The same rule: the same text without surrounding whitespace (a Blueprint stores the text as written, the command trims it), CRLF read as LF.
+    // The same policy module: the same ref up to the version constraint, so a pin whose constraint moves is not a drop.
+    // An entry is listed on one line, without the control characters of its stored text.
+    const dropped = [
+      ...notAmong(existing?.cedar_policies, set.cedar_policies, (rule) => rule.trim().replace(/\r\n/g, '\n'))
+        .map((rule) => `cedar_policies: ${ruleLine(rule)}`),
+      ...notAmong(existing?.cedar_policy_modules, set.cedar_policy_modules, (ref) => ref.split('@', 1)[0])
+        .map((ref) => `cedar_policy_modules: ${ref}`),
+    ].map((line) => `  ${line.replace(/\p{Cc}/gu, '')}`);
+    if (dropped.length > 0) {
+      throw new CliError(
+        `This command would drop stored entries of '${repo}' that are not among those given:\n${dropped.join('\n')}\n`
+        + `Pass them as well to keep them, or add --allow-drop to drop them. 'bgagent repo show ${repo} --output json' prints the stored entries in full.`,
+      );
+    }
   }
 
   const stored = unset.includes('compute_type') ? undefined : existing?.compute_type;

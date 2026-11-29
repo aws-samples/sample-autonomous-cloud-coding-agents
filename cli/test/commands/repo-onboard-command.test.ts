@@ -47,6 +47,10 @@ describe('repo onboard/offboard commands', () => {
   const MCP_REF = 'registry://mcp_server/acme/aws-knowledge@^1.0.0';
   const MODULE_REF = 'registry://cedar_policy_module/acme/guard@^1.0.0';
   const SKILL_REF = 'registry://skill/acme/readme-helper@^1.0.0';
+  const RULES_NOTE = 'Cedar rules are parsed when a task of this repository starts, not by this command: '
+    + 'a rule file or policy module that the engine cannot load fails those tasks at their start.';
+  const deployNote = (column: string): string => `${column}: a deploy of a Blueprint that declares this repository `
+    + "replaces this list with the Blueprint's, or removes it when the Blueprint declares none.";
 
   beforeEach(() => {
     process.env.AWS_REGION = 'us-east-1';
@@ -228,7 +232,29 @@ describe('repo onboard/offboard commands', () => {
       deployment: { stackName: 'backgroundagent-dev', computeSubstrate: null, computeDeploymentMode: null, computeTypes: null },
       set,
       unset,
+      allowDrop: undefined,
     });
+  });
+
+  test('repo onboard --allow-drop tells onboardRepo that stored rules and policy modules may be dropped', async () => {
+    await makeRepoCommand().parseAsync([
+      'node', 'test', 'onboard', 'acme/a', '--region', 'us-east-1', '--allow-drop', '--cedar-policy-module', MODULE_REF,
+    ]);
+
+    expect((onboardRepo as jest.Mock).mock.calls[0][3]).toMatchObject({ set: { cedar_policy_modules: [MODULE_REF] }, allowDrop: true });
+  });
+
+  test.each([
+    // With the space of the shipped rules (agent/policies), without it, and with a line break in its place.
+    'forbid (principal, action, resource);',
+    'forbid(principal, action, resource);',
+    '@tier("soft")\n@rule_id("allow_docs")\npermit\n(principal, action, resource);',
+  ])('repo onboard takes a --cedar-policy-file whose text is %j', async (rule) => {
+    await makeRepoCommand().parseAsync([
+      'node', 'test', 'onboard', 'acme/a', '--region', 'us-east-1', '--cedar-policy-file', promptFile('statement.cedar', rule),
+    ]);
+
+    expect((onboardRepo as jest.Mock).mock.calls[0][3].set).toStrictEqual({ cedar_policies: [rule] });
   });
 
   test('repo onboard stores a --system-prompt-file of exactly 64 KB', async () => {
@@ -247,16 +273,18 @@ describe('repo onboard/offboard commands', () => {
     const limit = Number(kib) * Number(bytesPerKib);
     expect(limit).toBeGreaterThan(0);
     // Two bytes per character: a count of characters would let both commands through.
-    const most = 'é'.repeat(limit / 2 - 1);
+    // Each file is a statement that its comment pads: a file without a statement is refused before the sizes are added.
+    const rule = (comment: string): string => `forbid (principal, action, resource); // ${comment}`;
+    const most = rule('é'.repeat((limit - 2 * Buffer.byteLength(rule(''))) / 2 - 1));
     const onboard = (last: string): Promise<unknown> => makeRepoCommand().parseAsync([
       'node', 'test', 'onboard', 'acme/a', '--region', 'us-east-1',
       '--cedar-policy-file', promptFile('most.cedar', most), '--cedar-policy-file', promptFile('last.cedar', last),
     ]);
 
-    await onboard('é');
-    expect((onboardRepo as jest.Mock).mock.calls[0][3].set).toStrictEqual({ cedar_policies: [most, 'é'] });
+    await onboard(rule('é'));
+    expect((onboardRepo as jest.Mock).mock.calls[0][3].set).toStrictEqual({ cedar_policies: [most, rule('é')] });
 
-    await expect(onboard('éa')).rejects.toThrow(`--cedar-policy-file: ${limit + 1} bytes exceed the limit of ${limit}.`);
+    await expect(onboard(rule('éa'))).rejects.toThrow(`--cedar-policy-file: ${limit + 1} bytes exceed the limit of ${limit}.`);
     expect(onboardRepo).toHaveBeenCalledTimes(1);
   });
 
@@ -280,7 +308,7 @@ describe('repo onboard/offboard commands', () => {
       "Repository 'acme/a' updated (status: active).",
       undefined,
       'mcp_servers: stored entries replaced (2 before, 1 now).',
-      expect.stringContaining('RepoTable only'),
+      RULES_NOTE,
     ]);
 
     consoleSpy.mockClear();
@@ -292,8 +320,33 @@ describe('repo onboard/offboard commands', () => {
     expect(notes.slice(0, 3)).toEqual([
       'cedar_policies: stored entries replaced (1 before, 2 now).',
       'mcp_servers: stored entries replaced (2 before, 1 now).',
-      expect.stringContaining('RepoTable only'),
+      RULES_NOTE,
     ]);
+  });
+
+  test.each([
+    ['a rule file', ['--cedar-policy-file', promptFile('noted.cedar', SOFT_RULE)], [RULES_NOTE]],
+    ['a policy module', ['--cedar-policy-module', MODULE_REF], [RULES_NOTE]],
+    ['an MCP server', ['--mcp-server', MCP_REF], [deployNote('mcp_servers')]],
+    ['a skill', ['--skill', SKILL_REF], [deployNote('skills')]],
+    [
+      'a skill, an MCP server and a policy module',
+      ['--skill', SKILL_REF, '--mcp-server', MCP_REF, '--cedar-policy-module', MODULE_REF],
+      [RULES_NOTE, deployNote('mcp_servers'), deployNote('skills')],
+    ],
+    ['no list', ['--max-turns', '50', '--unset', 'skills'], []],
+  ])('repo onboard with %s puts the notes on what was given in front of the notes of every onboard, in the text and in the JSON output', async (_given, flags, expected) => {
+    const onboard = ['node', 'test', 'onboard', 'acme/a', '--region', 'us-east-1', ...flags];
+    const first = [...expected, expect.stringContaining('RepoTable only')];
+
+    await makeRepoCommand().parseAsync(onboard);
+    // After the line that says what was done and the empty line.
+    expect(consoleSpy.mock.calls.map((c) => c[0]).slice(2, 2 + first.length)).toEqual(first);
+
+    consoleSpy.mockClear();
+    await makeRepoCommand().parseAsync([...onboard, '--output', 'json']);
+    const { notes } = JSON.parse(consoleSpy.mock.calls[0][0] as string) as { notes: string[] };
+    expect(notes.slice(0, first.length)).toEqual(first);
   });
 
   test.each([
@@ -319,6 +372,10 @@ describe('repo onboard/offboard commands', () => {
   const LATIN1_FILE = promptFile('latin1.md', Buffer.from('café', 'latin1'));
   // ASCII text in UTF-16 without a byte order mark is valid UTF-8, with a NUL after every character.
   const UTF16_FILE = promptFile('utf16.md', Buffer.from('Prefer small commits.', 'utf16le'));
+  // Both words, and neither in front of a parenthesis.
+  const PROSE_FILE = promptFile('prose.cedar', 'Rules that forbid a command or permit it (see the guide).\n');
+  // A word that only ends like the keyword.
+  const OTHER_WORD_FILE = promptFile('other-word.cedar', 'unforbid (principal, action, resource);');
   const COLUMNS = 'compute_type, runtime_arn, model_id, github_token_secret_arn, max_turns, poll_interval_ms, max_budget_usd, '
     + 'memory_token_budget, approval_gate_cap, build_command, lint_command, system_prompt_overrides, cedar_policies, mcp_servers, '
     + 'cedar_policy_modules, skills';
@@ -368,6 +425,9 @@ describe('repo onboard/offboard commands', () => {
     ['--cedar-policy-file', ABSENT_FILE, `Cannot read --cedar-policy-file '${ABSENT_FILE}': ENOENT`],
     ['--cedar-policy-file', UTF16_FILE, `Cannot read --cedar-policy-file '${UTF16_FILE}': the file holds a NUL character (UTF-16 or binary?)`],
     ['--cedar-policy-file', promptFile('blank.cedar', ' \n\t\n'), emptyRefusal('--cedar-policy-file', 'cedar_policies')],
+    ['--cedar-policy-file', PROSE_FILE, `--cedar-policy-file '${PROSE_FILE}' holds no permit or forbid statement.`],
+    ['--cedar-policy-file', OTHER_WORD_FILE, `--cedar-policy-file '${OTHER_WORD_FILE}' holds no permit or forbid statement.`],
+    ['--cedar-policy-file', promptFile('upper-case.cedar', 'FORBID (principal, action, resource);'), "upper-case.cedar' holds no permit or forbid statement."],
     ['--mcp-server', SKILL_REF, `--mcp-server must start with registry://mcp_server/ (got '${SKILL_REF}').`],
     ['--mcp-server', `x${MCP_REF}`, `--mcp-server must start with registry://mcp_server/ (got 'x${MCP_REF}').`],
     ['--cedar-policy-module', MCP_REF, `--cedar-policy-module must start with registry://cedar_policy_module/ (got '${MCP_REF}').`],
@@ -398,9 +458,16 @@ describe('repo onboard/offboard commands', () => {
   });
 
   test.each([
-    ['--cedar-policy-file', 'The files given replace the stored rules. One tier per file: hard and soft rules go in separate files. The files are UTF-8, at most 64 KB together.'],
+    [
+      '--cedar-policy-file',
+      'The files given replace the stored rules; dropping a stored rule needs --allow-drop. '
+        + 'One tier per file: hard and soft rules go in separate files. The files are UTF-8, at most 64 KB together.',
+    ],
     ['--mcp-server', 'registry://mcp_server/namespace/name@constraint (repeatable). The refs given replace the stored list.'],
-    ['--cedar-policy-module', 'registry://cedar_policy_module/namespace/name@constraint (repeatable). The refs given replace the stored list.'],
+    [
+      '--cedar-policy-module',
+      'registry://cedar_policy_module/namespace/name@constraint (repeatable). The refs given replace the stored list; dropping a stored module needs --allow-drop.',
+    ],
     ['--skill', 'registry://skill/namespace/name@constraint (repeatable). The refs given replace the stored list.'],
   ])('repo onboard --help says of %s that it replaces what is stored, and prints no default behind that', (flag, sentence) => {
     const onboard = makeRepoCommand().commands.find((command) => command.name() === 'onboard');
@@ -409,6 +476,25 @@ describe('repo onboard/offboard commands', () => {
     expect(option?.description).toContain(sentence);
     // "(default: [])" behind the sentence would read as: without the flag, the stored list is replaced by an empty one.
     expect(option?.defaultValue).toBeUndefined();
+  });
+
+  test.each([
+    [
+      '--token-secret-arn',
+      "Secrets Manager ARN of the GitHub token for the platform's own reads, checks and status comments of this repository. "
+        + "The agent clones and pushes with the platform's token.",
+    ],
+    [
+      '--allow-drop',
+      'Let --cedar-policy-file and --cedar-policy-module drop the stored entries that are not among those given. '
+        + 'Without it such a command stops and lists them.',
+    ],
+  ])('repo onboard --help has a row for %s that says what it does', (flag, description) => {
+    const onboard = makeRepoCommand().commands.find((command) => command.name() === 'onboard');
+
+    expect(onboard?.options.find((option) => option.long === flag)?.description).toBe(description);
+    // A row of the options table begins with the flag: other rows name --allow-drop in their text.
+    expect(onboard?.helpInformation()).toMatch(new RegExp(`^ +${flag}[ <]`, 'm'));
   });
 
   test('reads BedrockGeoRegion and BedrockModelIds by their exact output names', async () => {
