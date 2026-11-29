@@ -124,11 +124,9 @@ export interface ComputeStrategy {
   startSession(input: {
     taskId: string;
     /**
-     * Stable user identifier (the task's Cognito sub) propagated to
-     * AgentCore via `runtimeUserId` on `InvokeAgentRuntimeCommand`. Used
-     * by AgentCore Identity to derive a workload access token and inject
-     * it into the agent container via the `WorkloadAccessToken` request
-     * header.
+     * The task's owner (`user_id` of the task record). The MicroVM
+     * strategy checks it against the record before it starts a session;
+     * the AgentCore and ECS strategies do not read it.
      */
     userId: string;
     payload: Record<string, unknown>;

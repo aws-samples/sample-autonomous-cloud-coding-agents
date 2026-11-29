@@ -46,16 +46,9 @@ export class AgentCoreComputeStrategy implements ComputeStrategy {
     const runtimeArn = input.blueprintConfig.runtime_arn;
     if (!runtimeArn) throw new Error('AgentCore compute requires a configured runtime ARN');
 
-    // `runtimeUserId` triggers AgentCore Identity's workload-access-token
-    // injection: when set, AgentCore exchanges the caller's identity for
-    // a workload token and delivers it to the agent container via the
-    // `WorkloadAccessToken` request header. Requires the orchestrator
-    // role to have `bedrock-agentcore:InvokeAgentRuntimeForUser` in
-    // addition to `InvokeAgentRuntime`.
     const command = new InvokeAgentRuntimeCommand({
       agentRuntimeArn: runtimeArn,
       runtimeSessionId: sessionId,
-      runtimeUserId: input.userId,
       contentType: 'application/json',
       accept: 'application/json',
       payload: new TextEncoder().encode(JSON.stringify({ input: input.payload })),
@@ -67,7 +60,6 @@ export class AgentCoreComputeStrategy implements ComputeStrategy {
       task_id: input.taskId,
       session_id: sessionId,
       runtime_arn: runtimeArn,
-      runtime_user_id: input.userId,
     });
 
     return {
