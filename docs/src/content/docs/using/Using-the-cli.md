@@ -47,14 +47,27 @@ bgagent repo onboard owner/repo --max-budget 5 --build-command 'npm run build &&
 # Remove a per-repo setting, so that the platform default applies again
 bgagent repo onboard owner/repo --unset max_budget_usd
 
-# Store the platform GitHub PAT (or a per-blueprint secret via --repo)
+# Remove a repository: its record is marked removed and expires about 30 days later.
+# A Blueprint that still declares it activates it again at the next deploy.
+bgagent repo offboard owner/repo
+
+# Store the platform's GitHub token, with which the agent clones and pushes
 bgagent github set-token
+# For a repository whose record names a token secret of its own: store, in addition
+# and not instead, the token of the platform's own reads and checks of that repository
 bgagent github set-token --repo owner/repo
+
+# End a user's Slack, Linear and Jira account links
+bgagent admin revoke-links teammate@example.com
 ```
 
 `repo onboard` prints whether it `onboarded`, `updated` or `re-activated` the repository. It needs `dynamodb:GetItem` and `dynamodb:UpdateItem` on the table of the `RepoTableName` stack output, in addition to `cloudformation:DescribeStacks` for the stack outputs, and `lambda:ListManagedMicrovmImages` when the repository's compute type is `lambda-microvm`. [Per-repo overrides](/sample-autonomous-cloud-coding-agents/customizing/per-repo-overrides) lists the settings and their flags.
 
-The operator commands `platform`, `repo`, `runtime`, `ops`, `webhook test` and `admin list-users` accept `--output json`; the credential-writing `github` and `admin invite-user`/`delete-user`/`reset-password` commands do not. Region defaults to `bgagent configure --region` or `AWS_REGION`.
+`repo onboard` and `repo offboard` record their change on the repository's record, and `repo show` prints it as `last_cli_change`: when the record was last changed with the CLI, by whom, and which settings that command set and removed. The name is the ARN that the command's AWS credentials resolve to; for a role of IAM Identity Center it ends with the session name, which is often an e-mail address. Every function that reads the table can read the value. The line names the last change made with the CLI only: a deploy of a Blueprint records none, and an earlier change is not kept. A full history needs CloudTrail data events for the table, which the operator switches on: the stack switches none on.
+
+`admin revoke-links <email-or-user-id>` ends a user's account links: it marks the user's rows in the Slack, Linear and Jira user-mapping tables `revoked` and keeps them, and a revoked row resolves no user on any of the three surfaces. `admin delete-user <email>` ends the links the same way before it deletes the Cognito user. For the links both need `cloudformation:DescribeStacks` on the stack, `dynamodb:Query` on the `PlatformUserIndex` of the user-mapping tables and `dynamodb:UpdateItem` on those tables; finding a user by e-mail needs `cognito-idp:ListUsers`. `revoked` ends a link and is no ban: linking the identity again writes the row anew.
+
+The operator commands `platform`, `repo`, `runtime`, `ops`, `webhook test` and `admin list-users` accept `--output json`; the credential-writing `github` and `admin invite-user`/`delete-user`/`reset-password` commands and `admin revoke-links` do not. Region defaults to `bgagent configure --region` or `AWS_REGION`.
 
 ### Submitting a task
 
@@ -125,7 +138,7 @@ Created:     2026-04-01T00:39:51.271Z
 | `--trace` | Enable detailed tracing: raises progress preview cap to 4 KB and uploads full NDJSON trajectory to S3 on completion. Download with `bgagent trace download`. |
 | `--approval-timeout` | Cedar HITL per-task approval timeout in seconds (default 300). A matching rule with its own `@approval_timeout_s` annotation still takes the minimum. See [Approval gates](/sample-autonomous-cloud-coding-agents/using/approval-gates-cedar-hitl). |
 | `--microvm-sleep-after` | Seconds to wait for approval before putting a Lambda MicroVM to sleep (default 60; 0–3600 accepted). Use `off` to keep it awake. Requires the deployment's automatic-sleep feature to be enabled; does not change approval deadlines or affect other compute backends. |
-| `--pre-approve` | Cedar HITL scope to approve up-front (repeatable). Scope forms: `all_session`, `tool_type:<name>`, `tool_group:<name>`, `bash_pattern:<glob>`, `write_path:<glob>`, `rule:<rule_id>`. Hard-deny rules are always enforced. |
+| `--pre-approve` | Cedar HITL scope to approve up-front (repeatable). Scope forms: `all_session`, `tool_type:<name>`, `tool_group:<name>`, `bash_pattern:<glob>`, `write_path:<glob>`, `rule:<rule_id>`. Every repository accepts every scope, and `submit` asks for no confirmation. `tool_type:<name>` and `tool_group:<name>` approve every later gate of the tools they name. Hard-deny rules are always enforced. |
 | `--wait` | Poll until the task reaches a terminal status. |
 | `--output` | Output format: `text` (default) or `json`. |
 

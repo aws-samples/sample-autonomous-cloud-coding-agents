@@ -15,9 +15,11 @@ Every Cedar policy in a blueprint is tagged with `@tier("hard")` or `@tier("soft
 
 Both tiers use the same Cedar syntax. The annotation is all that differs.
 
+A file rule (action `write_file`) judges a write made with the Write, Edit or NotebookEdit tool, by the path the call names. A command rule (action `execute_bash`) judges a Bash call by the text of its command and matches the forms of the command that its patterns name. The rules are a safety net for an agent that follows its instructions. Protect the default branch on GitHub, and review the pull request.
+
 ## Where rules live
 
-A repository's rules come from its `Blueprint` construct (`security.cedarPolicies`, an array of Cedar policy strings) and from any registry Cedar policy modules attached to it. The same array can be written without a deploy: `bgagent repo onboard <owner/repo> --cedar-policy-file <path>` takes one rule file per flag, each file is one entry with one tier, and the files given replace the stored rules. The rules are appended to the platform's built-in rules. Each string declares its own tier:
+A repository's rules come from its `Blueprint` construct (`security.cedarPolicies`, an array of Cedar policy strings) and from any registry Cedar policy modules attached to it. The same array can be written without a deploy: `bgagent repo onboard <owner/repo> --cedar-policy-file <path>` takes one rule file per flag, and each file is one entry with one tier and must hold a `permit` or `forbid` statement. The files given replace the stored rules. When a stored rule is not among them, the command writes nothing and lists the rules it would drop; `--allow-drop` lets it drop them. The rules are appended to the platform's built-in rules. Each string declares its own tier:
 
 ```ts
 // cdk/src/blueprints/definitions.ts, in resolveBlueprintDefinitions
@@ -43,11 +45,11 @@ definitions.push({
 });
 ```
 
-- The hard rule blocks Write and Edit for files under any directory named `prod`, including nested directories. It matches both relative and absolute paths as supplied by the tool.
+- The hard rule blocks Write, Edit and NotebookEdit calls for files under any directory named `prod`, including nested directories. It matches both relative and absolute paths as supplied by the tool.
 - Keep hard and soft rules in **separate entries**. An entry that declares both tiers, or `@rule_id` without a tier, fails task start rather than being guessed.
 - An entry with no annotations at all is treated as a legacy soft rule with a generated rule ID (`legacy_extra_<n>`).
 - The soft rule asks for approval with a 900-second limit. The task's approval window can shorten it. The default gives 300 seconds, `--approval-timeout 600` gives 600, and `--approval-timeout 3600` gives 900. The remaining task lifetime can shorten the window further.
-- Disabling built-in soft rules and capping `--pre-approve` scopes per repository are not supported yet.
+- Disabling built-in soft rules is not supported yet. Neither is a per-repository cap on `--pre-approve` scopes: every repository accepts every scope, `bgagent submit` asks for no confirmation, and `tool_type:<name>` and `tool_group:<name>` approve every later gate of the tools they name.
 
 The built-in rules are in [`hard_deny.cedar`](../../agent/policies/hard_deny.cedar) and [`soft_deny.cedar`](../../agent/policies/soft_deny.cedar). `bgagent repo show <owner/repo> --output json` prints what the repository's record holds: its inline rules (`cedar_policies`) and the registry modules it pins (`cedar_policy_modules`). To see the additional rules the agent loads at task start, inspect those modules. What counts is the record, not the Blueprint: a module list that the Blueprint leaves out stays pinned, and is detached with `assets: { cedarPolicyModules: [] }` and a deploy, or with `bgagent repo onboard <owner/repo> --unset cedar_policy_modules`.
 
@@ -57,11 +59,11 @@ Every tool call the agent makes is evaluated as a Cedar `(principal, action, res
 
 | Element | Values you'll see in rules |
 |---|---|
-| **action** | `Agent::Action::"execute_bash"` — any Bash command<br>`Agent::Action::"write_file"` — Write + Edit tool calls<br>`Agent::Action::"invoke_tool"` — catch-all for other tools |
+| **action** | `Agent::Action::"execute_bash"` — any Bash command<br>`Agent::Action::"write_file"` — Write, Edit and NotebookEdit tool calls<br>`Agent::Action::"invoke_tool"` — every tool call, with the tool as the resource (`resource == Agent::Tool::"WebFetch"`); a NotebookEdit call is also evaluated as `Edit` |
 | **context.command** | For `execute_bash`: the command string |
-| **context.file_path** | For `write_file`: the target path (repo-relative or absolute) |
+| **context.file_path** | For `write_file`: the target path (repo-relative or absolute); for a NotebookEdit call, its `notebook_path` |
 
-`principal` and `resource` are present for future vocabulary extension; today's rules use them only as positional placeholders.
+`principal` and `resource` are present for future vocabulary extension; today's rules use them only as positional placeholders, except `resource` in an `invoke_tool` rule, where it names the tool.
 
 ## Annotation reference
 
@@ -132,11 +134,11 @@ forbid (principal, action == Agent::Action::"execute_bash", resource)
 
 ## Multi-match behavior
 
-A single tool call can match several rules. When that happens the engine merges them:
+A single tool call can match several soft rules, and each of them applies: a rule on the tool (`invoke_tool`) as well as a rule on the command or the path. A `rule:<rule_id>` approval covers its own rule only, so the call passes on rule approvals when every soft rule it matches is approved. Otherwise the agent asks, and the request is about the matching rules that are not approved yet:
 
-- **Timeout** — the shortest of the task's approval window and the `@approval_timeout_s` limits on the matching rules.
-- **Severity** — the maximum across matches (`high` > `medium` > `low`).
-- **`matching_rule_ids`** — the full set, so the CLI can show the user every rule that fired.
+- **Timeout** — the shortest of the task's approval window and the `@approval_timeout_s` limits on those rules.
+- **Severity** — the highest among those rules (`high` > `medium` > `low`).
+- **`matching_rule_ids`** — the ids of the soft rules that gate the request: the rules the call matched that no `rule:` scope had approved. `bgagent pending` shows them on its `rules:` line.
 
 If a hard-deny rule matches, any soft-deny matches are ignored — hard-deny short-circuits the evaluation.
 
@@ -145,18 +147,19 @@ If a hard-deny rule matches, any soft-deny matches are ignored — hard-deny sho
 The agent's policy engine loads the rules and runs a probe Cedar evaluation when the agent starts, after the task has been accepted. Any of the following cause task-start failure with a clear error, never silent fall-through:
 
 - Malformed Cedar syntax.
+- A rule that reads `context.command` or `context.file_path` in a probe request that does not carry it. The probe evaluates one call each of the Read, Write, Edit, NotebookEdit and Bash tools. `context.command` is set for `execute_bash` only and `context.file_path` for `write_file` only: name that action in the rule.
 - Duplicate `@rule_id` across hard + soft tiers.
 - An entry that declares both `@tier("hard")` and `@tier("soft")`, or `@rule_id` without a `@tier`.
 - Missing `@rule_id` on a rule that declares a tier.
 - `@approval_timeout_s` below the 30 s floor or non-integer.
 - Combined hard + soft Cedar text exceeding 64 KB.
 
-Fix the Blueprint and redeploy, or fix the rule file and run `bgagent repo onboard` again with every rule file of the repository (the files given replace the stored rules); then resubmit.
+Fix the Blueprint and redeploy, or fix the rule file and run `bgagent repo onboard` again with every rule file of the repository and `--allow-drop`: the files given replace the stored rules, and without the flag the command stops and lists the stored rule that the corrected file replaces. Then resubmit.
 
 ## Capacity and UX budgets
 
 - **`approvalGateCap`** (1–500, default 50) — per-task ceiling on how many gates can fire before the task is force-terminated. It's a circuit breaker for runaway policy matches, not a rate limit for humans. Raise it for long migrations; lower it for high-risk blueprints.
-- A per-repository cap on what `--pre-approve` may seed (`maxPreApprovalScope`) is designed but not implemented yet.
+- A per-repository cap on what `--pre-approve` may seed (`maxPreApprovalScope`) is designed but not implemented yet (section 7.5 of the [design doc](../design/CEDAR_HITL_GATES.md)): every repository accepts every scope.
 
 ## Testing policies before shipping
 

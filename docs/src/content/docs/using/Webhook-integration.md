@@ -91,7 +91,23 @@ curl -X POST "$API_URL/webhooks/tasks" \
   -d "$BODY"
 ```
 
-The request body is identical to `POST /v1/tasks` (same `repo`, `issue_number`, `task_description`, `workflow_ref`, `pr_number`, `max_turns`, `max_budget_usd` fields). The `Idempotency-Key` header is also supported. You can submit `coding/pr-iteration-v1` tasks via webhook to automate PR feedback loops, or `coding/pr-review-v1` tasks to trigger automated code reviews.
+The request body is that of `POST /v1/tasks` (same `repo`, `issue_number`, `task_description`, `workflow_ref`, `pr_number`, `max_turns`, `max_budget_usd` fields), except for presigned attachments. The `Idempotency-Key` header is also supported. You can submit `coding/pr-iteration-v1` tasks via webhook to automate PR feedback loops, or `coding/pr-review-v1` tasks to trigger automated code reviews.
+
+An attachment on the webhook is inline data (up to 500 KB per attachment and 3 MB per request) or a URL attachment. A presigned attachment, one without data and without a URL, is answered `400 VALIDATION_ERROR`: an upload is confirmed on `POST /v1/tasks/{task_id}/confirm-uploads`, which takes a signed-in user, so presigned upload is available on `POST /v1/tasks` only. The [API contract](/sample-autonomous-cloud-coding-agents/architecture/api-contract#create-task) lists the fields of an attachment.
+
+For example, a request body with an inline file and a URL attachment (`data` is the file's content in base64):
+
+```json
+{
+  "repo": "owner/repo",
+  "workflow_ref": "coding/new-task-v1",
+  "task_description": "Fix the error in the attached log",
+  "attachments": [
+    {"type": "file", "filename": "error.log", "content_type": "text/x-log", "data": "RXJyb3I6IGNvbm5lY3Rpb24gcmVmdXNlZAo="},
+    {"type": "url", "url": "https://example.com/mockup.png"}
+  ]
+}
+```
 
 **Example response** (same shape as a successful `POST /tasks`  - `status` is `SUBMITTED`; session, PR, and cost fields are `null` until the run progresses):
 

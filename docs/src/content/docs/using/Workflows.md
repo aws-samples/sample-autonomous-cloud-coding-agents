@@ -14,6 +14,10 @@ The shipped workflows that cover the full lifecycle of a code change:
 | `knowledge/web-research-v1` | Research a question from the task description and attachments (no repo required), delivering a written result. | Research artifact |
 | `default/agent-v1` | The conservative fallback when nothing else is selected: run the request through a read-leaning agent and deliver the result. No repo, build, or PR assumptions. | Artifact |
 
+A task of `default/agent-v1` or `knowledge/web-research-v1` has none of the tools Bash, Write, Edit and NotebookEdit. When its request names a repository, the repository is cloned for the agent to read: the platform runs no install and no build in it and commits and pushes nothing, the answer is delivered as the task's artifact, and the task ends `COMPLETED` without a pull request.
+
+An artifact is an object in the artifacts bucket (the `TraceArtifactsBucketName` stack output), under `artifacts/<task_id>/`; the bucket keeps an object for 7 days. The task carries the object's `s3://` URI (`artifact_uri`, the `Artifact:` line of `bgagent status`), not its text: reading the object needs AWS credentials that can read that key. The task's events carry the first 200 characters of the answer (4 KB for a task submitted with `--trace`).
+
 ### When to use each coding workflow
 
 **`coding/new-task-v1`** (the mapping target for the old `new_task`) - You have a feature request, bug report, or task description and want the agent to implement it from scratch. The agent creates a fresh branch, writes code, runs tests, and opens a new PR. Use this for greenfield work: adding features, fixing bugs, writing tests, refactoring, or updating documentation. Submitted via the CLI with `--issue`/`--task` and no PR flag.
