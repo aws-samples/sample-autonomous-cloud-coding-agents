@@ -86,11 +86,12 @@ jest.mock('../../src/handlers/shared/preflight', () => ({
 
 const mockStartSession = jest.fn();
 const mockPollSession = jest.fn();
+const mockStopSession = jest.fn();
 jest.mock('../../src/handlers/shared/compute-strategy', () => ({
   resolveComputeStrategy: () => ({
     startSession: (...a: unknown[]) => mockStartSession(...a),
     pollSession: (...a: unknown[]) => mockPollSession(...a),
-    stopSession: jest.fn(),
+    stopSession: (...a: unknown[]) => mockStopSession(...a),
   }),
 }));
 jest.mock('../../src/handlers/shared/strategies/ecs-strategy', () => ({ deleteEcsPayload: jest.fn() }));
@@ -362,6 +363,59 @@ describe('poll window', () => {
 
     expect(after(101)).toEqual({ shouldContinue: true, delay: { seconds: 300 } });
     expect(after(102)).toEqual({ shouldContinue: false });
+  });
+});
+
+describe('session stop in the finalize step', () => {
+  /** Runs the handler over a wait whose first poll reads the task as `status`. */
+  async function finalizeAfterWaitEndedOn(status: TaskStatusType) {
+    mockPollTaskStatus.mockResolvedValue({ attempts: 1, lastStatus: status });
+    await handler({ task_id: 'TASK001' }, pollingContext() as never);
+  }
+
+  test.each([
+    ['agentcore', HANDLE],
+    ['ecs', ECS_HANDLE],
+  ])('stops the %s session of a task that was cancelled', async (computeType, handle) => {
+    mockLoadBlueprintConfig.mockResolvedValue({ compute_type: computeType, runtime_arn: RUNTIME_ARN });
+    mockStartSession.mockResolvedValue(handle);
+
+    await finalizeAfterWaitEndedOn(TaskStatus.CANCELLED);
+
+    expect(mockStopSession).toHaveBeenCalledTimes(1);
+    expect(mockStopSession).toHaveBeenCalledWith(handle, { abortSignal: expect.any(AbortSignal) });
+    expect(mockStopSession.mock.calls[0][1].abortSignal.aborted).toBe(false);
+    expect(mockFinalizeTask).toHaveBeenCalledTimes(1);
+    expect(mockFinalizeTask.mock.invocationCallOrder[0]).toBeLessThan(mockStopSession.mock.invocationCallOrder[0]);
+  });
+
+  test('does not stop the session of a task that completed', async () => {
+    await finalizeAfterWaitEndedOn(TaskStatus.COMPLETED);
+
+    expect(mockStopSession).not.toHaveBeenCalled();
+    expect(mockFinalizeTask).toHaveBeenCalledTimes(1);
+  });
+
+  test('stops the session of a cancelled task whose finalization fails', async () => {
+    mockFinalizeTask.mockRejectedValue(new Error('Rate exceeded'));
+
+    await expect(finalizeAfterWaitEndedOn(TaskStatus.CANCELLED)).rejects.toThrow('Rate exceeded');
+
+    expect(mockStopSession).toHaveBeenCalledWith(HANDLE, { abortSignal: expect.any(AbortSignal) });
+  });
+
+  test('finalizes the task once when the stop fails, and logs the failure', async () => {
+    // A step that throws is run again by the durable SDK, and the finalization with it.
+    mockStopSession.mockRejectedValue(new Error('stopSession called with non-agentcore handle'));
+
+    await finalizeAfterWaitEndedOn(TaskStatus.CANCELLED);
+
+    expect(mockStopSession).toHaveBeenCalledTimes(1);
+    expect(mockFinalizeTask).toHaveBeenCalledTimes(1);
+    expect(mockLogWarn).toHaveBeenCalledWith(
+      expect.stringContaining('stop the session'),
+      { session_id: HANDLE.sessionId, error: 'Error: stopSession called with non-agentcore handle' },
+    );
   });
 });
 

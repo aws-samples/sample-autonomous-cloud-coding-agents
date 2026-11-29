@@ -574,6 +574,18 @@ const durableHandler: DurableExecutionHandler<OrchestrateTaskEvent, void> = asyn
           strategy: microvmStrategy,
           emitEvent: (type, metadata, options) => emitTaskEvent(taskId, type, metadata, correlation, options),
         });
+      } else if (finalPollState.lastStatus === TaskStatus.CANCELLED) {
+        // The cancel may have written the status alone. A session that it
+        // stopped as well is gone, which stopSession accepts. The time limit
+        // keeps an unanswered request from ending the invocation mid-step.
+        const stopTimeoutMs = 25_000;
+        try {
+          await resolveComputeStrategy(blueprintConfig).stopSession(sessionHandle, { abortSignal: AbortSignal.timeout(stopTimeoutMs) });
+        } catch (err) {
+          log.warn('Could not stop the session of the cancelled task', {
+            session_id: sessionHandle.sessionId, error: String(err),
+          });
+        }
       }
     }
     if (!finalized) return;
