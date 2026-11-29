@@ -61,7 +61,7 @@ export function ApprovalCard({ request, taskTitle, onDecided }: {
     >
       <SpaceBetween size="m">
         <div>
-          <Box variant="awsui-key-label">What it wants to do</Box>
+          <Box variant="awsui-key-label">Tool input, first 256 characters (text taken for a credential is replaced)</Box>
           <Box variant="code" display="block">{request.tool_input_preview || request.tool_name}</Box>
         </div>
         <KeyValuePairs
