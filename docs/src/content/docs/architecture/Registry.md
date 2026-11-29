@@ -84,7 +84,7 @@ Agent Registry is enabled by default for compatibility. Customers that cannot us
 cdk deploy --context enableAgentRegistry=false
 ```
 
-The boolean or string value `false` omits the registry nested stack, registry API, IAM grants, `AGENT_REGISTRY_ID`, and registry outputs. Repositories without `registry://` references continue to run normally. If a repository's record still holds a registry reference (`bgagent repo show <owner/repo>` prints the record, and deleting a list from the Blueprint leaves it there), task startup fails closed with an error directing the operator to detach the list, with `assets: { <list>: [] }` and a deploy or with `bgagent repo onboard <owner/repo> --unset <column>`, or to deploy with `enableAgentRegistry=true`.
+The boolean or string value `false` omits the registry nested stack, registry API, IAM grants, `AGENT_REGISTRY_ID`, and registry outputs. Repositories without `registry://` references continue to run normally. If a repository's record still holds a registry reference (`bgagent repo show <owner/repo>` prints the record), task startup fails closed with an error directing the operator to remove the `registry://` refs from the repository record, or deploy with `enableAgentRegistry=true`. It says how for each kind of list. MCP servers and skills: leave them out of the Blueprint and deploy, or run `bgagent repo onboard <owner/repo> --unset mcp_servers --unset skills`. Policy modules: declare `assets.cedarPolicyModules` as `[]` in the Blueprint and deploy, or run `bgagent repo onboard <owner/repo> --unset cedar_policy_modules`; a list of policy modules that the Blueprint leaves out stays in the record.
 
 The string form is case-sensitive: use lowercase `true` or `false`. Any other value fails synthesis with an actionable validation error.
 
@@ -92,7 +92,7 @@ This is an infrastructure switch, not a pause control. Changing an existing enab
 
 ## 6. Governance: the approval state machine
 
-Records move through `CREATING → DRAFT → PENDING_APPROVAL → APPROVED` (plus `REJECTED`, `DEPRECATED`). **Only `APPROVED` resolves.** The spike established three facts that shape the design:
+Records move through `CREATING → DRAFT → PENDING_APPROVAL → APPROVED` (plus `REJECTED`, `DEPRECATED`). **Only `APPROVED` and `DEPRECATED` resolve (§8).** The spike established three facts that shape the design:
 
 1. **`CreateRegistryRecord` is async** and lands in `DRAFT` — even when the registry has `autoApproval: true`. The `autoApproval` flag does **not** auto-publish our records.
 2. **`DRAFT → APPROVED` is not a legal direct transition.** `PENDING_APPROVAL` is a mandatory waypoint (`UpdateRegistryRecordStatus(DRAFT→APPROVED)` is rejected).
@@ -122,12 +122,13 @@ The registry API is a **separate API Gateway** from the main Task API (its own `
   "discovery": { /* server.json / SKILL.md / arbitrary JSON */ },
   "runtime":   { /* connection config / cedar_text / prompt_fragment */ },
   "custom": false,                    // optional: force verbatim CUSTOM storage
-  "auto_approve": false }             // optional: drive to APPROVED (dev)
+  "auto_approve": false }             // optional: drive to APPROVED (needs RegistryApprover)
 ```
 
 - Auth: `RegistryPublisher`. `auto_approve` additionally requires `RegistryApprover`.
 - Validates kind ∈ MVP kinds (reserved kinds rejected), namespace/name shape, exact semver.
 - For `mcp_server` the runtime is validated as well: `transport` is `http`, `sse` or `stdio`; `url` (http, sse) or `command` (stdio) is a non-empty string; `headers`, when present, is an object with string values and `args` a list of strings; a field other than `transport`, `url`, `command`, `args`, `headers` and `tool_prefix` is refused. A runtime that fails one of these is answered `400`.
+- For `cedar_policy_module` the runtime is validated as well: `cedar_text` is a non-empty string and the only field. The text is not parsed. A text that holds no `permit` or `forbid` statement, or that is larger than 65,536 bytes of UTF-8 (64 KB), is answered `400`. A statement is found by its opening: the word, optional white space and an opening parenthesis, at the start of the text or after white space, a semicolon or a closing parenthesis, which is how an annotation ends. The size is what the agent's policy engine loads for one task, a repository's own rules and its policy modules together (§9).
 - **Immutability:** an existing `(kind, namespace, name, version)` → `409 REGISTRY_VERSION_EXISTS`.
 - Response `201`: `{ kind, namespace, name, version, status, storage_mode }`.
 
@@ -158,7 +159,7 @@ The registry API is a **separate API Gateway** from the main Task API (its own `
 
 **Rejected** with `INVALID_CONSTRAINT` / `INVALID_REGISTRY_REF`: `*`, `latest`, `>=`, `<=`, `<`, `>`, x-ranges, partial versions, and bare prerelease modifiers.
 
-**Resolution rule:** highest semver-comparable version matching the constraint wins; prereleases rank below their base version (`1.4.1-rc.1` < `1.4.1`) and are excluded from range matches.
+**Resolution rule:** highest semver-comparable version matching the constraint wins; prereleases rank below their base version (`1.4.1-rc.1` < `1.4.1`) and are excluded from range matches, unless the range itself names a prerelease of the same base version (`^1.4.1-rc.1` matches `1.4.1-rc.2`).
 
 **Status handling:**
 
@@ -174,10 +175,14 @@ The registry API is a **separate API Gateway** from the main Task API (its own `
 
 Two Cognito groups (created by the API construct as `CfnUserPoolGroup`):
 
-- **`RegistryPublisher`** — may `POST /registry/records`; the record is submitted for approval (`PENDING_APPROVAL`).
-- **`RegistryApprover`** — additionally drives `UpdateRegistryRecordStatus` to `APPROVED`/`REJECTED`/`DEPRECATED`, and may `auto_approve` on publish (dev).
+- **`RegistryPublisher`** — may `POST /registry/records`; the record is submitted for approval (`PENDING_APPROVAL`), a status that does not resolve (§8).
+- **`RegistryApprover`** — a publisher who is also in this group may `auto_approve` on publish, which drives the record to `APPROVED` in the same request (§6). The registry API has no route that changes the status of a record after publish: a pending record is approved, and a record is rejected or deprecated, outside ABCA, through the Agent Registry's `UpdateRegistryRecordStatus` API. A route for it is planned ([ADR-022](/sample-autonomous-cloud-coding-agents/decisions/adr-022-agent-asset-registry), sub-decision 10; [#478](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/478)).
 
 Resolve / list / show are available to any authenticated caller. No per-namespace ACL in MVP; Cedar-governed publish ACLs are a later phase.
+
+**What an approved version changes.** The orchestrator resolves a repository's pins each time one of its tasks starts (§8, §11), among the versions that are `APPROVED` or `DEPRECATED`. An approved version is therefore loaded by every repository whose record pins it, from its next task on. A pin with a range (`^`, `~`) resolves to the highest matching version, so it follows a newly approved version without a deploy and without a change to the repository's record. An exact pin resolves to the version it names and no other.
+
+**When a policy module is parsed.** The `cedar_text` of a `cedar_policy_module` is parsed only when a task starts, by the agent's policy engine, together with the repository's own rules; a task whose policies the engine cannot load fails. Publish and resolution do not parse it. An exact pin is therefore the way to try a new version on one repository first: publish it under a version that the pins of the other repositories do not match (a range that names no prerelease matches no prerelease, §8) and pin that version exactly on the one repository. What publish does check is in §7.1: it refuses a text that holds no `permit` or `forbid` statement and one above 65,536 bytes. That is a check that the text has the opening of a statement and is not larger than the engine loads for one task, not a parse. The engine's 65,536 bytes are a cap on all operator rule text of one task together, the repository's own rules and every policy module it pins.
 
 ## 10. Grammar
 

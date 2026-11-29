@@ -22,21 +22,21 @@ Repositories vary in ways that affect how the agent works: different languages, 
 A repository is onboarded when `RepoTable` holds a `RepoConfig` record for it with `status: 'active'`. Two writers share that record, and each changes only the attributes it names:
 
 - **`bgagent repo onboard`** is the default way to register a repository and to change or remove one of its settings. It writes the record with operator AWS credentials: no Cognito login, no CDK redeploy.
-- **A `Blueprint`** is the checked-in declaration of a repository's settings. The stack creates one `Blueprint` construct per definition in `cdk/src/blueprints/definitions.ts`, and every deploy writes what the definition declares.
+- **A `Blueprint`** is the checked-in declaration of a repository's settings. The stack creates one `Blueprint` construct per definition in `cdk/src/blueprints/definitions.ts`, and every deploy writes what the definition declares and removes the MCP servers and the skills that it does not list.
 
 There is no REST API for repo CRUD: the platform's own handlers only read `RepoTable`. The task API reads the record when a task is submitted (the gate that rejects non-onboarded repos) and the orchestrator reads it again when the task starts. A task that is already running keeps the values it started with.
 
 | Aspect | CDK `Blueprint` | `bgagent repo onboard` / `offboard` |
 |--------|-----------------|-------------------------------------|
 | **Who** | Deploy role at `mise //cdk:deploy` | Operator AWS credentials (`operator-context`) |
-| **What it writes** | The settings its definition declares, on every deploy | The settings its flags name |
-| **Removing a setting** | Only a registry asset list, by declaring it as `[]` | `--unset <column>` |
-| **Cedar policies, registry pins, prompt, budget, build and lint commands** | Supported via construct props | Supported via flags (`bgagent repo onboard --help` lists them) |
+| **What it writes** | The settings its definition declares, on every deploy | The settings its flags name, and `last_cli_change`, the record of that change |
+| **Removing a setting** | Only the registry asset lists, on every deploy: `mcp_servers` when the definition lists no MCP server (left out, or `[]`), and likewise `skills`; `cedar_policy_modules` only when the definition declares it as `[]` | `--unset <column>` |
+| **Cedar policies, registry pins, prompt, budget, build and lint commands** | Supported via construct props | Supported via flags (`bgagent repo onboard --help` lists them). A list flag replaces the stored list. For Cedar policies and policy modules the command stops, without writing, when a stored entry is not among those given (a policy by its text, a module by its ref without the version constraint), and lists those entries; `--allow-drop` lets it drop them |
 | **Egress domains** | `networking.egressAllowlist` | Not exposed — use CDK |
 | **Custom runtime / token IAM** | `additionalRuntimeArns` / `additionalSecretArns` in CDK | Stored in the row, but orchestrator IAM still requires a CDK deploy |
 | **Soft-delete** | `status=removed` and a `ttl` when the construct is removed from the stack | `status=removed` and a `ttl` 30 days ahead on `offboard` |
 | **Template resources** | Two per `Blueprint`, counted against the application stack's [490-resource ceiling](/sample-autonomous-cloud-coding-agents/getting-started/deployment-guide#network-stack-topology) | None |
-| **Audit trail** | CloudFormation change set + deploy logs | CLI stdout only today (see [ADR-017](/sample-autonomous-cloud-coding-agents/decisions/adr-017-operator-cli-repo-onboarding)) |
+| **Audit trail** | CloudFormation change set + deploy logs | `last_cli_change` on the record: the caller's ARN, the time and the settings set and removed by the last CLI change, printed by `bgagent repo show`. It is not a history (see [ADR-017](/sample-autonomous-cloud-coding-agents/decisions/adr-017-operator-cli-repo-onboarding)) |
 
 Use the CLI to register a repository and for every setting that is plain data. Use a Blueprint to keep a repository's settings in the checked-in CDK app, and for egress domains, which only a Blueprint can add. IAM for a custom runtime or token secret needs a CDK deploy with either writer. The onboard command prints notes explaining which platform defaults apply and when a redeploy is still required.
 
@@ -54,7 +54,7 @@ interface BlueprintProps {
   };
   agent?: {
     modelId?: string;
-    maxTurns?: number;
+    maxTurns?: number;                 // 1-500, default: 100
     maxBudgetUsd?: number;             // $0.01-$100
     memoryTokenBudget?: number;        // default: 2000
     systemPromptOverrides?: string;
@@ -84,12 +84,12 @@ interface BlueprintProps {
 
 At deploy time, the construct creates a CDK custom resource that writes the `RepoConfig` record:
 
-- **Create and update** (every deploy of the construct): one `UpdateItem` sets `status: 'active'`, `updated_at`, `onboarded_at` (only if the record has none) and every override the Blueprint declares. It removes `ttl`, so that a record that was soft-deleted earlier does not expire once it is active again, and each registry asset list (`mcp_servers`, `cedar_policy_modules`, `skills`) that the Blueprint declares as `[]`. It leaves every other attribute as it is. A Blueprint created for a repository whose record still exists (also a removed one that has not expired) therefore merges into that record and keeps the attributes it does not declare.
+- **Create and update** (every deploy of the construct): one `UpdateItem` sets `status: 'active'`, `updated_at`, `onboarded_at` (only if the record has none) and every override the Blueprint declares. It removes `ttl`, so that a record that was soft-deleted earlier does not expire once it is active again. It removes `mcp_servers` when `assets.mcpServers` lists no entry (left out, or `[]`), and likewise `skills` when `assets.skills` lists none. It removes `cedar_policy_modules` only when `assets.cedarPolicyModules` is declared as `[]`: left out, the record keeps the policy modules it holds. It leaves every other attribute as it is. A Blueprint created for a repository whose record still exists (also a removed one that has not expired) therefore merges into that record and keeps the attributes it does not declare, except `mcp_servers` and `skills`.
 - **Delete** (the construct is removed from the stack): `UpdateItem` soft-deletes the record (`status: 'removed'`) and sets a `ttl`, after which DynamoDB deletes it. The `ttl` is 30 days after the synthesis of the last deploy that still contained the construct, because the value is a literal in that deploy's template. It does not count from the removal: the record expires less than 30 days after the removal, and at once if that deploy is more than 30 days old.
 
-A redeploy therefore does not overwrite the record. An override that was deleted from the Blueprint keeps its last value: a deleted `agent.maxBudgetUsd` is still the repo's default budget, a deleted `agent.modelId` still selects the old model, and a deleted asset list keeps its pins. An empty string or an empty list does not clear an override either. The one exception is an asset list declared as `[]` (`assets: { mcpServers: [] }`), which is removed from the record.
+A redeploy therefore does not overwrite the record. An override that was deleted from the Blueprint keeps its last value: a deleted `agent.maxBudgetUsd` is still the repo's default budget, a deleted `agent.modelId` still selects the old model, and a deleted `assets.cedarPolicyModules` leaves the stored policy modules pinned. An empty string or an empty list does not clear an override either. The registry asset lists differ. When `assets.mcpServers` or `assets.skills` is deleted, the next deploy removes that list from the record, as it does for one declared as `[]`. A list of policy modules is removed only when it is declared as `[]` (`assets: { cedarPolicyModules: [] }`).
 
-The write is selective on purpose. `bgagent repo onboard` writes the same record with the same kind of `UpdateItem` ([ADR-017](/sample-autonomous-cloud-coding-agents/decisions/adr-017-operator-cli-repo-onboarding)), and the Blueprint's write runs on every deploy: if it cleared what the Blueprint does not declare, an unrelated deploy would delete a value an operator set with the CLI, such as a model pin. So a Blueprint owns the attributes it declares, which every deploy writes again. Any other attribute stays as its last writer left it. To remove a setting, run `bgagent repo onboard <owner/repo> --unset <column>` and, if the Blueprint declares it, delete it there too: see [Removing a per-repo override](/sample-autonomous-cloud-coding-agents/customizing/per-repo-overrides#removing-a-per-repo-override).
+The write is selective on purpose. `bgagent repo onboard` writes the same record with the same kind of `UpdateItem` ([ADR-017](/sample-autonomous-cloud-coding-agents/decisions/adr-017-operator-cli-repo-onboarding)), and the Blueprint's write runs on every deploy: if it cleared what the Blueprint does not declare, an unrelated deploy would delete a value an operator set with the CLI, such as a model pin. So a Blueprint owns the attributes it declares, which every deploy writes again, and the two lists `mcp_servers` and `skills`, which every deploy replaces or removes: on a repository that a Blueprint declares, a list set with `--mcp-server` or `--skill` lasts until the next deploy. Any other attribute stays as its last writer left it. To remove a setting, run `bgagent repo onboard <owner/repo> --unset <column>` and, if the Blueprint declares it, delete it there too: see [Removing a per-repo override](/sample-autonomous-cloud-coding-agents/customizing/per-repo-overrides#removing-a-per-repo-override).
 
 ### RepoConfig schema
 
@@ -121,7 +121,7 @@ interface RepoConfig {
 }
 ```
 
-The first four attributes identify the record and its state; the 17 below them are the per-repo settings, absent when not set. `bgagent repo onboard` sets and removes 16 of them; the [user guide](/sample-autonomous-cloud-coding-agents/customizing/per-repo-overrides) lists each with its flag, its Blueprint property and its default. The exception is `egress_allowlist`, which only a Blueprint writes: no runtime reader uses it, because the domains take effect through the deploy. A soft-deleted record also carries `ttl`. `bgagent repo show <owner/repo>` prints the settings a record holds.
+The first four attributes identify the record and its state; the 17 below them are the per-repo settings, absent when not set. `bgagent repo onboard` sets and removes 16 of them; the [user guide](/sample-autonomous-cloud-coding-agents/customizing/per-repo-overrides) lists each with its flag, its Blueprint property and its default. The exception is `egress_allowlist`, which only a Blueprint writes: no runtime reader uses it, because the domains take effect through the deploy. A soft-deleted record also carries `ttl`. `bgagent repo onboard` and `bgagent repo offboard` also write `last_cli_change` with every change: a map with the caller's ARN (`by`, from STS `GetCallerIdentity`), the time (`at`), the settings the command set and removed (`set`, `unset`) and `offboard: true` for an offboard. It describes the last such change only. A Blueprint's write never names it, so a deploy leaves it as it is, and no platform function uses it. `bgagent repo show <owner/repo>` prints the settings a record holds and its `last_cli_change`.
 
 ### Override precedence
 
@@ -138,7 +138,7 @@ From lowest to highest priority:
 | `compute_type` | First deployed backend (`agentcore` with legacy context) | Ordered `DEPLOYED_COMPUTE_TYPE` list on the orchestrator; `ComputeTypes`, `ComputeSubstrate` and `ComputeDeploymentMode` outputs for CLI discovery |
 | `runtime_arn` | Stack-level env var | CDK stack props |
 | `model_id` | `global.anthropic.claude-opus-5-5` | injected by the stack as `ANTHROPIC_MODEL` from `bedrockGeoRegion`; `agent/src/config.py` holds the no-env fallback — see [Model configuration](/sample-autonomous-cloud-coding-agents/developer-guide/model-configuration) |
-| `max_turns` | 100 | Platform constant |
+| `max_turns` | 100 | Platform constant (`DEFAULT_MAX_TURNS` in `cdk/src/handlers/shared/validation.ts`). Set a per-repo default with `bgagent repo onboard --max-turns` or Blueprint `agent.maxTurns` (an integer from `1` to `500`, checked by the CLI and at synth) or per task with `bgagent submit --max-turns` / `max_turns` |
 | `max_budget_usd` | None (unlimited) | No platform default by design — a global ceiling would kill long tasks mid-change. Set a per-repo default with `bgagent repo onboard --max-budget` or Blueprint `agent.maxBudgetUsd` (`0.01`–`100`, checked by the CLI and at synth) or per task with `bgagent submit --max-budget` / `max_budget_usd`. See [Per-repo overrides](/sample-autonomous-cloud-coding-agents/customizing/per-repo-overrides) for the complete list of surfaces a budget can come from |
 | `memory_token_budget` | 2000 | Platform constant (`DEFAULT_MEMORY_TOKEN_BUDGET` in `cdk/src/handlers/shared/memory.ts`). Set a per-repo value with `bgagent repo onboard --memory-token-budget` or Blueprint `agent.memoryTokenBudget` (a positive integer, checked by the CLI and at synth); there is no per-task override |
 | `github_token_secret_arn` | Stack-level secret | CDK stack props |
