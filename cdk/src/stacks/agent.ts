@@ -51,7 +51,7 @@ import { Blueprint } from '../constructs/blueprint';
 import { BudgetAlerts } from '../constructs/budget-alerts';
 import { BudgetTable } from '../constructs/budget-table';
 import { ConcurrencyReconciler } from '../constructs/concurrency-reconciler';
-import { DnsFirewall } from '../constructs/dns-firewall';
+import { DnsFirewall, trackerEgressDomains } from '../constructs/dns-firewall';
 import { EcsAgentCluster, resolveEcsTaskSizing } from '../constructs/ecs-agent-cluster';
 import { EcsPayloadBucket } from '../constructs/ecs-payload-bucket';
 import { FanOutConsumer } from '../constructs/fanout-consumer';
@@ -562,8 +562,7 @@ export class AgentStack extends Stack {
       // The default topology retains the original ownership and construct paths.
       new DnsFirewall(this, 'DnsFirewall', {
         vpc: agentVpc.vpc,
-        additionalAllowedDomains: blueprintEgressDomains(blueprintDefinitions),
-        observationMode: true,
+        additionalAllowedDomains: [...blueprintEgressDomains(blueprintDefinitions), ...trackerEgressDomains(features)],
       });
     }
 

@@ -25,6 +25,8 @@ import * as route53resolver from 'aws-cdk-lib/aws-route53resolver';
 import * as cr from 'aws-cdk-lib/custom-resources';
 import { NagSuppressions } from 'cdk-nag';
 import { Construct, IValidation } from 'constructs';
+import sharedConstants from '../../../contracts/constants.json';
+import type { DeploymentFeatures } from '../deployment/features';
 
 const DOMAIN_PATTERN = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
 
@@ -51,6 +53,26 @@ const PLATFORM_BASELINE_DOMAINS: readonly string[] = [
 ];
 
 /**
+ * The tracker hosts the agent calls itself, for the trackers that are deployed: Linear's API for
+ * reactions and state changes; Atlassian's API and the tenant's Forge web trigger for Jira comments
+ * and transitions. Both topologies add them to the Blueprint domains.
+ */
+export function trackerEgressDomains(features: Pick<DeploymentFeatures, 'linear' | 'jira'>): string[] {
+  return [
+    ...(features.linear ? ['api.linear.app'] : []),
+    ...(features.jira ? ['api.atlassian.com', `*${sharedConstants.jira_app_actor.forge_webtrigger_suffix}`] : []),
+  ];
+}
+
+/** Context `dnsFirewallEnforce`: true blocks a name that is off the allowlist; absent or false, the name is logged. */
+function enforcedByContext(scope: Construct): boolean {
+  const value: unknown = scope.node.tryGetContext('dnsFirewallEnforce');
+  if (value === undefined || value === false || value === 'false') return false;
+  if (value === true || value === 'true') return true;
+  throw new Error(`Context 'dnsFirewallEnforce' must be true or false; got ${JSON.stringify(value)}.`);
+}
+
+/**
  * Properties for the DnsFirewall construct.
  */
 export interface DnsFirewallProps {
@@ -60,17 +82,17 @@ export interface DnsFirewallProps {
   readonly vpc: ec2.IVpc;
 
   /**
-   * Additional domains to allow, aggregated from Blueprint egressAllowlists.
-   * These are appended to the platform baseline.
+   * Additional domains to allow: the Blueprint egressAllowlists and the hosts
+   * of the deployed trackers. These are appended to the platform baseline.
    * @default - no additional domains
    */
   readonly additionalAllowedDomains?: string[];
 
   /**
-   * When true (default), non-allowlisted domains trigger ALERT (log only)
+   * When true, non-allowlisted domains trigger ALERT (log only)
    * rather than BLOCK. Deploy in observation mode first to analyze real DNS
    * queries before enforcing.
-   * @default true
+   * @default - true, unless the context key `dnsFirewallEnforce` is true
    */
   readonly observationMode?: boolean;
 
@@ -85,7 +107,7 @@ export interface DnsFirewallProps {
  * Route 53 Resolver DNS Firewall for the agent VPC.
  *
  * Enforces a platform-wide DNS allowlist: only domains on the baseline list
- * (and any additional domains from Blueprint egressAllowlists) can be resolved.
+ * (and the additional domains: Blueprint egressAllowlists and the hosts of the deployed trackers) can be resolved.
  * All other DNS queries are either logged (observation mode) or blocked.
  *
  * **Limitations:**
@@ -99,7 +121,8 @@ export class DnsFirewall extends Construct {
   constructor(scope: Construct, id: string, props: DnsFirewallProps) {
     super(scope, id);
 
-    const observationMode = props.observationMode ?? true;
+    // A context key and not a DeploymentFeatures entry: it adds or removes no module or resource, it sets one rule's action.
+    const observationMode = props.observationMode ?? !enforcedByContext(this);
     const removalPolicy = props.removalPolicy ?? RemovalPolicy.DESTROY;
     const additionalDomains = [...new Set(props.additionalAllowedDomains ?? [])];
 

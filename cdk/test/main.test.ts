@@ -167,6 +167,18 @@ describe('buildApp — AgentCore AZ wiring', () => {
   });
 });
 
+describe('buildApp — tracker hosts on the DNS allowlist', () => {
+  test.each(['inline', 'split'])('%s topology: the allowlist names the hosts of the deployed tracker, here Jira alone', async networkTopology => {
+    const built = await app({ appProps: { context: { networkTopology, enableLinear: false, enableJira: true } } });
+    const owner = built.node.findChild(networkTopology === 'split' ? `${STACK_NAME}-network` : STACK_NAME) as Stack;
+
+    Template.fromStack(owner).hasResourceProperties('AWS::Route53Resolver::FirewallDomainList', {
+      Name: 'blueprint-additional',
+      Domains: ['api.atlassian.com', '*.webtrigger.atlassian.app'],
+    });
+  });
+});
+
 describe('buildApp — deferred migration settings', () => {
   test.each([
     { blueprintProvisioning: 'legacy' },

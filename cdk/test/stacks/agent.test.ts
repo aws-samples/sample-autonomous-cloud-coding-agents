@@ -777,6 +777,16 @@ describe('AgentStack', () => {
     });
   });
 
+  test('DNS Firewall logs a name off the allowlist, and the allowlist names the hosts of the deployed trackers', () => {
+    template.hasResourceProperties('AWS::Route53Resolver::FirewallRuleGroup', {
+      FirewallRules: Match.arrayWith([Match.objectLike({ Action: 'ALERT', Priority: 300, BlockResponse: Match.absent() })]),
+    });
+    template.hasResourceProperties('AWS::Route53Resolver::FirewallDomainList', {
+      Name: 'blueprint-additional',
+      Domains: ['api.linear.app', 'api.atlassian.com', '*.webtrigger.atlassian.app'],
+    });
+  });
+
   test('creates DNS Firewall rule group association', () => {
     template.resourceCountIs('AWS::Route53Resolver::FirewallRuleGroupAssociation', 1);
   });
@@ -2647,6 +2657,30 @@ describe('AgentStack Agent Registry gate', () => {
     expect(() => new AgentStack(app, 'InvalidAgentRegistryContext', {
       env: { account: '123456789012', region: 'us-east-1' },
     })).toThrow("enableAgentRegistry must be true or false, got 'fasle'");
+  });
+});
+
+describe('AgentStack DNS firewall with --context dnsFirewallEnforce=true and Jira not deployed', () => {
+  let template: Template;
+
+  beforeAll(() => {
+    const app = new App({ context: { dnsFirewallEnforce: true, enableJira: false } });
+    template = Template.fromStack(new AgentStack(app, 'DnsEnforceStack', {
+      env: { account: '123456789012', region: 'us-east-1' },
+    }));
+  });
+
+  test('the key reaches the rule group: a name off the allowlist is blocked with NODATA', () => {
+    template.hasResourceProperties('AWS::Route53Resolver::FirewallRuleGroup', {
+      FirewallRules: Match.arrayWith([Match.objectLike({ Action: 'BLOCK', Priority: 300, BlockResponse: 'NODATA' })]),
+    });
+  });
+
+  test('the allowlist names the Linear host and no Atlassian host', () => {
+    template.hasResourceProperties('AWS::Route53Resolver::FirewallDomainList', {
+      Name: 'blueprint-additional',
+      Domains: ['api.linear.app'],
+    });
   });
 });
 

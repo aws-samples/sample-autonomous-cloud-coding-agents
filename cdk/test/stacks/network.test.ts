@@ -333,7 +333,10 @@ describe.each(['agentcore', 'ecs', 'lambda-microvm'] as const)('%s network extra
   test('feeds the same Blueprint domain configuration into DNS and repository provisioning', () => {
     const additional = Object.values(network.Resources as Record<string, TemplateJson>)
       .find(resource => resource.Type === 'AWS::Route53Resolver::FirewallDomainList' && resource.Properties.Name === 'blueprint-additional');
-    expect(additional!.Properties.Domains).toEqual(['packages.example.com', '*.internal.example.org']);
+    // This deployment has Linear and Jira: their hosts follow the Blueprint domains.
+    expect(additional!.Properties.Domains).toEqual([
+      'packages.example.com', '*.internal.example.org', 'api.linear.app', 'api.atlassian.com', '*.webtrigger.atlassian.app',
+    ]);
     const repositories = Object.entries(split.application.Resources as Record<string, TemplateJson>)
       .filter(([id, resource]) => resource.Type === 'Custom::AWS'
         && BLUEPRINTS.some(blueprint => id.startsWith(`${blueprint.id}RepoConfigCR`)))
@@ -383,4 +386,34 @@ describe.each(['agentcore', 'ecs', 'lambda-microvm'] as const)('%s network extra
       expect(readFileSync(path.join(split.directory, template.file), 'utf8')).not.toContain('\n  ');
     }
   });
+});
+
+describe('DNS firewall settings in the split topology', () => {
+  test('dnsFirewallEnforce reaches the rule group of the network stack, and without Linear and Jira no tracker host is listed', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'network-dns-'));
+    try {
+      const app = await buildApp({
+        account: FIXTURE.account,
+        region: FIXTURE.region,
+        describeAzs: async () => [...FIXTURE.zones],
+        resolveCallerAccount: async () => FIXTURE.account,
+        blueprints: BLUEPRINTS,
+        appProps: {
+          outdir: directory,
+          autoSynth: false,
+          context: { networkTopology: 'split', dnsFirewallEnforce: 'true', enableLinear: false, enableJira: false },
+          postCliContext: STRUCTURAL_CONTEXT,
+        },
+      });
+      const resources = Object.values(app.synth().getStackByName(NETWORK_NAME).template.Resources as Record<string, TemplateJson>);
+
+      const ruleGroup = resources.find(resource => resource.Type === 'AWS::Route53Resolver::FirewallRuleGroup')!;
+      expect(ruleGroup.Properties.FirewallRules.map((rule: TemplateJson) => [rule.Priority, rule.Action, rule.BlockResponse]))
+        .toEqual([[100, 'ALLOW', undefined], [200, 'ALLOW', undefined], [300, 'BLOCK', 'NODATA']]);
+      const additional = resources.find(resource => resource.Properties?.Name === 'blueprint-additional')!;
+      expect(additional.Properties.Domains).toEqual(['packages.example.com', '*.internal.example.org']);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

@@ -27,6 +27,7 @@ import {
   ResolveCallerAccountFn,
   resolveAgentCoreAzs,
 } from './constructs/agentcore-azs';
+import { trackerEgressDomains } from './constructs/dns-firewall';
 import { buildAppId, SolutionUaAspect } from './constructs/solution-ua-aspect';
 import { assertCapabilitiesAvailable } from './deployment/capabilities';
 import { readDeploymentProfile, resolveDeploymentFeatures } from './deployment/features';
@@ -168,7 +169,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<App> {
     env,
     applicationStackName: stackName,
     agentCoreAvailabilityZones: azResolution.zones,
-    additionalAllowedDomains: blueprintEgressDomains(blueprints),
+    additionalAllowedDomains: [...blueprintEgressDomains(blueprints), ...trackerEgressDomains(features)],
     description: 'ABCA network infrastructure (uksb-wt64nei4u6)',
   }) : undefined;
 
