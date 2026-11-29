@@ -972,15 +972,24 @@ async function handleCommentTrigger(
     return;
   }
 
-  linkedCommentAuthor ??= comment.author?.accountId
-    ? await lookupPlatformUser(cloudId, comment.author.accountId)
+  const authorAccountId = comment.author?.accountId;
+  linkedCommentAuthor ??= authorAccountId
+    ? await lookupPlatformUser(cloudId, authorAccountId)
     : null;
-  const platformUserId = linkedCommentAuthor ?? priorTask.user_id;
-  if (!platformUserId) {
+  if (!linkedCommentAuthor) {
+    logger.warn('Jira comment iteration refused: commenter has no linked platform user', {
+      jira_cloud_id: cloudId,
+      jira_account_id: authorAccountId,
+      issue_key: issue.key,
+      comment_id: comment.id,
+    });
     await safeReportIssueFailure(
       issue.key,
       cloudId,
-      '❌ I found the pull request, but neither the comment author nor the original task has a linked ABCA user.',
+      // Starts with a marker parseCommentTrigger rejects, as the retry refusal does.
+      '❌ ABCA can only act on an `@bgagent` comment from a Jira account that is linked to an ABCA user. '
+        + `To link yours, ask an ABCA admin to run \`bgagent jira invite-user ${cloudId} ${authorAccountId || '<account-id-or-email>'}\`, `
+        + 'redeem the generated link code, then comment again.',
     );
     return;
   }
@@ -1023,7 +1032,7 @@ async function handleCommentTrigger(
       task_description: buildIterationInstruction(trigger),
     },
     {
-      userId: platformUserId,
+      userId: linkedCommentAuthor,
       channelSource: 'jira',
       channelMetadata,
       idempotencyKey,
@@ -1098,7 +1107,6 @@ async function handleCommentTrigger(
     prior_task_id: priorTask.task_id,
     repo: priorTask.repo,
     pr_number: prNumber,
-    attributed_to_linked_comment_author: Boolean(linkedCommentAuthor),
     request_id: requestId,
   });
 }

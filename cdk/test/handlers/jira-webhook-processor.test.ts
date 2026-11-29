@@ -276,8 +276,10 @@ describe('jira-webhook-processor handler', () => {
       });
     }
 
+    const linkedReviewer = { platform_user_id: 'linked-reviewer', status: 'active' };
+
     beforeEach(() => {
-      mockCommentDdb();
+      mockCommentDdb(linkedReviewer);
     });
 
     test('ADF @bgagent comment creates a PR iteration for the linked comment author', async () => {
@@ -393,7 +395,7 @@ describe('jira-webhook-processor handler', () => {
           });
         }
         if (command.input.TableName === 'JiraUsers') {
-          return Promise.resolve({ Item: undefined });
+          return Promise.resolve({ Item: linkedReviewer });
         }
         if (
           command._type === 'Update'
@@ -486,7 +488,7 @@ describe('jira-webhook-processor handler', () => {
         .toBe('please:\n- update docs\n- add a test');
     });
 
-    test('plain-text comment falls back to the original task owner when author is unlinked', async () => {
+    test('plain-text comment creates a PR iteration on the pull request the prior task names by URL', async () => {
       resolveTaskByJiraIssueMock.mockResolvedValueOnce({
         ...priorTask,
         pr_number: undefined,
@@ -501,7 +503,40 @@ describe('jira-webhook-processor handler', () => {
       const [request, context] = createTaskCoreMock.mock.calls[0];
       expect(request.pr_number).toBe(73);
       expect(request.task_description).toBe('rename the flag');
-      expect(context.userId).toBe('original-owner');
+      expect(context.userId).toBe('linked-reviewer');
+    });
+
+    test.each([
+      { who: 'a Jira account without a link row', named: 'reviewer-1' },
+      {
+        who: 'a Jira account whose link row is not active',
+        row: { platform_user_id: 'former-reviewer', status: 'revoked' },
+        named: 'reviewer-1',
+      },
+      {
+        who: 'an author without an account id',
+        author: { accountType: 'atlassian' },
+        // A lookup would find a link: none is made without an account id.
+        row: linkedReviewer,
+        named: '<account-id-or-email>',
+      },
+    ])('an @bgagent comment by $who creates no task and is answered with how to link', async ({ author, row, named }) => {
+      mockCommentDdb(row);
+      resolveTaskByJiraIssueMock.mockResolvedValueOnce(priorTask);
+      createTaskCoreMock.mockResolvedValueOnce({ statusCode: 201, body: '{}' });
+      const payload = comment();
+      if (author) (payload.comment as Record<string, unknown>).author = author;
+
+      await handler(eventWith(payload));
+
+      expect(createTaskCoreMock).not.toHaveBeenCalled();
+      expect(postIssueCommentMock).not.toHaveBeenCalled();
+      expect(reportIssueFailureMock).toHaveBeenCalledTimes(1);
+      expect(reportIssueFailureMock).toHaveBeenCalledWith(
+        expect.anything(),
+        'ENG-42',
+        expect.stringContaining(`\`bgagent jira invite-user cloud-1 ${named}\`, redeem the generated link code, then comment again.`),
+      );
     });
 
     test('bare mention uses the latest-review fallback instruction', async () => {
@@ -573,7 +608,7 @@ describe('jira-webhook-processor handler', () => {
       // The earlier task was created while the mapping said Doing / Code Review.
       // Since then the start status was renamed and the review override removed.
       resolveTaskByJiraIssueMock.mockResolvedValueOnce(priorTask);
-      mockCommentDdb(undefined, {
+      mockCommentDdb(linkedReviewer, {
         repo: 'org/repo',
         status: 'active',
         label_filter: 'bgagent',
@@ -590,7 +625,7 @@ describe('jira-webhook-processor handler', () => {
 
     test('an iteration routed through the prior task project takes the status names of that mapping', async () => {
       resolveTaskByJiraIssueMock.mockResolvedValueOnce(priorTask);
-      mockCommentDdb(undefined, {
+      mockCommentDdb(linkedReviewer, {
         repo: 'org/repo',
         status: 'active',
         label_filter: 'bgagent',
@@ -618,7 +653,7 @@ describe('jira-webhook-processor handler', () => {
           orchestration_sub_issue_id: 'ENG-42',
         },
       });
-      mockCommentDdb(undefined, {
+      mockCommentDdb(linkedReviewer, {
         repo: 'org/repo',
         status: 'active',
         label_filter: 'bgagent',
@@ -686,6 +721,7 @@ describe('jira-webhook-processor handler', () => {
     });
 
     test('does not take its own refusal of an unlinked retry for an instruction', async () => {
+      mockCommentDdb();
       resolveTaskByJiraIssueMock.mockResolvedValue(priorTask);
       createTaskCoreMock.mockResolvedValue({ statusCode: 201, body: '{}' });
       const retry = comment();
@@ -705,7 +741,27 @@ describe('jira-webhook-processor handler', () => {
       expect(reportIssueFailureMock).toHaveBeenCalledTimes(1);
     });
 
+    test('does not take its own answer to an unlinked commenter for an instruction', async () => {
+      mockCommentDdb();
+      resolveTaskByJiraIssueMock.mockResolvedValue(priorTask);
+      createTaskCoreMock.mockResolvedValue({ statusCode: 201, body: '{}' });
+      await handler(eventWith(comment()));
+      const answer = reportIssueFailureMock.mock.calls[0][2] as string;
+      expect(answer).toContain('`@bgagent`');
+
+      // It comes back as a comment by the person who ran setup, who may be linked.
+      mockCommentDdb(linkedReviewer);
+      const echo = comment();
+      (echo.comment as Record<string, unknown>).id = 'comment-2';
+      (echo.comment as Record<string, unknown>).body = answer;
+      await handler(eventWith(echo));
+
+      expect(createTaskCoreMock).not.toHaveBeenCalled();
+      expect(reportIssueFailureMock).toHaveBeenCalledTimes(1);
+    });
+
     test('posts clear feedback when no prior PR-producing task exists', async () => {
+      mockCommentDdb(); // A commenter without a link gets this answer too, not the one about linking.
       await handler(eventWith(comment()));
 
       expect(createTaskCoreMock).not.toHaveBeenCalled();
@@ -722,18 +778,6 @@ describe('jira-webhook-processor handler', () => {
 
       expect(createTaskCoreMock).not.toHaveBeenCalled();
       expect(reportIssueFailureMock).not.toHaveBeenCalled();
-    });
-
-    test('unattributable prior task posts feedback instead of creating a task', async () => {
-      resolveTaskByJiraIssueMock.mockResolvedValueOnce({
-        ...priorTask,
-        user_id: undefined,
-      });
-
-      await handler(eventWith(comment()));
-
-      expect(createTaskCoreMock).not.toHaveBeenCalled();
-      expect(reportIssueFailureMock.mock.calls[0][2]).toContain('linked ABCA user');
     });
 
     test('idempotent replay creates no duplicate task acknowledgement', async () => {
@@ -794,7 +838,10 @@ describe('jira-webhook-processor handler', () => {
 
     test('fails the invocation for asynchronous retry when the workspace registry cannot be read', async () => {
       resolveTaskByJiraIssueMock.mockResolvedValueOnce(priorTask);
-      failRegistryReads({ JiraProjects: { repo: 'org/repo', status: 'active', label_filter: 'bgagent' } });
+      failRegistryReads({
+        JiraProjects: { repo: 'org/repo', status: 'active', label_filter: 'bgagent' },
+        JiraUsers: linkedReviewer,
+      });
 
       await expect(handler(eventWith(comment()))).rejects.toThrow(
         'Jira workspace registry unreadable: rate exceeded',
