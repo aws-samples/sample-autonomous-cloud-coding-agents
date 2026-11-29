@@ -20,6 +20,22 @@ from shell import log
 if TYPE_CHECKING:
     from models import HydratedContext, RepoSetup, TaskConfig
 
+# ``{repository}`` in the templates of the workflows that leave the repository
+# optional (default/agent-v1, knowledge/web-research-v1): one template serves a
+# task without a repository and a task whose request names one. Each text ends
+# on a short line, because the template's next sentence follows on that line.
+_NO_REPOSITORY = (
+    "This task is **repo-less**: there is no GitHub repository, branch, or pull\nrequest."
+)
+_REPOSITORY_TO_READ = (
+    "The GitHub repository `{repo_url}` is cloned at the working directory for you\n"
+    "to read. This workflow changes nothing in it and opens no pull request: your\n"
+    "final message is the deliverable. When the request asks for a change to the\n"
+    "repository, begin your answer by saying that a pull request needs the workflow\n"
+    "`coding/new-task-v1`, and then describe the\n"
+    "change."
+)
+
 
 def build_system_prompt(
     config: TaskConfig,
@@ -30,9 +46,12 @@ def build_system_prompt(
     """Assemble the system prompt with task-specific values and memory context."""
     workflow_id = (config.resolved_workflow or {}).get("id", DEFAULT_WORKFLOW_ID)
     system_prompt = get_system_prompt(workflow_id)
+    # Before {repo_url}, which the paragraph names.
+    system_prompt = system_prompt.replace("{repository}", _REPOSITORY_TO_READ)
     system_prompt = system_prompt.replace("{repo_url}", config.repo_url)
     system_prompt = system_prompt.replace("{task_id}", config.task_id)
     system_prompt = system_prompt.replace("{workspace}", AGENT_WORKSPACE)
+    system_prompt = system_prompt.replace("{working_directory}", setup.repo_dir)
     system_prompt = system_prompt.replace("{branch_name}", setup.branch)
     system_prompt = system_prompt.replace("{default_branch}", setup.default_branch)
     system_prompt = system_prompt.replace("{max_turns}", str(config.max_turns))
@@ -82,13 +101,16 @@ def build_repoless_system_prompt(
     The repo-bound :func:`build_system_prompt` requires a ``RepoSetup`` (branch,
     default_branch, setup notes); a repo-less task has none. This builds the
     repo-less template (no git/branch/PR placeholders), substituting only
-    task_id/workspace/max_turns and the rendered memory context, then appends the
-    same Blueprint overrides + channel guidance as the repo-bound path.
+    task_id/workspace/max_turns, the working directory (the workspace), the
+    sentence that there is no repository and the rendered memory context, then
+    appends the same Blueprint overrides + channel guidance as the repo-bound path.
     """
     workflow_id = (config.resolved_workflow or {}).get("id", REPO_LESS_DEFAULT_WORKFLOW_ID)
     system_prompt = get_system_prompt(workflow_id, repo_less=True)
     system_prompt = system_prompt.replace("{task_id}", config.task_id)
     system_prompt = system_prompt.replace("{workspace}", AGENT_WORKSPACE)
+    system_prompt = system_prompt.replace("{working_directory}", AGENT_WORKSPACE)
+    system_prompt = system_prompt.replace("{repository}", _NO_REPOSITORY)
     system_prompt = system_prompt.replace("{max_turns}", str(config.max_turns))
     system_prompt = system_prompt.replace(
         "{memory_context}", _render_memory_context(hydrated_context)

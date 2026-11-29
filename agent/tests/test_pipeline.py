@@ -904,7 +904,7 @@ class TestRepoLessPipeline:
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
     @patch("pipeline.task_state")
-    def test_repo_optional_workflow_with_repo_takes_repo_bound_path(
+    def test_repo_optional_workflow_with_repo_is_cloned_and_delivers_its_answer(
         self,
         _mock_task_state,
         mock_task_span,
@@ -914,13 +914,14 @@ class TestRepoLessPipeline:
         mock_run_agent,
         monkeypatch,
     ):
-        # PR review #296 finding #3: requires_repo:false means repo-OPTIONAL, not
-        # repo-forbidden. When a repo IS supplied for default/agent-v1, the agent
-        # must clone/build/PR (repo-bound path) to match the repo-bound prompt the
-        # orchestrator assembled — NOT silently take the repo-less branch and skip
-        # the clone. So setup_repo MUST be called here.
+        # requires_repo:false means repo-OPTIONAL, not repo-forbidden. When a repo
+        # IS supplied for default/agent-v1 it is cloned, to match the repo-bound
+        # prompt the orchestrator assembled (PR review #296 finding #3). The clone
+        # is there to read: the answer is delivered as the workflow's artifact,
+        # and nothing is committed, built or opened as a pull request.
         monkeypatch.setenv("GITHUB_TOKEN", "ghp_test")
         monkeypatch.setenv("AWS_REGION", "us-east-1")
+        monkeypatch.setenv("ARTIFACTS_BUCKET_NAME", "artifacts-bkt")
         mock_setup_repo.return_value = RepoSetup(
             repo_dir="/workspace/repo",
             branch="bgagent/test/branch",
@@ -928,35 +929,53 @@ class TestRepoLessPipeline:
         )
 
         async def fake_run_agent(_prompt, _system_prompt, config, cwd=None, trajectory=None):
-            return AgentResult(status="success", turns=1, cost_usd=0.01, num_turns=1)
+            return AgentResult(
+                status="success",
+                turns=1,
+                cost_usd=0.01,
+                num_turns=1,
+                result_text="The parser is in src/parse.py.",
+            )
 
         mock_run_agent.side_effect = fake_run_agent
         mock_task_span.return_value = self._mock_span()
 
         with (
-            patch("pipeline.ensure_committed", return_value=False),
-            patch("pipeline.verify_build", return_value=VerifyOutcome(passed=True)),
+            # Stubbed with what the real hooks return, so that a run that takes
+            # them after all fails in the assertions below.
+            patch("pipeline.ensure_committed", return_value=False) as mock_ensure_committed,
+            patch(
+                "pipeline.verify_build", return_value=VerifyOutcome(passed=True)
+            ) as mock_verify_build,
             patch("pipeline.verify_lint", return_value=VerifyOutcome(passed=True)),
-            patch("pipeline.ensure_pr", return_value="https://github.com/org/repo/pull/1"),
+            patch(
+                "pipeline.ensure_pr", return_value="https://github.com/org/repo/pull/1"
+            ) as mock_ensure_pr,
             patch("pipeline.get_disk_usage", return_value=0),
             patch("pipeline.print_metrics"),
             patch("pipeline._maybe_upload_trace", return_value=None),
+            patch("aws_session.tenant_client", return_value=MagicMock()),
         ):
             from pipeline import run_task
 
             result = run_task(
                 repo_url="owner/repo",
-                task_description="Do it against this repo",
+                task_description="Where is the parser in this repo?",
                 github_token="ghp_test",
                 aws_region="us-east-1",
                 task_id="repo-optional-1",
                 resolved_workflow={"id": "default/agent-v1", "version": "1.0.0"},
             )
 
-        # Repo present + repo-optional workflow ⇒ repo-bound path ran.
         mock_setup_repo.assert_called_once()
+        mock_ensure_pr.assert_not_called()
+        mock_verify_build.assert_not_called()
+        mock_ensure_committed.assert_not_called()
         assert result["status"] == "success"
-        assert result["pr_url"] == "https://github.com/org/repo/pull/1"
+        assert result["artifact_uri"] == "s3://artifacts-bkt/artifacts/repo-optional-1/result.md"
+        assert result["pr_url"] is None
+        # No build ran: the record says so, not that one passed.
+        assert result["build_passed"] is None
 
     @pytest.mark.parametrize(
         "requires_repo", [True, None], ids=["written-out", "left-to-the-coding-domain"]
@@ -982,11 +1001,12 @@ class TestRepoLessPipeline:
         # is a DOCUMENT, not a PR. It must take the repo-bound path (clone), then
         # deliver the result as an artifact and SKIP the build/PR post-hooks.
         #
-        # No such workflow ships today, so this uses a synthetic one: the branch is
-        # selected by the workflow CONTRACT (terminal_outcomes.primary == artifact
-        # AND requires_repo), not by a workflow id, and without a test the branch
-        # could be deleted or inverted silently. Getting it wrong means opening an
-        # empty PR for a document task, or running a build that was never wanted.
+        # No workflow that requires its repository ships with that outcome today,
+        # so this uses a synthetic one: the branch is selected by the workflow
+        # CONTRACT (terminal_outcomes.primary == artifact), not by a workflow id,
+        # and without a test the branch could be deleted or inverted silently.
+        # Getting it wrong means opening an empty PR for a document task, or
+        # running a build that was never wanted.
         #
         # A coding workflow requires a repository whether its file says so or
         # leaves the line out (the domain default, Workflow.resolved_requires_repo):
@@ -1063,6 +1083,8 @@ class TestRepoLessPipeline:
         assert result["status"] == "success"
         assert result["pr_url"] is None
         assert result["artifact_uri"] == "s3://artifacts-bkt/artifacts/artifact-1/result.md"
+        # Neither gate ran after the agent: the record carries no verdict.
+        assert (result["build_passed"], result["lint_passed"]) == (None, None)
 
 
 class TestCancelSkipsPostHooks:

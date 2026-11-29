@@ -538,6 +538,89 @@ class TestReadOnlyBaselineSkip:
         assert setup.lint_before is True
 
 
+class TestSetupOfARepositoryOptionalWorkflow:
+    """default/agent-v1 and knowledge/web-research-v1 leave the repository optional.
+    When the request names one, setup_repo clones it for the agent to read: it runs
+    no mise trust, no mise install and no build or lint baseline in the clone. The
+    rule keys on ``requires_repo``: a workflow that requires its repository gets
+    all of them, also one that delivers an artifact."""
+
+    _INSTALL_AND_BASELINES = ("mise-trust", "mise-install", "verify-build-pre", "verify-lint-pre")
+
+    @staticmethod
+    def _setup(monkeypatch, **config):
+        """Run setup_repo; return the labels of the commands it ran, and its result."""
+        fake = _fake_run_cmd()
+        _patch_common(monkeypatch, fake)
+        monkeypatch.setattr(repo, "detect_default_branch", lambda url, d: "main")
+        setup = repo.setup_repo(_config(**config))
+        return fake.labels(), setup
+
+    @pytest.mark.parametrize("workflow_id", ["default/agent-v1", "knowledge/web-research-v1"])
+    def test_clone_of_a_repository_optional_workflow_is_not_installed_or_built(
+        self, monkeypatch, workflow_id
+    ):
+        from workflow import load_workflow
+
+        workflow = load_workflow(workflow_id)
+        assert workflow.resolved_requires_repo is False and workflow.read_only is False
+
+        labels, setup = self._setup(
+            monkeypatch,
+            requires_repo=workflow.resolved_requires_repo,
+            resolved_workflow={"id": workflow_id, "version": "1.0.0"},
+        )
+
+        assert "clone" in labels
+        assert "create-branch" in labels
+        assert [label for label in labels if label.startswith(("mise", "verify"))] == []
+        # Nothing ran, so there is no baseline to compare a later build with.
+        assert (setup.build_before, setup.lint_before) == (True, True)
+        assert (setup.build_gate_inert, setup.lint_gate_inert) == (False, False)
+        assert setup.notes == [
+            "Repository-optional workflow: skipped mise install and pre-agent build/lint baseline"
+        ]
+
+    def test_clone_of_a_coding_workflow_is_installed_and_built(self, monkeypatch):
+        from workflow import load_workflow
+
+        assert load_workflow("coding/new-task-v1").resolved_requires_repo is True
+
+        labels, _ = self._setup(
+            monkeypatch, resolved_workflow={"id": "coding/new-task-v1", "version": "1.0.0"}
+        )
+
+        assert [label for label in self._INSTALL_AND_BASELINES if label not in labels] == []
+
+    def test_clone_of_an_artifact_workflow_that_requires_its_repository_is_installed_and_built(
+        self, monkeypatch
+    ):
+        # The coding workflow with an artifact as its outcome: it never pushes
+        # (no push preflight), and its clone is installed and built all the same.
+        from workflow import load_workflow
+
+        coding = load_workflow("coding/new-task-v1")
+        planning = coding.model_copy(
+            update={
+                "id": "synthetic/artifact-repoful-v1",
+                "terminal_outcomes": coding.terminal_outcomes.model_copy(
+                    update={"primary": "artifact"}
+                ),
+            }
+        )
+        assert planning.delivers_repo_artifact and planning.resolved_requires_repo
+        monkeypatch.setattr("workflow.load_workflow", lambda workflow_id: planning)
+
+        labels, _ = self._setup(
+            monkeypatch,
+            requires_repo=planning.resolved_requires_repo,
+            resolved_workflow={"id": planning.id, "version": "1.0.0"},
+        )
+
+        assert "push-preflight" not in labels
+        assert [label for label in self._INSTALL_AND_BASELINES if label not in labels] == []
+
+
 class TestBaselineBuildTimeout:
     """The pre-agent baseline build/lint must run with the SAME generous
     wall-clock ceiling as the post-agent gate (BUILD_VERIFY_TIMEOUT_S, 30min)
@@ -1500,17 +1583,25 @@ class TestPushCapabilityPreflight:
 
         assert "push-preflight" not in fake.labels()
 
-    def test_repo_optional_artifact_workflow_with_a_repo_is_gated(self, monkeypatch):
-        # default/agent-v1 declares primary: artifact but requires_repo: false; run
-        # with a repository it still opens a PR, so it is checked.
+    @pytest.mark.parametrize("workflow_id", ["default/agent-v1", "knowledge/web-research-v1"])
+    def test_repo_optional_artifact_workflow_with_a_repo_is_not_gated(
+        self, monkeypatch, workflow_id
+    ):
+        # The workflow declares primary: artifact and requires_repo: false. Run
+        # with a repository it reads the clone and delivers a document; it never
+        # pushes, so a token that may only read is fit for it.
         from workflow import load_workflow
 
-        assert not load_workflow("default/agent-v1").delivers_repo_artifact
-        self._raises(
-            monkeypatch,
-            _DENIED_403,
-            resolved_workflow={"id": "default/agent-v1", "version": "1.0.0"},
+        assert load_workflow(workflow_id).delivers_repo_artifact
+        fake = _PreflightFake(preflight_rc=128, preflight_stderr=_DENIED_403)
+        self._setup(monkeypatch, fake)
+
+        repo.setup_repo(
+            _config(requires_repo=False, resolved_workflow={"id": workflow_id, "version": "1.0.0"})
         )
+
+        assert "push-preflight" not in fake.labels()
+        assert "create-branch" in fake.labels()
 
     def test_fine_grained_token_passes_on_the_servers_verdict(self, monkeypatch):
         # GitHub returns no X-OAuth-Scopes header for a fine-grained PAT; the dry

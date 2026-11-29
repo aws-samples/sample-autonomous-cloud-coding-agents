@@ -268,13 +268,12 @@ class Workflow(BaseModel):
 
     @property
     def delivers_repo_artifact(self) -> bool:
-        """A repository-bound workflow whose terminal outcome is a document, not a PR.
+        """Whether a task of this workflow that has a repository delivers a document, not a PR.
 
-        It clones the repository for context, skips the build and PR post-hooks and
-        delivers the agent's result as an artifact, so it never pushes. Both
-        conditions matter: ``default/agent-v1`` declares ``primary: artifact`` but
-        ``requires_repo: false``, and run with a repository it still opens a PR.
-        Uses ``resolved_requires_repo``, as ``build_config`` does: a ``coding``
-        workflow may leave ``requires_repo`` out, and the raw field is then None.
+        True when the primary terminal outcome is an artifact, whether the workflow
+        requires a repository or leaves it optional (``default/agent-v1``,
+        ``knowledge/web-research-v1``). The repository is cloned for the agent to
+        read; the pipeline skips the build and PR post-hooks and delivers the
+        agent's result as the artifact, and the push preflight skips the task.
         """
-        return self.terminal_outcomes.primary == "artifact" and self.resolved_requires_repo
+        return self.terminal_outcomes.primary == "artifact"

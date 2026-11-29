@@ -6,10 +6,10 @@
 # hatch — so its behavior is auditable and overridable per-repo via the Blueprint.
 #
 # Deliberately conservative because it runs when *nothing* was specified:
-# requires_repo:false (no clone), a read-leaning tool set (no Bash/Write/Edit),
-# and delivery to S3 + a comment milestone. A caller who wants coding selects
-# (or maps to) a coding workflow. soft_deny is still mandatory (read_only:false)
-# so any future tool addition stays HITL-gated.
+# requires_repo:false (a repository is optional), a read-leaning tool set (no
+# Bash/Write/Edit), and delivery to S3 + a comment milestone. A caller who wants
+# coding selects (or maps to) a coding workflow. soft_deny is still mandatory
+# (read_only:false) so any future tool addition stays HITL-gated.
 #
 # Delivery is ``s3_and_comment`` (primary outcome ``artifact``): the S3 upload to
 # artifacts/{task_id}/ is the always-retrievable deliverable (the default often
@@ -23,7 +23,9 @@ domain: hybrid
 description: >-
   Run the user's request through the agent and deliver the result. Minimal
   default — no repo, build, or PR assumptions.
-# No clone; if a repo is supplied it is hydrated as context, not scaffolded.
+# A repository is optional. When the request names one, it is cloned for the
+# agent to read: the platform runs no install and no build in it, and commits
+# and pushes nothing. The answer is delivered as below, without a pull request.
 requires_repo: false
 read_only: false
 prompt:

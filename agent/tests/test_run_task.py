@@ -32,6 +32,7 @@ from linear_reactions import react_task_finished
 from models import AgentResult, RepoSetup
 from pipeline import run_task
 from post_hooks import VerifyOutcome
+from workflow import load_workflow
 
 _CLONE = "/workspace/repo"
 _PR_URL = "https://github.com/o/r/pull/1"
@@ -68,9 +69,10 @@ def _run_task(
     and what it reads there to ``requests_get``, which both answer 200.
     ``task_fields`` go to ``run_task`` as they are. Returns the result, the stubs
     the tests assert on, the prompt, system prompt, working directory and
-    configuration the agent was started with, and two lookups of a variable:
-    ``getenv`` in the environment the agent was started with, ``command_getenv``
-    in the one a repository command would have got then."""
+    configuration the agent was started with, and three lookups of a variable:
+    ``clone_getenv`` in the environment the repository was set up in, ``getenv``
+    in the one the agent was started with, ``command_getenv`` in the one a
+    repository command would have got then."""
     run = SimpleNamespace()
     task: dict[str, Any] = {
         "repo_url": "o/r",
@@ -80,6 +82,12 @@ def _run_task(
         "task_id": "t-1",
         **task_fields,
     }
+
+    def setup_repo(_config, progress=None):
+        run.clone_getenv = dict(os.environ).get
+        if setup_error:
+            raise setup_error
+        return setup or RepoSetup(repo_dir=_CLONE, branch="bgagent/test/branch")
 
     async def run_agent(prompt, system_prompt, config, cwd=None, trajectory=None):
         run.prompt, run.system_prompt, run.cwd, run.config = prompt, system_prompt, cwd, config
@@ -94,11 +102,7 @@ def _run_task(
     span.__exit__ = MagicMock(return_value=False)
     with (
         patch("runner.run_agent", side_effect=run_agent),
-        patch(
-            "repo.setup_repo",
-            return_value=setup or RepoSetup(repo_dir=_CLONE, branch="bgagent/test/branch"),
-            side_effect=setup_error,
-        ) as run.setup_repo,
+        patch("repo.setup_repo", side_effect=setup_repo) as run.setup_repo,
         patch("pipeline.task_span", return_value=span),
         patch("pipeline.task_state") as task_state,
         patch("pipeline.reconcile_agent_branch") as run.reconcile_agent_branch,
@@ -560,3 +564,155 @@ class TestWhatATaskLeavesInTheEnvironment:
         _run_task(**tracker.fields)
 
         assert changed() == set()
+
+
+_ANSWER = "The parser is in src/parse.py."
+_GITHUB_TOKEN_VARIABLES = ["GITHUB_TOKEN", "GH_TOKEN"]
+
+
+def _holding_the_token(getenv: Callable[[str], str | None]) -> list[str]:
+    """Those of the two GitHub token variables that hold the task's token in the
+    environment ``getenv`` looks into. Names, not values: a value is a credential."""
+    return [name for name in _GITHUB_TOKEN_VARIABLES if getenv(name) == _TASK_ENVIRON[name]]
+
+
+class TestTaskOfARepositoryOptionalWorkflowThatNamesARepository:
+    """default/agent-v1 and knowledge/web-research-v1 leave the repository optional.
+    A task of theirs whose request names one has it cloned for the agent to read,
+    and delivers the agent's answer as the artifact, as a task without one does."""
+
+    _OPTIONAL = ("default/agent-v1", "knowledge/web-research-v1")
+
+    @pytest.fixture(autouse=True)
+    def _artifacts_bucket(self, monkeypatch):
+        """The bucket the answer is uploaded to; ``self.s3`` is the client it gets."""
+        monkeypatch.setenv("ARTIFACTS_BUCKET_NAME", "artifacts-bkt")
+        with patch("aws_session.tenant_client") as tenant_client:
+            self.s3 = tenant_client.return_value
+            yield
+
+    @pytest.mark.parametrize("workflow_id", _OPTIONAL)
+    def test_token_is_there_for_the_clone_and_not_in_the_environment_of_the_agent(
+        self, workflow_id, monkeypatch
+    ):
+        # The process that calls run_task has a token of its own in both
+        # variables: the agent does not get that one either.
+        for name in _GITHUB_TOKEN_VARIABLES:
+            monkeypatch.setenv(name, f"the caller's {name}")
+        changed = _environ_watch()
+
+        run = _run_task(
+            _agent_succeeded(result_text=_ANSWER), resolved_workflow=_workflow(workflow_id)
+        )
+
+        assert _holding_the_token(run.clone_getenv) == _GITHUB_TOKEN_VARIABLES
+        # Unset when the agent starts, not empty: neither the agent nor a command
+        # it starts finds the variable.
+        for getenv in (run.getenv, run.command_getenv):
+            assert [name for name in _GITHUB_TOKEN_VARIABLES if getenv(name) is not None] == []
+        assert not run.config.github_token
+        assert run.result["status"] == "success"
+        assert changed() == set()
+
+    def test_token_is_out_of_the_environment_before_the_runner_prepares_it(self):
+        # The pipeline removes the variables itself once the clone is done: here
+        # the runner changes nothing, and the agent still starts without them.
+        with patch("runner._setup_agent_env"):
+            run = _run_task(
+                _agent_succeeded(result_text=_ANSWER),
+                resolved_workflow=_workflow("default/agent-v1"),
+            )
+
+        assert _holding_the_token(run.clone_getenv) == _GITHUB_TOKEN_VARIABLES
+        assert [name for name in _GITHUB_TOKEN_VARIABLES if run.getenv(name) is not None] == []
+
+    def test_coding_task_keeps_the_token(self):
+        run = _run_task()
+
+        assert _holding_the_token(run.clone_getenv) == _GITHUB_TOKEN_VARIABLES
+        assert _holding_the_token(run.getenv) == _GITHUB_TOKEN_VARIABLES
+        assert run.config.github_token == _TASK_ENVIRON["GITHUB_TOKEN"]
+
+    def test_task_that_requires_its_repository_and_delivers_an_artifact_keeps_the_token(self):
+        # coding/new-task-v1 with an artifact as its primary outcome. No such
+        # workflow ships; the rule reads requires_repo, not the outcome.
+        coding = load_workflow("coding/new-task-v1")
+        outcomes = coding.terminal_outcomes.model_copy(update={"primary": "artifact"})
+        planning = coding.model_copy(
+            update={"id": "synthetic/plan-v1", "terminal_outcomes": outcomes}
+        )
+
+        with patch("workflow.load_workflow", return_value=planning):
+            run = _run_task(
+                _agent_succeeded(result_text=_ANSWER),
+                resolved_workflow=_workflow("synthetic/plan-v1"),
+            )
+
+        assert run.result["artifact_uri"] == "s3://artifacts-bkt/artifacts/t-1/result.md"
+        assert _holding_the_token(run.clone_getenv) == _GITHUB_TOKEN_VARIABLES
+        assert _holding_the_token(run.getenv) == _GITHUB_TOKEN_VARIABLES
+        assert run.config.github_token == _TASK_ENVIRON["GITHUB_TOKEN"]
+
+    @pytest.mark.parametrize("workflow_id", _OPTIONAL)
+    def test_answer_is_delivered_and_nothing_is_built_or_opened_as_a_pull_request(
+        self, workflow_id
+    ):
+        run = _run_task(
+            _agent_succeeded(result_text=_ANSWER), resolved_workflow=_workflow(workflow_id)
+        )
+
+        for post_hook in (
+            run.reconcile_agent_branch,
+            run.ensure_committed,
+            run.verify_build,
+            run.verify_lint,
+            run.ensure_pr,
+        ):
+            post_hook.assert_not_called()
+        self.s3.put_object.assert_called_once()
+        assert self.s3.put_object.call_args.kwargs["Body"] == _ANSWER.encode()
+        _task_id, status, record = run.write_terminal.call_args.args
+        assert status == "COMPLETED"
+        expected = {
+            "status": "success",
+            "artifact_uri": "s3://artifacts-bkt/artifacts/t-1/result.md",
+            "pr_url": None,
+            # Neither gate ran: the record carries no verdict.
+            "build_passed": None,
+            "lint_passed": None,
+        }
+        assert {name: record[name] for name in expected} == expected
+
+    @pytest.mark.parametrize("workflow_id", _OPTIONAL)
+    def test_prompt_names_the_clone_the_agent_is_started_in(self, workflow_id):
+        run = _run_task(
+            _agent_succeeded(result_text=_ANSWER), resolved_workflow=_workflow(workflow_id)
+        )
+
+        assert run.cwd == _CLONE
+        assert f"\nWorking directory: {_CLONE}\n" in run.system_prompt
+        assert "The GitHub repository `o/r` is cloned at the working directory" in run.system_prompt
+
+    @pytest.mark.parametrize("repo_url", ["o/r", ""], ids=["repository", "no repository"])
+    def test_agent_that_ends_without_an_answer_fails_the_task_with_its_own_error(self, repo_url):
+        # The same run ends the same way with and without a repository.
+        stopped_at_the_turn_limit = AgentResult(
+            status="error",
+            error="Agent session error (subtype='error_max_turns')",
+            turns=30,
+            num_turns=31,
+        )
+
+        run = _run_task(
+            stopped_at_the_turn_limit,
+            repo_url=repo_url,
+            resolved_workflow=_workflow("default/agent-v1"),
+        )
+
+        assert run.result["status"] == "error"
+        assert run.result["error"] == "Agent session error (subtype='error_max_turns')"
+        assert run.result["artifact_uri"] is None
+        self.s3.put_object.assert_not_called()
+        run.ensure_pr.assert_not_called()
+        run.write_terminal.assert_called_once()
+        assert run.write_terminal.call_args.args[1] == "FAILED"

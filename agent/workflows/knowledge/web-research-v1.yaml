@@ -1,6 +1,6 @@
 # First-party repo-less knowledge workflow (#248 Phase 3): research a topic from
 # the task description (+ attachments / URLs) and deliver a cited write-up as an
-# artifact — no repo, branch, build, or PR. The concrete demonstration that the
+# artifact — no build and no PR. The concrete demonstration that the
 # repo-less path runs end-to-end (acceptance criterion #4).
 #
 # Runnable today with built-in capabilities only: registry-resolved assets
@@ -18,6 +18,9 @@ description: >-
 guidance: >-
   Select for open-ended research / summarisation requests that have no codebase
   — e.g. "summarise these papers", "research approaches to X and cite sources".
+# A repository is optional. When the request names one, it is cloned for the
+# agent to read: the platform runs no install and no build in it, and commits
+# and pushes nothing. The answer is delivered as below, without a pull request.
 requires_repo: false
 read_only: false
 prompt:

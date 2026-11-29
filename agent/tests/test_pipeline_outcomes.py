@@ -1,18 +1,22 @@
 """Unit tests for pipeline task outcome resolution and error chaining."""
 
+from unittest.mock import MagicMock, patch
+
 import pytest
 
 from config import NEEDS_INPUT_MARKER
 from hooks import _record_blocker_reason
-from models import AgentResult
+from models import AgentResult, RepoSetup, TaskConfig
 from pipeline import (
     _apply_delivery_gate,
     _chain_prior_agent_error,
     _compute_turns_completed,
+    _deliver_plan_artifact,
     _resolve_overall_task_status,
     _starts_with_needs_input_marker,
     _strip_needs_input_marker,
 )
+from workflow import Step, load_workflow
 
 
 class TestNeedsInputMarker:
@@ -300,6 +304,146 @@ class TestDeliveryGate:
         assert err is not None
         assert "the agent made no change" in err
         assert "its changes did not land" in err
+
+
+class TestArtifactOfATaskWithARepository:
+    """``_deliver_plan_artifact``: what a task with a repository delivers when the
+    primary outcome of its workflow is an artifact. The agent's last message goes
+    through each ``deliver_artifact`` step of the workflow, to the target the step
+    names, and each step is announced like a step the workflow runner runs."""
+
+    _ANSWER = "The parser is in src/parse.py."
+    _URI = "s3://artifacts-bkt/artifacts/t-1/result.md"
+
+    @staticmethod
+    def _deliver(workflow, agent_result: AgentResult, monkeypatch):
+        """Deliver for task ``t-1``. Returns what the function returned, the S3
+        client it was given and the milestones it wrote, in order."""
+        monkeypatch.setenv("ARTIFACTS_BUCKET_NAME", "artifacts-bkt")
+        s3, progress = MagicMock(), MagicMock()
+        config = TaskConfig(repo_url="o/r", aws_region="us-east-1", task_id="t-1")
+        setup = RepoSetup(repo_dir="/workspace/t-1", branch="bgagent/t-1/x")
+        with patch("aws_session.tenant_client", return_value=s3):
+            uri = _deliver_plan_artifact(
+                workflow, config, None, progress, None, setup, "Where is the parser?", agent_result
+            )
+        milestones = [call.args for call in progress.write_agent_milestone.call_args_list]
+        return uri, s3, milestones
+
+    @pytest.mark.parametrize("workflow_id", ["default/agent-v1", "knowledge/web-research-v1"])
+    @pytest.mark.parametrize("status", ["success", "end_turn"])
+    def test_answer_goes_to_the_bucket_and_into_the_events(self, monkeypatch, workflow_id, status):
+        # Both workflows name the target s3_and_comment, in a step they call
+        # "deliver". The verdict counts both statuses as a success of the agent.
+        answered = AgentResult(status=status, result_text=self._ANSWER)
+
+        uri, s3, milestones = self._deliver(load_workflow(workflow_id), answered, monkeypatch)
+
+        assert uri == self._URI
+        s3.put_object.assert_called_once_with(
+            Bucket="artifacts-bkt",
+            Key="artifacts/t-1/result.md",
+            Body=self._ANSWER.encode(),
+            ContentType="text/markdown",
+        )
+        assert milestones == [
+            ("step:deliver:start",),
+            ("delivered_comment", self._ANSWER),
+            ("step:deliver:succeeded",),
+            ("artifact_delivered", uri),
+        ]
+
+    @pytest.mark.parametrize(
+        ("delivery_steps", "announced"),
+        [
+            (
+                [{"name": "note", "target": "comment"}, {"name": "upload", "target": "s3"}],
+                [
+                    "step:note:start",
+                    "delivered_comment",
+                    "step:note:succeeded",
+                    "step:upload:start",
+                    "step:upload:succeeded",
+                    "artifact_delivered",
+                ],
+            ),
+            (
+                [{"name": "upload", "target": "s3"}, {"name": "note", "target": "comment"}],
+                [
+                    "step:upload:start",
+                    "step:upload:succeeded",
+                    "step:note:start",
+                    "delivered_comment",
+                    "step:note:succeeded",
+                    "artifact_delivered",
+                ],
+            ),
+            # Neither a name nor a target: the step goes by its kind and delivers to s3.
+            (
+                [{}],
+                [
+                    "step:deliver_artifact:start",
+                    "step:deliver_artifact:succeeded",
+                    "artifact_delivered",
+                ],
+            ),
+        ],
+        ids=["comment, then bucket", "bucket, then comment", "step without name and target"],
+    )
+    def test_each_delivery_step_delivers_to_its_own_target_in_the_order_of_the_workflow(
+        self, monkeypatch, delivery_steps, announced
+    ):
+        # A workflow may declare more than one delivery step: the validator asks
+        # that one of them produce the artifact, not that the first one does.
+        default = load_workflow("default/agent-v1")
+        steps = [step for step in default.steps if step.kind != "deliver_artifact"]
+        steps += [Step(kind="deliver_artifact", **fields) for fields in delivery_steps]
+        workflow = default.model_copy(update={"id": "synthetic/deliveries-v1", "steps": steps})
+        answered = AgentResult(status="success", result_text=self._ANSWER)
+
+        uri, s3, milestones = self._deliver(workflow, answered, monkeypatch)
+
+        assert uri == self._URI
+        s3.put_object.assert_called_once()
+        assert [name for name, *_details in milestones] == announced
+
+    def test_workflow_without_a_delivery_step_delivers_to_the_bucket_only(self, monkeypatch):
+        # The coding workflow with an artifact as its outcome: it declares no
+        # deliver_artifact step, so the target is s3.
+        coding = load_workflow("coding/new-task-v1")
+        planning = coding.model_copy(
+            update={
+                "id": "synthetic/artifact-repoful-v1",
+                "terminal_outcomes": coding.terminal_outcomes.model_copy(
+                    update={"primary": "artifact"}
+                ),
+            }
+        )
+        answered = AgentResult(status="success", result_text=self._ANSWER)
+
+        uri, s3, milestones = self._deliver(planning, answered, monkeypatch)
+
+        assert uri == self._URI
+        s3.put_object.assert_called_once()
+        assert milestones == [("artifact_delivered", uri)]
+
+    @pytest.mark.parametrize(
+        "ended",
+        [
+            AgentResult(status="error", error="Agent session error (subtype='error_max_turns')"),
+            # A stream that ended without a result message.
+            AgentResult(status="unknown"),
+            # Stopped by an error with a partial answer: not delivered either.
+            AgentResult(status="error", error="budget exceeded", result_text="So far: ..."),
+        ],
+        ids=["turn limit", "no result message", "partial answer"],
+    )
+    def test_nothing_is_delivered_for_an_agent_that_did_not_succeed(self, monkeypatch, ended):
+        uri, s3, milestones = self._deliver(load_workflow("default/agent-v1"), ended, monkeypatch)
+
+        assert uri is None
+        s3.put_object.assert_not_called()
+        assert milestones == []
 
 
 class TestChainPriorAgentError:

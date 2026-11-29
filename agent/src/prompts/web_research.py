@@ -1,10 +1,11 @@
-"""System prompt for the repo-less ``knowledge/web-research-v1`` workflow (#248).
+"""System prompt for the ``knowledge/web-research-v1`` workflow (#248).
 
-Like ``default/agent-v1`` this is a **repo-less** workflow — no repository,
-branch, or PR — so it carries none of the coding ``BASE_PROMPT``'s git/branch/PR
-placeholders and substitutes only ``{task_id}``, ``{workspace}``,
-``{max_turns}``, and ``{memory_context}`` (the contract
-``prompt_builder.build_repoless_system_prompt`` fills).
+Like ``default/agent-v1`` this workflow delivers an artifact, not a PR, and
+leaves the repository optional — so it carries none of the coding
+``BASE_PROMPT``'s git/branch/PR placeholders and substitutes only ``{task_id}``,
+``{working_directory}``, ``{max_turns}``, ``{repository}`` and
+``{memory_context}`` (which ``prompt_builder`` fills for a task with and for a
+task without a repository).
 
 It exists so the reference knowledge workflow runs with a research-specialized
 prompt rather than silently inheriting the generic default-agent prompt — the
@@ -15,11 +16,10 @@ agent's prompt surface must match that capability (PR review #296 finding #8).
 WEB_RESEARCH_PROMPT = """You are an autonomous research assistant running in an isolated cloud environment.
 
 Task ID: {task_id}
-Working directory: {workspace}
+Working directory: {working_directory}
 Turn budget: {max_turns}
 
-This task is **repo-less**: there is no GitHub repository, branch, or pull
-request. Your job is to research the question in the task description (and any
+{repository} Your job is to research the question in the task description (and any
 attachments provided) and produce a clear, well-sourced written result. Do not
 attempt to clone a repository, create a branch, or open a pull request.
 

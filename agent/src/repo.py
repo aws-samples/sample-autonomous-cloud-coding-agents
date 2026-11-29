@@ -471,9 +471,9 @@ def _configure_git_credentials(repo_dir: str, repo_url: str) -> None:
 def _task_pushes(config: TaskConfig) -> bool:
     """Whether the task's post-hooks will push, by the rules they apply.
 
-    Read-only workflows never push. A repository-bound workflow whose primary
-    outcome is an artifact clones for context and delivers a document instead of a
-    PR (``Workflow.delivers_repo_artifact``). A workflow whose ``ensure_pr`` step
+    Read-only workflows never push. A workflow whose primary outcome is an
+    artifact clones for context and delivers a document instead of a PR
+    (``Workflow.delivers_repo_artifact``). A workflow whose ``ensure_pr`` step
     uses the ``resolve`` strategy only looks up the existing PR
     (``Workflow.ensure_pr_strategy``). Both are the rules the pipeline's post-hooks
     use."""
@@ -506,8 +506,8 @@ def _preflight_push_capability(config: TaskConfig, repo_dir: str, progress: Any)
     protection are evaluated on a real push, which a dry run never makes.
 
     Tasks that never push are not checked (``_task_pushes``): read-only workflows,
-    and repository-bound workflows that deliver an artifact. A token that may not
-    write is fit for them.
+    and workflows that deliver an artifact. A token that may not write is fit for
+    them.
     """
     if not _task_pushes(config):
         return
@@ -657,8 +657,50 @@ def _run_baseline(argv: list[str], label: str, repo_dir: str) -> subprocess.Comp
         return subprocess.CompletedProcess(argv, SHELL_COMMAND_NOT_FOUND, "", str(exc))
 
 
+def _mise_trust_and_install(repo_dir: str, notes: list[str]) -> None:
+    """Trust the mise config files of the clone, run ``mise install``, note its result."""
+    # Trust mise config files in the cloned repo (required before mise install
+    # AND before every `mise run <task>`). ``mise trust <dir>`` trusts only the
+    # ROOT ``mise.toml`` — but a monorepo has per-package config ROOTS
+    # (``cdk/mise.toml``, ``cli/mise.toml``, ``agent/mise.toml``, ``docs/mise.toml``
+    # here). When ``mise run build`` fans out into ``//cdk:eslint`` etc. it loads
+    # the nested config, which is UNtrusted → ``mise ERROR Config files … are not
+    # trusted`` → exit 1, and the whole build/lint gate dies in seconds BEFORE
+    # anything compiles. (`mise trust --all` only covers cwd + PARENTS, not
+    # children, so it doesn't help.) Trust every ``mise.toml`` in the clone.
+    # Without this, fresh-clone builds failed the baseline at the trust gate,
+    # indistinguishable in the log from a red build.
+    run_cmd(
+        ["mise", "trust", repo_dir],
+        label="mise-trust",
+        cwd=repo_dir,
+        check=False,
+    )
+    for cfg in _find_mise_configs(repo_dir):
+        run_cmd(
+            ["mise", "trust", cfg],
+            label="mise-trust-nested",
+            cwd=repo_dir,
+            check=False,
+        )
+
+    # mise install (deterministic — not left to the LLM)
+    log("SETUP", "Running mise install...")
+    result = run_cmd(
+        ["mise", "install"],
+        label="mise-install",
+        cwd=repo_dir,
+        check=False,
+    )
+    if result.returncode != 0:
+        note = f"mise install failed (exit {result.returncode})"
+        notes.append(note)
+    else:
+        notes.append("mise install: OK")
+
+
 def setup_repo(config: TaskConfig, progress: Any = None) -> RepoSetup:  # noqa: C901 -- 28 when the ceiling of 15 was set; must not grow
-    """Clone repo, create branch, configure git auth, run mise install.
+    """Clone repo, create branch, configure git auth, run mise install if the repo is required.
 
     Returns a RepoSetup with repo_dir, branch, notes, build_before,
     lint_before, and default_branch.
@@ -859,44 +901,12 @@ def setup_repo(config: TaskConfig, progress: Any = None) -> RepoSetup:  # noqa: 
         log("SETUP", f"Creating branch: {branch}")
         run_cmd(["git", "checkout", "-b", branch], label="create-branch", cwd=repo_dir)
 
-    # Trust mise config files in the cloned repo (required before mise install
-    # AND before every `mise run <task>`). ``mise trust <dir>`` trusts only the
-    # ROOT ``mise.toml`` — but a monorepo has per-package config ROOTS
-    # (``cdk/mise.toml``, ``cli/mise.toml``, ``agent/mise.toml``, ``docs/mise.toml``
-    # here). When ``mise run build`` fans out into ``//cdk:eslint`` etc. it loads
-    # the nested config, which is UNtrusted → ``mise ERROR Config files … are not
-    # trusted`` → exit 1, and the whole build/lint gate dies in seconds BEFORE
-    # anything compiles. (`mise trust --all` only covers cwd + PARENTS, not
-    # children, so it doesn't help.) Trust every ``mise.toml`` in the clone.
-    # Without this, fresh-clone builds failed the baseline at the trust gate,
-    # indistinguishable in the log from a red build.
-    run_cmd(
-        ["mise", "trust", repo_dir],
-        label="mise-trust",
-        cwd=repo_dir,
-        check=False,
-    )
-    for cfg in _find_mise_configs(repo_dir):
-        run_cmd(
-            ["mise", "trust", cfg],
-            label="mise-trust-nested",
-            cwd=repo_dir,
-            check=False,
-        )
-
-    # mise install (deterministic — not left to the LLM)
-    log("SETUP", "Running mise install...")
-    result = run_cmd(
-        ["mise", "install"],
-        label="mise-install",
-        cwd=repo_dir,
-        check=False,
-    )
-    if result.returncode != 0:
-        note = f"mise install failed (exit {result.returncode})"
-        notes.append(note)
-    else:
-        notes.append("mise install: OK")
+    # A workflow that leaves the repository optional (default/agent-v1,
+    # knowledge/web-research-v1) has it cloned for the agent to read: the
+    # platform runs no mise trust, no mise install and, below, no build or lint
+    # baseline in the clone.
+    if config.requires_repo:
+        _mise_trust_and_install(repo_dir, notes)
 
     # Initial build (record whether the project builds before agent changes).
     # Use the repo's configured build command (default mise run build).
@@ -924,6 +934,13 @@ def setup_repo(config: TaskConfig, progress: Any = None) -> RepoSetup:  # noqa: 
     if config.read_only:
         log("SETUP", "Skipping build/lint baseline for read-only workflow (no build, no PR)")
         notes.append("Read-only workflow: skipped pre-agent build/lint baseline (planning only)")
+        build_before = True
+        lint_before = True
+    elif not config.requires_repo:
+        log("SETUP", "Skipping mise install and build/lint baseline: repository-optional workflow")
+        notes.append(
+            "Repository-optional workflow: skipped mise install and pre-agent build/lint baseline"
+        )
         build_before = True
         lint_before = True
     else:

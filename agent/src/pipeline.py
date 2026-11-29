@@ -277,19 +277,29 @@ def _deliver_plan_artifact(
     prompt: str,
     agent_result,
 ) -> str | None:
-    """Deliver a repo-ful artifact workflow's result as the task artifact.
+    """Deliver the result of an artifact workflow's task that has a repository.
 
     Such a workflow is one whose primary terminal outcome is an ARTIFACT — a
     document — rather than a PR. It clones the repo for context but produces no code
-    change, so the build/PR post-hooks do not apply. This uploads the agent's final
-    result text via the SAME ``deliver_artifact`` uploader web-research uses
-    (``artifacts/{task_id}/``), returning the ``s3://`` URI. Raises on delivery
+    change, so the build/PR post-hooks do not apply. This delivers the agent's final
+    result text through each ``deliver_artifact`` step of the workflow, in order:
+    to the target the step names (``s3`` when it names none), between the step's
+    ``start`` and ``succeeded`` milestones, as the workflow runner does for a task
+    without a repository. A workflow without such a step delivers to ``s3``.
+    Returns the ``s3://`` URI. Raises on delivery
     failure — delivery is the terminal side effect, so a failure must surface as a
     FAILED task (caught by the pipeline's outer handler), not a silent success.
+
+    When the agent did not succeed, nothing is delivered and None is returned:
+    the task then fails with the agent's own error.
     """
     from workflow import StepContext
+    from workflow.deliverers import DEFAULT_DELIVER_TARGET
     from workflow.deliverers import deliver as deliver_artifact
 
+    if agent_result.status not in ("success", "end_turn"):
+        log("POST", "Agent did not succeed: nothing is delivered")
+        return None
     deliver_ctx = StepContext(
         workflow=workflow,
         config=config,
@@ -301,8 +311,16 @@ def _deliver_plan_artifact(
         user_prompt=prompt,
     )
     deliver_ctx.agent_result = agent_result
-    result = deliver_artifact("s3", deliver_ctx)
-    artifact_uri = result.artifact_uri
+    steps = [s for s in workflow.steps if s.kind == "deliver_artifact"]
+    artifact_uri: str | None = None
+    for step in steps:
+        key = step.name or step.kind
+        progress.write_agent_milestone(f"step:{key}:start")
+        delivered = deliver_artifact(step.target or DEFAULT_DELIVER_TARGET, deliver_ctx)
+        progress.write_agent_milestone(f"step:{key}:succeeded")
+        artifact_uri = delivered.artifact_uri or artifact_uri
+    if not steps:
+        artifact_uri = deliver_artifact(DEFAULT_DELIVER_TARGET, deliver_ctx).artifact_uri
     log("POST", f"artifact delivered: {artifact_uri}")
     if artifact_uri:
         progress.write_agent_milestone("artifact_delivered", artifact_uri)
@@ -1026,6 +1044,24 @@ def _write_memory(
     return episode_ok or learnings_ok
 
 
+def _drop_github_token_after_clone(config: TaskConfig) -> None:
+    """Take the GitHub token of a repository-optional workflow's task out of the
+    configuration and the environment, once the repository is cloned.
+
+    Such a task reads the clone and delivers its answer as an artifact: nothing
+    after the clone needs the token. With ``config.github_token`` empty,
+    ``runner._setup_agent_env`` sets neither ``GITHUB_TOKEN`` nor ``GH_TOKEN``,
+    so the token is not in the agent's environment. A task of a workflow that
+    requires a repository keeps its token.
+    """
+    if config.requires_repo:
+        return
+    config.github_token = ""
+    for name in ("GITHUB_TOKEN", "GH_TOKEN"):
+        os.environ.pop(name, None)
+    log("SETUP", "Removed the GitHub token from the environment: repository-optional workflow")
+
+
 @contextmanager
 def _task_environ_restored() -> Generator[None]:
     """Leave ``os.environ`` as it was found, on return and on exception (#635),
@@ -1291,12 +1327,11 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
             # ``requires_repo: false`` means repo-OPTIONAL, not repo-forbidden:
             # create-task-core admits and persists a repo for such a workflow,
             # and the orchestrator then assembles a repo-bound prompt (issue/PR
-            # fetch). Keying the repo-less branch on ``requires_repo`` ALONE made
-            # the agent skip the clone while the prompt promised a repo — the two
-            # halves disagreed (PR review #296 finding #3). So take the repo-less
-            # path only when no repo was actually supplied; when a repo IS present
-            # it is hydrated as context exactly like a coding task (clone → build →
-            # PR), honoring the repo-bound prompt the orchestrator built.
+            # fetch). So take the repo-less path only when no repo was supplied.
+            # When one is, it is cloned below for the agent to read: the platform
+            # runs no install and no build in it, the GitHub token is taken out of
+            # the environment once the clone is done, and the answer is delivered
+            # as the artifact, without a pull request.
             if not config.requires_repo and not config.repo_url:
                 return _run_repoless_task(
                     config=config,
@@ -1396,6 +1431,7 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
             with task_span("task.repo_setup") as setup_span:
                 setup = setup_repo(config, progress=progress)
                 setup_span.set_attribute("build.before", setup.build_before)
+            _drop_github_token_after_clone(config)
             progress.write_agent_milestone(
                 "repo_setup_complete",
                 f"branch={setup.branch} build_before={setup.build_before}",
@@ -1529,26 +1565,17 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
             # The rule the push preflight in repo.setup_repo applies too.
             ensure_pr_strategy = _workflow.ensure_pr_strategy
 
-            # A REPO-FUL workflow whose primary terminal outcome is an ARTIFACT
-            # clones the repo for context but produces a document, not a PR. Skip
-            # the build/PR post-hooks and deliver the agent's result text as the
-            # artifact.
+            # A workflow whose primary terminal outcome is an ARTIFACT clones the
+            # repo for context but produces a document, not a PR. Skip the build/PR
+            # post-hooks and deliver the agent's result text as the artifact.
             #
-            # No workflow currently shipped takes this branch — the repo-ful
-            # artifact workflows live downstream — but the generic capability stays
-            # because it is declared by the workflow contract
-            # (terminal_outcomes.primary + requires_repo), not by a workflow id, and
-            # the alternative is silently opening a PR for a document task.
-            #
-            # BOTH conditions matter: a repo-LESS artifact workflow
-            # (default/agent-v1, web-research) never reaches this repo-bound
-            # branch, but default/agent-v1 is repo-OPTIONAL — run WITH a repo it
-            # takes THIS path yet still expects a PR (primary: artifact but
-            # requires_repo: false). So gate on requires_repo too, or a
-            # repo-optional default-agent run would wrongly skip its PR. The rule is
-            # Workflow.delivers_repo_artifact (the resolved requires_repo, as in
-            # build_config: a coding workflow may leave the line out), which the push
-            # preflight in repo.setup_repo applies too, so a task it skips never pushes.
+            # The shipped workflows that take this branch are default/agent-v1 and
+            # knowledge/web-research-v1, for a task whose request names a
+            # repository (without one they take the repo-less path above). A
+            # workflow that requires a repository takes it by the same contract
+            # (terminal_outcomes.primary), not by a workflow id. The rule is
+            # Workflow.delivers_repo_artifact, which the push preflight in
+            # repo.setup_repo applies too, so a task it skips never pushes.
             artifact_workflow = _workflow.delivers_repo_artifact
             artifact_uri: str | None = None  # set by the artifact branch below
 
@@ -1589,7 +1616,7 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
                     pr_url = None
                     log("POST", "Clarify-before-spend: agent asked for input — holding (no PR)")
                 elif artifact_workflow:
-                    # Plan-only task: no build/lint/PR gate — the plan IS the deliverable.
+                    # Artifact task: no build/lint/PR gate — the answer is the deliverable.
                     build_passed = True
                     lint_passed = True
                     build_timed_out = False
@@ -1851,10 +1878,11 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
                 status=overall_status,
                 **_agent_result_fields(agent_result, config.max_turns),
                 pr_url=pr_url,
-                # None, not True, for a build whose command could not run: the
+                # None, not True, for a build whose command could not run and for
+                # a task that delivers an artifact, which runs neither gate: the
                 # gate did not run, and write_terminal then stores no verdict.
-                build_passed=None if build_inert else build_passed,
-                lint_passed=lint_passed,
+                build_passed=None if build_inert or artifact_workflow else build_passed,
+                lint_passed=None if artifact_workflow else lint_passed,
                 duration_s=round(duration, 1),
                 task_id=config.task_id,
                 disk_before=format_bytes(disk_before),
@@ -1885,7 +1913,7 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
             if result.turns:
                 root_span.set_attribute("agent.turns", int(result.turns))
             # On the repo path these are real bools (computed by the post hooks
-            # above), except build_passed after a build that could not run;
+            # above), except where the gate did not run (see TaskResult above);
             # coalesce for the span attribute since the field type is tri-state
             # (bool | None) for that and the repo-less/crash case.
             root_span.set_attribute("build.passed", bool(result.build_passed))
