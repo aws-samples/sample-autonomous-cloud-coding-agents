@@ -16,8 +16,9 @@ two Cedar evaluations interleaved with in-process caches:
         DENIED/TIMED_OUT outcome auto-denies. Session-scoped, cleared on
         container restart (§12.8).
     3. Soft-deny Cedar eval (agent/policies/soft_deny.cedar + operator soft rules).
-       Match → REQUIRE_APPROVAL with merged annotations; rule-scope allowlist
-       match → ALLOW; no match → fall through to step 4.
+       Every matching rule approved by a rule scope → ALLOW; otherwise
+       REQUIRE_APPROVAL for the rules not yet approved, with their merged
+       annotations; no match → fall through to step 4.
     4. Default ALLOW.
 
 **Cedar-entity conventions** preserved from Phase 1: user-supplied values
@@ -175,7 +176,7 @@ class PolicyDecision:
     # on THIS flag — not a brittle ``reason.startswith("fail-closed:")``
     # string match — to decide whether to emit a ``policy_fail_closed``
     # blocker event. Set True ONLY at engine-error deny sites;
-    # hard-deny and cache-deny leave it False. Like ``cache_hit_metadata``,
+    # intentional hard-deny and cache-deny leave it False. Like ``cache_hit_metadata``,
     # NOT part of __eq__/__hash__ (it is derived from outcome+reason, and
     # legacy equality-based tests predate the field).
     fail_closed: bool = field(default=False, compare=False)
@@ -1034,7 +1035,10 @@ class PolicyEngine:
                     f"Hard-deny: {', '.join(rule_ids)}" if rule_ids else "Hard-deny (unknown rule)"
                 )
                 return PolicyDecision.deny(
-                    reason=reason, duration_ms=(time.monotonic() - start) * 1000
+                    reason=reason,
+                    duration_ms=(time.monotonic() - start) * 1000,
+                    # Cedar named a rule the engine did not parse.
+                    fail_closed=len(rule_ids) < len(hard_decision[1]),
                 )
 
             # STEP 2 — Allowlist fast-path (tool-scope).
@@ -1077,8 +1081,8 @@ class PolicyEngine:
                 matching_ids = _matching_rule_ids(
                     self._soft_rules, soft_decision[1], tier_name="soft"
                 )
-                if not matching_ids:
-                    # Cedar denied and named no rule the engine parsed.
+                if not matching_ids or len(matching_ids) < len(soft_decision[1]):
+                    # Cedar denied and named no rule, or a rule the engine did not parse.
                     return PolicyDecision.deny(
                         reason="fail-closed: soft_deny_without_rule",
                         duration_ms=(time.monotonic() - start) * 1000,
@@ -1086,11 +1090,19 @@ class PolicyEngine:
                     )
                 # Rule-scope allowlist check AFTER the eval: rule_ids are
                 # only known once Cedar reports which policies matched.
-                if any(rid in self._allowlist.rule_ids for rid in matching_ids):
+                # A rule scope approves its own rule only, so the call passes
+                # when every rule it matches is approved.
+                approved = self._allowlist.rule_ids
+                if all(rid in approved for rid in matching_ids):
                     return PolicyDecision.allow(
                         reason=f"Allowlist rule: {', '.join(matching_ids)}",
                         duration_ms=(time.monotonic() - start) * 1000,
                     )
+                # The recent-denial check and the request speak of the rules
+                # that are not approved yet.
+                rule_of = {r.policy_id: r.rule_id or r.policy_id for r in self._soft_rules}
+                pending = [pid for pid in soft_decision[1] if rule_of[pid] not in approved]
+                matching_ids = [rid for rid in matching_ids if rid not in approved]
 
                 # Rule-level recent-deny cache (§12.8 extension).
                 # If the user recently denied any of these rule_ids on
@@ -1119,7 +1131,7 @@ class PolicyEngine:
                     )
                 merged_ids, timeout_s, severity = _merge_annotations(
                     self._soft_rules,
-                    soft_decision[1],
+                    pending,
                     self._task_default_timeout_s,
                 )
                 return PolicyDecision.require_approval(
@@ -1155,12 +1167,14 @@ class PolicyEngine:
         *,
         tier_name: str,
     ) -> tuple[str, list[str]] | None:
-        """Run the appropriate Cedar eval(s) for a given tool + input.
+        """Run every Cedar eval that applies to a given tool + input.
 
-        Returns the first deny decision + matching policy IDs, or None if
-        no eval at this tier matched anything. Mirrors the Phase 1 routing
-        so existing tests (invoke_tool sentinel for tool-type, write_file
-        for Write/Edit, execute_bash for Bash) keep working.
+        The evals are invoke_tool on the tool, then write_file with the path
+        for Write/Edit, then execute_bash with the command for Bash. Returns
+        ``("deny", policy_ids)`` with the policies of every eval that denied,
+        in order and without repeats, or None if no eval denied. The list is
+        empty when one of the denying evals named no policy, whatever the
+        others named: the callers read it as a deny without a known rule.
 
         ``no_decision`` responses are logged at WARN — Cedar should always
         reach a definite allow/deny given the base_permit catch-all, so
@@ -1169,8 +1183,9 @@ class PolicyEngine:
         continues either way; the log gives operators signal without
         changing behavior.
         """
+        denials: list[list[str]] = []
 
-        def _run(action: str, resource_type: str, resource_id: str, ctx: dict):
+        def _run(action: str, resource_type: str, resource_id: str, ctx: dict) -> None:
             decision, reasons = self._eval_tier(
                 policies_text, action, resource_type, resource_id, ctx
             )
@@ -1181,42 +1196,39 @@ class PolicyEngine:
                     f"action={action!r} tool={tool_name!r} — base_permit "
                     f"catch-all missing or malformed",
                 )
-            return decision, reasons
+            elif decision == "deny":
+                denials.append(reasons)
 
         # Check tool-type eval first (invoke_tool on the real tool sentinel).
-        invoke_decision, invoke_reasons = _run(
-            "invoke_tool", "Agent::Tool", tool_name, base_context
-        )
-        if invoke_decision == "deny":
-            return ("deny", invoke_reasons)
+        _run("invoke_tool", "Agent::Tool", tool_name, base_context)
 
         # Write/Edit: evaluate write_file with file_path in context.
         if tool_name in ("Write", "Edit"):
             file_path = tool_input.get("file_path", "")
             if file_path:
-                write_decision, write_reasons = _run(
+                _run(
                     "write_file",
                     "Agent::File",
                     "file",
                     {**base_context, "file_path": file_path},
                 )
-                if write_decision == "deny":
-                    return ("deny", write_reasons)
 
         # Bash: evaluate execute_bash with command in context.
         if tool_name == "Bash":
             command = tool_input.get("command", "")
             if command:
-                bash_decision, bash_reasons = _run(
+                _run(
                     "execute_bash",
                     "Agent::BashCommand",
                     "command",
                     {**base_context, "command": command},
                 )
-                if bash_decision == "deny":
-                    return ("deny", bash_reasons)
 
-        return None
+        if not denials:
+            return None
+        if [] in denials:
+            return ("deny", [])
+        return ("deny", list(dict.fromkeys(pid for reasons in denials for pid in reasons)))
 
 
 def _matching_rule_ids(
