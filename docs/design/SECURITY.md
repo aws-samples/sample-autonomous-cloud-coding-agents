@@ -7,11 +7,11 @@ ABCA agents execute code with repository access. This document describes how the
 
 ## Design principle
 
-**Security by default.** Isolated sandboxed environments, least-privilege credentials, and fine-grained access control are non-negotiable. The blast radius of any agent mistake is limited to one branch in one repository.
+**Security by default.** Isolated sandboxed environments, least-privilege credentials, and fine-grained access control are non-negotiable.
 
 ## Session isolation
 
-Each task runs in its own isolated session with dedicated compute, memory, and filesystem (a MicroVM). No storage or context is shared between sessions, which prevents data leakage between users and tasks and contains compromise to a single session.
+Each task runs in its own isolated session with dedicated compute, memory, and filesystem (a MicroVM). What bounds a session, and what tasks share, is under [Blast radius](#blast-radius).
 
 - **Lifecycle** - Sessions are created per task and destroyed when the task ends. Temporary resources are discarded on termination.
 - **Identifiers** - Session and task IDs partition all state. The runtime encapsulates conversation history, reasoning state, and retrieved knowledge per session.
@@ -21,9 +21,9 @@ Each task runs in its own isolated session with dedicated compute, memory, and f
 
 The agent runs with full permissions inside the sandbox but cannot escape it. The security boundary is the isolated runtime (MicroVM), not in-agent permission prompts.
 
-- **Worst case** - A compromised agent can affect one branch in one repo. It can create or modify code and open a PR. It cannot touch other repos, other users' tasks, or production.
+- **Session scope** - Each task runs in its own compute session, and the role the agent assumes for tenant data is bound to that task: the SessionRole reaches the task's rows, and objects under the prefixes of its user and its task (see "Per-session IAM scoping" below). GitHub access uses one token for all repositories (see [Known limitations](#known-limitations)).
 - **Human review** - PR review is the final gate before merge. The agent cannot merge its own PRs.
-- **No shared state** - Tasks do not share memory or storage. One compromised session cannot corrupt another.
+- **Shared by design** - Repository memory is namespaced per repository, not per task: what a task writes there is retrieved for later tasks of that repository ([MEMORY.md](./MEMORY.md)).
 
 ## Authentication and authorization
 
@@ -37,14 +37,14 @@ Three authentication mechanisms protect the platform, matching its input channel
 
 **Authorization** is user-scoped: any authenticated user can submit tasks, but users can only view and cancel their own tasks (`user_id` enforcement). Both webhook and API key management enforce ownership with 404 (not 403) to avoid leaking resource existence. A platform API key inherits its creator's `user_id`, so a webhook created via a key is attributed to that owner exactly as an interactive session would be. Key scopes gate which routes a key may call (Phase 1: `webhooks:manage`); reserved scopes (`tasks:read`, `tasks:cancel`) are validated but not yet wired to any route.
 
-**Agent credentials** - GitHub access currently uses a PAT stored in Secrets Manager. The orchestrator reads the secret at hydration time and passes it to the agent runtime. The model never receives the token in its context. Planned: replace the shared PAT with a GitHub App via AgentCore Identity Token Vault, providing per-task, repo-scoped, short-lived tokens (see [GitHub issues](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues), the [ADR-016](../decisions/ADR-016-pluggable-identity-and-auth.md) two-seam design, and the [IDENTITY_AND_AUTH.md](./IDENTITY_AND_AUTH.md) worked examples).
+**Agent credentials** - GitHub access currently uses a PAT stored in Secrets Manager, the platform's token. For a task with a repository, on the compute backends the stack deploys, the agent reads it from Secrets Manager and exports it for git and gh (`GITHUB_TOKEN`, `GH_TOKEN`); a task of a workflow that leaves the repository optional has it removed from the environment once the clone is done, and a task without a repository is given none. A token secret that a repository's record names (`github_token_secret_arn`) selects the token of the platform's own reads, checks and comments for that repository, not the agent's. Planned: replace the shared PAT with a GitHub App via AgentCore Identity Token Vault, providing per-task, repo-scoped, short-lived tokens (see [GitHub issues](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues), the [ADR-016](../decisions/ADR-016-pluggable-identity-and-auth.md) two-seam design, and the [IDENTITY_AND_AUTH.md](./IDENTITY_AND_AUTH.md) worked examples).
 
 **Per-session IAM scoping** - The agent does not use its long-lived compute role (the AgentCore Runtime `ExecutionRole`, ECS Fargate task role, or Lambda MicroVMs execution role) for tenant data. Instead, at task startup it assumes a per-task **SessionRole** via `sts:AssumeRole` with session tags `{user_id, repo, task_id}`, and uses the resulting short-lived credentials for all DynamoDB and S3 tenant-data access. The SessionRole's policies self-constrain on those tags:
 
 - **DynamoDB**: item access on the four `task_id`-partitioned tables (task, events, approvals, nudges) is gated by a `dynamodb:LeadingKeys` condition equal to `${aws:PrincipalTag/task_id}`, so a session can read or write only its own task's rows. `Scan` is not granted (it ignores leading-keys). `task_id` is the isolation boundary because it is the base-table partition key — `LeadingKeys` cannot bind to a GSI partition key such as `user_id`.
 - **S3**: trace writes and attachment reads are scoped to the `<prefix>/${aws:PrincipalTag/user_id}/` object prefix.
 
-The compute role retains only non-tenant access (Bedrock model invocation — already ARN-scoped; CloudWatch Logs; the GitHub PAT secret, read once before the SessionRole is assumed; AgentCore Memory) plus `sts:AssumeRole`/`sts:TagSession` on the SessionRole. Because the agent runs under credentials that are themselves an assumed role, its `AssumeRole` is *role chaining* — capped at one hour regardless of the role's max session duration — so the agent uses a **refreshable** credential provider that re-assumes before expiry (tasks can run up to the 8-hour `maxLifetime`). The design is backend-agnostic: the same SessionRole and agent code serve all three backends (AgentCore Runtime, ECS Fargate, Lambda MicroVMs). A compromised agent session is therefore confined to its own task's data, enforced at the IAM layer rather than by application-code conventions. The policy structure (the `dynamodb:LeadingKeys` condition on `${aws:PrincipalTag/task_id}`, per-user S3 prefixes, and `Scan` exclusion) is asserted by CDK template tests, and the refreshable-credential and session-tag flow by agent unit tests; the matching-tag → allow / mismatched-or-absent-tag → deny behaviour was additionally confirmed once via the IAM policy simulator during development.
+The compute role retains non-tenant access (Bedrock model invocation — already ARN-scoped; CloudWatch Logs; the GitHub PAT secret, read once before the SessionRole is assumed; AgentCore Memory, write only) plus `sts:AssumeRole`/`sts:TagSession` on the SessionRole. Because the agent runs under credentials that are themselves an assumed role, its `AssumeRole` is *role chaining* — capped at one hour regardless of the role's max session duration — so the agent uses a **refreshable** credential provider that re-assumes before expiry (tasks can run up to the 8-hour `maxLifetime`). The design is backend-agnostic: the same SessionRole and agent code serve all three backends (AgentCore Runtime, ECS Fargate, Lambda MicroVMs). A compromised agent session is therefore confined to its own task's data, enforced at the IAM layer rather than by application-code conventions. The policy structure (the `dynamodb:LeadingKeys` condition on `${aws:PrincipalTag/task_id}`, per-user S3 prefixes, and `Scan` exclusion) is asserted by CDK template tests, and the refreshable-credential and session-tag flow by agent unit tests; the matching-tag → allow / mismatched-or-absent-tag → deny behaviour was additionally confirmed once via the IAM policy simulator during development.
 
 **Lambda MicroVMs credentials after sleep (P3)** - A resumed MicroVM must not sign with keys cached before the freeze. `/resume` refreshes the task-scoped SessionRole and ambient credentials before releasing coding, and the Claude CLI reads credentials from a loopback container-credential broker that renews them synchronously instead of the export helper's stale cache. Suspension changes no IAM scope.
 
@@ -91,14 +91,15 @@ Screening and sanitization reduce what injected text can do; a boundary tells th
 
 ### Tool access control
 
-The agent's tools are allowlisted. An unrestricted tool surface increases the risk of confused deputy attacks and unintended data exfiltration. ABCA follows a tiered model:
+An unrestricted tool surface increases the risk of confused deputy attacks and unintended data exfiltration. What a session's tools are, and which calls run, is decided by:
 
-| Tier | Scope | Tools |
-|------|-------|-------|
-| Default (all repos) | Minimal, predictable | Bash (allowlisted subcommands), git (limited), verify (formatters, linters, tests), filesystem (within sandbox) |
-| Extended (opt-in per repo) | Additional capabilities | MCP servers, plugins, code search, documentation lookup |
+| Control | Scope |
+|---------|-------|
+| The workflow's tool list (`agent_config.allowed_tools`) | `Bash`, `Write` and `Edit` are withheld from a session whose list does not name them, and `NotebookEdit` is withheld with `Edit` (`_resolve_disallowed_tools` in `agent/src/runner.py`). An empty list stands for the full built-in set |
+| Off-session tools | `Workflow`, `Task`, `Agent`, `Monitor`, `SendMessage`, `CronCreate`, `CronDelete`, `CronList` and `ScheduleWakeup` are withheld from every task |
+| Cedar rules | The rules deny (hard tier) or ask for approval of (soft tier) the calls their patterns match (see [Mid-execution enforcement](#mid-execution-enforcement) and [CEDAR_HITL_GATES.md](./CEDAR_HITL_GATES.md)) |
 
-Per-repo tool profiles are stored in onboarding config and loaded during context hydration. AgentCore Gateway enforces which tools are reachable at the platform level (not a prompt-level suggestion). For tools not mediated by the Gateway (bash, filesystem), enforcement relies on sandbox permissions, network egress rules, and the bash allowlist.
+The tool gateway (AgentCore Gateway, [ADR-019](../decisions/ADR-019-agentcore-gateway-tool-federation.md)) is an optional module and off by default. Where MCP servers, skills and the repository's own configuration come from is in [WORKFLOWS.md](./WORKFLOWS.md) ("Agent configuration: the three planes").
 
 ## Blueprint custom steps
 
@@ -106,7 +107,12 @@ The blueprint framework ([REPO_ONBOARDING.md](./REPO_ONBOARDING.md)) allows per-
 
 **Deployment control** - Custom steps are defined in the `Blueprint` CDK construct and deployed via `cdk deploy`. Only principals with CDK deployment permissions can add or modify them. There is no runtime API for custom step CRUD.
 
-A **similar operator-only property holds for per-repo Cedar policies** — the policy text reaches `RepoTable` through a deploy (`Blueprint.security.cedarPolicies`, written by a CloudFormation custom resource) or through an operator with IAM write access to `RepoTable` (`bgagent repo onboard --cedar-policy-file`), never through a task submitter or a REST path. The Cedar-driven HITL approval gates feature (see [`CEDAR_HITL_GATES.md`](./CEDAR_HITL_GATES.md)) is load-bearing on this property: the engine treats Cedar policies loaded at task start as trusted content. If the blueprint model ever changes to accept user-uploaded policy text via an API path, the §12 trust model in that doc must be re-evaluated (add per-blueprint policy count cap, per-eval timeout, size cap).
+A **similar operator-only property holds for per-repo Cedar policies** — the policy text is written by operators, never by a task submitter. It reaches a task from two places:
+
+- **The repository's record** - the text reaches `RepoTable` through a deploy (`Blueprint.security.cedarPolicies`, written by a CloudFormation custom resource) or through an operator with IAM write access to `RepoTable` (`bgagent repo onboard --cedar-policy-file`).
+- **The agent registry**, where it is deployed ([REGISTRY.md](./REGISTRY.md)) - a policy module that the repository's record pins. `POST /v1/registry/records` is the one REST path that takes policy text. It takes it from members of the `RegistryPublisher` group; a publisher who is also in the `RegistryApprover` group can approve the module in the same request (`auto_approve`), and a module published without it is approved outside ABCA, through the Agent Registry's API. Both groups are operators in this sense. Publish refuses a module that holds no `permit` or `forbid` statement and one above 64 KB; the agent's engine parses the text when a task starts. An approved module is loaded by the tasks of every repository that pins it. A pin with a range (`^` or `~`) follows new approved versions; with an exact pin, a rule change needs a write to the repository's record.
+
+The Cedar-driven HITL approval gates feature (see [`CEDAR_HITL_GATES.md`](./CEDAR_HITL_GATES.md)) is load-bearing on this property: the engine treats Cedar policies loaded at task start as trusted content. If the blueprint model ever changes to accept user-uploaded policy text via an API path, the §12 trust model in that doc must be re-evaluated (add per-blueprint policy count cap, per-eval timeout, size cap).
 
 **Input filtering** - The framework strips credential ARNs (`github_token_secret_arn`) and networking configuration (`egress_allowlist`) from the config before passing it to custom Lambda steps. If a custom step needs secrets, it must declare them explicitly and the operator must grant IAM permissions.
 
@@ -129,14 +135,14 @@ The platform is self-hosted in the customer's AWS account. No code or repo data 
 | Layer | Mechanism | What it protects against |
 |-------|-----------|------------------------|
 | Edge | AWS WAFv2 (common rules, known bad inputs, rate limit: 1,000 req/5 min/IP). On the HMAC-signed webhook routes, `CrossSiteScripting_BODY` and `SizeRestrictions_BODY` count instead of block (their bodies carry user text and markup); counted XSS matches are alarmed | Web exploits, volumetric abuse |
-| Network | DNS Firewall domain allowlist (GitHub, npm, PyPI, AWS services) | Agent reaching unauthorized domains |
+| Network | DNS Firewall domain allowlist (GitHub, npm, PyPI, AWS services). A name off the allowlist is logged by default, blocked with `dnsFirewallEnforce=true` | Agent reaching unauthorized domains |
 | Network | Security group egress restricted to TCP 443 | Non-HTTPS traffic |
 | Compute | MicroVM isolation per session | Cross-session compromise |
 | Credentials | Secrets Manager with scoped IAM | Credential theft |
 | Audit | Bedrock model invocation logging (90-day retention) | Prompt injection investigation, compliance |
 | Deployment | CDK infrastructure as code | Consistent, auditable deployments |
 
-**DNS Firewall note:** Currently in observation mode (non-allowlisted domains are logged as ALERT but not blocked). Per-repo `egressAllowlist` entries are aggregated into the platform-wide policy. DNS Firewall does not block direct IP connections, which is acceptable for the "confused agent" threat model but not for sophisticated adversaries. See [COMPUTE.md](./COMPUTE.md) for the enforcement rollout process.
+**DNS Firewall note:** By default the DNS firewall logs a name off the allowlist (ALERT) and does not block it; the context key `dnsFirewallEnforce=true` makes it block (see the [deployment guide](../guides/DEPLOYMENT_GUIDE.md#dns-firewall-mode)). Per-repo `egressAllowlist` entries are aggregated into the platform-wide policy, together with the tracker hosts the agent calls where Linear or Jira is deployed. DNS Firewall does not block direct IP connections, which is acceptable for the "confused agent" threat model but not for sophisticated adversaries. See [COMPUTE.md](./COMPUTE.md) for the enforcement rollout process.
 
 ## Policy enforcement
 
@@ -175,7 +181,7 @@ flowchart LR
 | Pre-flight | GitHub access, PAT permissions, PR access | `preflight.ts` | `preflight_failed` event |
 | Hydration | Guardrail prompt screening | `context-hydration.ts` | `guardrail_blocked` event |
 | Hydration | Budget/quota resolution | `orchestrator.ts` | Persisted on task record |
-| Repo setup | GitHub token may push (dry-run push, skipped for read-only workflows) | `agent/src/repo.py` | `agent_blocked` event, task `FAILED` before the agent runs |
+| Repo setup | GitHub token may push (dry-run push, skipped for read-only workflows and for workflows that deliver an artifact) | `agent/src/repo.py` | `agent_blocked` event, task `FAILED` before the agent runs |
 | Execution | Tool-call policy (Cedar) | `agent/src/hooks.py`, `agent/src/policy.py` | `POLICY_DECISION` telemetry |
 | Execution | Output secret screening | `agent/src/output_scanner.py` | `OUTPUT_SCREENING` telemetry |
 | Execution | Turn/cost budget | Claude Agent SDK | Cost in task result |
@@ -190,10 +196,10 @@ Once an agent session starts, two mechanisms enforce policy without requiring an
 
 **Tool-call interceptor (Guardian pattern).** A Cedar-based policy engine (`agent/src/policy.py`) evaluates tool calls via the Claude Agent SDK's hook system:
 
-- **Pre-execution** (PreToolUse hook) - Validates tool inputs before execution. `pr_review` agents cannot use `Write`/`Edit`. Writes to `.git/*` are blocked. Destructive bash commands are denied. Fail-closed: an agent whose Cedar engine cannot be loaded does not start, and a call that Cedar cannot evaluate is denied. Per-repo custom Cedar policies are supported via Blueprint `security.cedarPolicies`.
+- **Pre-execution** (PreToolUse hook) - Validates tool inputs before execution. `pr_review` agents cannot use `Write`, `Edit` or `NotebookEdit` (a `NotebookEdit` is evaluated a second time as `Edit`). Writes to `.git/*` are blocked. Destructive bash commands are denied. Fail-closed: an agent whose Cedar engine cannot be loaded does not start, and a call that Cedar cannot evaluate is denied. Per-repo custom Cedar policies are supported via Blueprint `security.cedarPolicies`.
 - **Post-execution** (PostToolUse hook) - Screens tool outputs for secrets (AWS keys, GitHub tokens, private keys, connection strings). Detected secrets are redacted before re-entering the agent context (steered enforcement, not blocking).
 
-**Behavioral circuit breaker.** Monitors tool-call patterns within a session: call frequency, cumulative cost, repeated failures, and file mutation rate. When thresholds are exceeded (e.g. >50 calls/min, >$10 cost, >5 consecutive failures), the session is paused or terminated. Thresholds are configurable per-repo via Blueprint `security` props.
+**Session limits.** The Claude Agent SDK ends a session at its turn limit (`max_turns`) and, where the task has one, at its cost budget (`max_budget_usd`). Approval requests are bounded for each task by `approvalGateCap` (50 by default) and to 20 a minute: past either, a call that needs approval is denied without a request. The stuck guard (`agent/src/stuck_guard.py`) advises and ends nothing: after the same command has failed three times in a row with the same output, or five of the last six tool calls have failed with the same output, it tells the agent once to stop retrying. Planned ([#445](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/445)): a behavioral circuit breaker that pauses or ends a session on call frequency, cumulative cost, repeated failures or file mutation rate; it is not built.
 
 ## Memory threats
 
@@ -252,6 +258,6 @@ AgentCore Memory has no native backup mechanism. Mitigation:
 | No memory rollback | 365-day expiration is the only cleanup | S3 exports provide manual restore capability |
 | No MFA | Cognito MFA disabled for CLI auth flow | Enable for production deployments |
 | No customer-managed KMS | AWS-managed encryption keys | Add customer-managed KMS if required by compliance |
-| CORS fully open | `ALL_ORIGINS` configured for CLI | Restrict origins for browser clients |
+| CORS fully open | `ALL_ORIGINS` on every route of the task API, for browser clients on any origin (the operator console, a local dev server) | No route takes a credential from a cookie: Cognito tokens, API keys and request signatures travel in request headers |
 | DNS Firewall IP bypass | Direct IP connections bypass DNS filtering | Acceptable for confused-agent threat model. AWS Network Firewall for stronger enforcement. |
 | No AgentCore Memory IAM isolation | All namespaces accessible if principal can access the agent's memory | Pool model (application-layer scoping) for single-org; silo model (separate resources) for multi-tenant |
