@@ -84,10 +84,10 @@ Creates a new task. The orchestrator runs admission control, context hydration, 
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `repo` | String | Yes | GitHub repository (`owner/repo`) |
+| `repo` | String | Conditional | GitHub repository (`owner/repo`). Required when the resolved workflow requires a repository (every `coding/` workflow); `default/agent-v1` and `knowledge/web-research-v1` take a request without one. |
 | `issue_number` | Number | No | GitHub issue number. Title, body, and comments are fetched during hydration. |
 | `task_description` | String | No | Free-text description (max 10,000 chars). At least one of `issue_number`, `task_description`, or `pr_number` required (per the resolved workflow's `required_inputs`). |
-| `workflow_ref` | String | No | Workflow selector `<id>[@<constraint>]` (e.g. `coding/new-task-v1`). Replaces `task_type` (#248). Omitted ⇒ the platform default workflow (`default/agent-v1`) is resolved. |
+| `workflow_ref` | String | No | Workflow selector `<id>[@<constraint>]` (e.g. `coding/new-task-v1`). Replaces `task_type` (#248). Omitted ⇒ the platform default workflow (`default/agent-v1`) is resolved. With a repository, `default/agent-v1` has the repository cloned for the agent to read and delivers the agent's answer as the task's artifact (`artifact_uri`); the platform opens no pull request for such a task. A request for a pull request sends `coding/new-task-v1`. |
 | `pr_number` | Number | No | PR to iterate on or review. Required when the resolved workflow is a pull-request workflow (`coding/pr-iteration-v1`, `coding/pr-review-v1`). |
 | `max_turns` | Number | No | Max agent turns (1-500, default 100) |
 | `max_budget_usd` | Number | No | Cost ceiling in USD (0.01-100). If omitted, no budget limit. |
@@ -110,7 +110,7 @@ in place of `task_type`.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `type` | String | Yes | `image`, `file`, or `url` |
-| `content_type` | String | Conditional | MIME type. Required for presigned uploads and URL attachments; auto-detected from magic bytes for inline data. |
+| `content_type` | String | Conditional | MIME type. Required for presigned uploads. Optional for URL attachments: without it the type of the response is used. Auto-detected from magic bytes for inline data. |
 | `data` | String | No | Base64-encoded content (max 500 KB decoded per attachment; max 3 MB total inline per request). Mutually exclusive with `url`. |
 | `url` | String | No | HTTPS URL to fetch during hydration (max 10 MB, 10s timeout per request, 30s for all URL attachments of a task). Required when `type` is `url`, and refused for the other types. |
 | `filename` | String | No | Original filename. Auto-generated if absent. Must not contain path separators or start with `.`. |
@@ -139,7 +139,7 @@ in place of `task_type`.
 **Upload paths:**
 
 - **Inline** (≤ 500 KB): Include base64-encoded `data` in the request body. Task is created in `SUBMITTED` status.
-- **Presigned** (> 500 KB, up to 10 MB): Omit `data` and `url`, include `expected_size_bytes`. Task is created in `PENDING_UPLOADS` status with presigned POST URLs returned in the response. Upload directly to S3, then call `POST /v1/tasks/{task_id}/confirm-uploads`.
+- **Presigned** (> 500 KB, up to 10 MB): Omit `data` and `url`, include `expected_size_bytes`. Task is created in `PENDING_UPLOADS` status with presigned POST URLs returned in the response. Upload directly to S3, then call `POST /v1/tasks/{task_id}/confirm-uploads`. Taken on `POST /v1/tasks` only: [Create task via webhook](#create-task-via-webhook) refuses such an attachment.
 - **URL** (deferred): Include `url`. Content is fetched and screened during context hydration.
 
 **Response (inline / URL / no-attachment tasks): `201 Created`**
@@ -181,7 +181,7 @@ For PR tasks, `branch_name` is initially `pending:pr_resolution` and resolved to
 }
 ```
 
-**Idempotency:** Clients may send `Idempotency-Key` (see [Conventions](#conventions)). The first successful create returns **`201 Created`** (or `202` for presigned tasks). A subsequent request with the same key and the **same authenticated user** returns **`200 OK`** with the full `TaskDetail` reflecting **current** task state, plus response header `Idempotent-Replay: true`. While that task is still in `PENDING_UPLOADS`, the replay also carries new `upload_instructions` for the uploads that are not yet confirmed and the task's `task_expires_at`, so a client whose upload or confirmation failed can upload again and call `confirm-uploads`. No duplicate task is created and the orchestrator is not invoked again for that replay. If the key is already bound to a task owned by **another** user, the API returns **`409 DUPLICATE_TASK`** without exposing that task (extremely unlikely for high-entropy keys).
+**Idempotency:** Clients may send `Idempotency-Key` (see [Conventions](#conventions)). The first successful create returns **`201 Created`** (or `202` for presigned tasks). A subsequent request with the same key and the **same authenticated user** returns **`200 OK`** with the full `TaskDetail` reflecting **current** task state, plus response header `Idempotent-Replay: true`. While that task is still in `PENDING_UPLOADS`, a replay on `POST /v1/tasks` also carries new `upload_instructions` for the uploads that are not yet confirmed and the task's `task_expires_at`, so a client whose upload or confirmation failed can upload again and call `confirm-uploads`; a replay through `POST /v1/webhooks/tasks` is the task detail alone. No duplicate task is created and the orchestrator is not invoked again for that replay. If the key is already bound to a task owned by **another** user, the API returns **`409 DUPLICATE_TASK`** without exposing that task (extremely unlikely for high-entropy keys).
 
 **Errors:** `400 VALIDATION_ERROR` (invalid body/parameters, or task description blocked by content screening), `400 ATTACHMENT_INVALID_CONTENT` (content does not match declared MIME type or could not be sanitized), `400 ATTACHMENT_BLOCKED` (inline attachment failed content screening), `400 ATTACHMENT_INLINE_TOO_LARGE` (single inline attachment > 500 KB; total inline > 3 MB surfaces as `VALIDATION_ERROR`), `400 ATTACHMENTS_TOTAL_TOO_LARGE` (aggregate declared size > 50 MB), `401 UNAUTHORIZED`, `409 DUPLICATE_TASK` (idempotency key collision across users only), `422 REPO_NOT_ONBOARDED`, `429 BUDGET_EXCEEDED` (a user or Cognito-team monthly hard-stop budget is exhausted), `503 SERVICE_UNAVAILABLE`, `503 ATTACHMENT_SCREENING_UNAVAILABLE`.
 
@@ -261,6 +261,8 @@ Returns full details of a task. Users can only access their own tasks.
 `agent_heartbeat_at` is the agent's last in-guest liveness beat, or `null`. The agent writes it every 45 s on the `agentcore` and `lambda-microvm` backends; on `ecs` it is written once at start, because that backend runs the pipeline directly instead of serving HTTP. The orchestrator reads the same field to detect a hung agent inside a healthy compute environment ([ORCHESTRATOR.md](./ORCHESTRATOR.md#liveness-monitoring)), so a value that is minutes old on a `RUNNING` task is the signal, not the timestamp itself. `null` on records written before the field existed.
 
 `compute_type` is the compute backend the task's session was started on: `agentcore`, `ecs` or `lambda-microvm`. It is `null` before a session starts and on records written before the field existed. It stands beside `agent_heartbeat_at` because what a heartbeat says differs by backend: on `ecs` an old value is the normal case.
+
+`artifact_uri` is the `s3://` URI of the object that holds the answer of a task whose workflow delivers an artifact (of the shipped workflows: `default/agent-v1` and `knowledge/web-research-v1`). It is written when the task ends; it is `null` until then, and on a task that delivers no artifact.
 
 `error_classification` is a derived field computed at response time from `error_message`, of which the first 1,000 characters are classified. When `error_message` is `null`, `error_classification` is `null`. When present, it contains:
 
@@ -641,7 +643,15 @@ Soft-revokes a webhook. The secret is scheduled for deletion with a 7-day recove
 POST /v1/webhooks/tasks
 ```
 
-Same request body as `POST /v1/tasks`. Requires `X-Webhook-Id` and `X-Webhook-Signature` headers instead of Cognito JWT.
+Same request body as `POST /v1/tasks`, except for presigned attachments. Requires `X-Webhook-Id` and `X-Webhook-Signature` headers instead of Cognito JWT.
+
+**Attachments:** inline data (up to 500 KB per attachment and 3 MB per request) or a URL attachment. An attachment without `data` and without `url` is answered `400 VALIDATION_ERROR`: an upload is confirmed on `POST /v1/tasks/{task_id}/confirm-uploads`, which takes a Cognito JWT, so presigned upload is available on `POST /v1/tasks` only. The message names the attachment by its index:
+
+```
+attachments[0]: presigned upload is available on POST /v1/tasks only. On this channel send the content as inline data (up to 500 KB per attachment and 3 MB per request) or as an attachment of type 'url'.
+```
+
+**Idempotency:** as for `POST /v1/tasks`, except that the replay of a task in `PENDING_UPLOADS` is the task detail alone: it carries no `upload_instructions` and no `task_expires_at`. A presigned attachment is refused when the body is validated, before the key is looked up: such a request gets the `400` above, not a replay.
 
 **Authentication flow:**
 
@@ -666,7 +676,7 @@ HMAC verification runs in the handler (not the authorizer) because API Gateway R
 
 Tasks created via webhook record `channel_source: 'webhook'` with audit metadata (`webhook_id`, `source_ip`, `user_agent`).
 
-**Errors:** `400 VALIDATION_ERROR` (includes task descriptions blocked by content screening), `401 UNAUTHORIZED`, `409 DUPLICATE_TASK`, `422 REPO_NOT_ONBOARDED`, `429 BUDGET_EXCEEDED`, `503 SERVICE_UNAVAILABLE`.
+**Errors:** `400 VALIDATION_ERROR` (includes task descriptions blocked by content screening, and presigned attachments), `400 ATTACHMENT_INVALID_CONTENT`, `400 ATTACHMENT_BLOCKED`, `401 UNAUTHORIZED`, `409 DUPLICATE_TASK`, `422 REPO_NOT_ONBOARDED`, `429 BUDGET_EXCEEDED`, `503 SERVICE_UNAVAILABLE`, `503 ATTACHMENT_SCREENING_UNAVAILABLE`. The three `ATTACHMENT_` codes answer an inline attachment, as on `POST /v1/tasks`.
 
 ## Rate limiting and throttling
 

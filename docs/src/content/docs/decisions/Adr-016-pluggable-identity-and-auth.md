@@ -232,6 +232,14 @@ token cannot attribute work to the human who triggered it; per-user attribution 
 until the unresolved task-user propagation (P6) lands. And the vault does not prevent a provider from
 revoking a grant — it changes who stores and refreshes the token, not whether the vendor kills it.
 
+## Amendment (2026-11-28): the invoke names no user; a token for each task is the direction for GitHub
+
+This amendment records the state of the code and one direction. The Context section and the decision stay as written.
+
+**The orchestrator invokes AgentCore Runtime without a user id.** The Context section lists three lines of the workload-access-token path. The two on the orchestrator's side are removed: `runtimeUserId` on `InvokeAgentRuntimeCommand`, and `bedrock-agentcore:InvokeAgentRuntimeForUser` on the orchestrator's role. Nothing read the token they asked for. The third line, the header bridge in the agent, went on 2026-11-26, and where the agent needs a workload token it mints its own through boto3 (deviation 2 of the Phase-1 implementation notes). The invoke carries the runtime ARN, a session id and the payload, and the role holds `InvokeAgentRuntime` and `StopRuntimeSession` on the runtime. Since this change AgentCore delivers no workload access token to the agent on any compute backend. Where this ADR says that the SigV4 path carries the user id as a header (sub-decision 1 and the Cognito row of its table), the invoke carries none; where it describes the token as arriving in the `WorkloadAccessToken` header (the agent row of the consumer inventory, "Backend-agnostic" under "Why a seam, not a rewrite", "Substrate independence"), the agent's own mint is what is built. User-delegated tokens need the parameter and the action together: the change that builds them adds both.
+
+**GitHub: a token for each task is the direction.** For the agent's GitHub credential the direction is a token for each task, minted for the task's repository. It belongs to phase P7 (GitHub behind a flag, retiring the shared PAT) and is not built. Until it is, the agent clones and pushes with the platform's token on the compute backends the stack deploys. A token secret that a repository's record names (`github_token_secret_arn`) holds the token of the platform's own calls to GitHub for that repository, such as the reads of hydration and the status comments, and not the agent's.
+
 ## Out of scope (this ADR)
 
 - **The descriptor and resolver implementation code**, and the RFC-249 Phase-0 spike script. This ADR records the decision; the code is follow-up work tracked on #249.

@@ -2,7 +2,7 @@
 title: "Task Attachments (Multimodal)"
 ---
 
-End-to-end support for attaching files, images, and URLs to agent tasks. Attachments let users provide non-text context — screenshots of bugs, design mockups, CSV data, log files, code snippets — that the agent can reference during execution. Every channel (CLI, webhook, Slack, Linear) feeds the same schema; every attachment passes through security screening before reaching the agent.
+End-to-end support for attaching files, images, and URLs to agent tasks. Attachments let users provide non-text context — screenshots of bugs, design mockups, CSV data, log files, code snippets — that the agent can reference during execution. Every channel that takes attachments (CLI, webhook, Linear, Jira) feeds the same schema; every attachment passes through security screening before reaching the agent.
 
 - **Use this doc for:** understanding the attachment data model, upload flow, security screening pipeline, storage layout, agent consumption, and per-channel behaviour.
 - **Related docs:** [API_CONTRACT.md](/sample-autonomous-cloud-coding-agents/architecture/api-contract) for the `attachments` request schema (must be updated in tandem — see [API contract sync](#api-contract-sync)), [ORCHESTRATOR.md](/sample-autonomous-cloud-coding-agents/architecture/orchestrator) for the task lifecycle this extends, [SECURITY.md](/sample-autonomous-cloud-coding-agents/architecture/security) for guardrail and Cedar context, [ARCHITECTURE.md](/sample-autonomous-cloud-coding-agents/architecture/architecture) for the platform overview.
@@ -15,7 +15,7 @@ Today, task context is limited to text: a `task_description`, an `issue_number` 
 2. **Design mockups** — "Implement this design" requires a mockup image. Today the agent can only read text descriptions of designs.
 3. **Log files and data** — A 500-line stack trace or CSV dataset is awkward to paste into a 10,000-char `task_description`.
 4. **Code snippets from other repos** — "Port this function from repo X" requires the user to paste code into an issue.
-5. **Integration payloads** — Linear issues or Slack threads may contain images, files, or links that are lost when only the text body is forwarded to the agent.
+5. **Integration payloads** — Linear issues may contain images, files, or links that are lost when only the text body is forwarded to the agent.
 
 Attachments solve this by providing a unified carrier for all non-text task context.
 
@@ -24,7 +24,7 @@ Attachments solve this by providing a unified carrier for all non-text task cont
 1. **Store once, reference everywhere.** Binary data lives in S3. Every downstream consumer (orchestrator, agent, audit log) uses S3 references, never inline blobs. The primary upload path bypasses the API entirely (presigned POST policies with size enforcement); a convenience inline path exists for small attachments only.
 2. **No unscreened binary content in S3.** Every attachment passes through security screening before its binary content is written to durable S3 storage. DynamoDB metadata (attachment ID, filename, pending status) may be written before screening completes, but the actual blob is gated on a passing screen result.
 3. **Fail closed, fail loud.** If screening is unavailable, the task fails. If any attachment fails screening (inline, URL, or presigned), the task fails with a clear error — attachments are not silently dropped. Users can re-submit without the problematic attachment. This principle extends to the hydration fallback path — attachment resolution errors must propagate and fail the task, never be caught by the generic infrastructure fallback (see [Hydration error handling](#hydration-error-handling)). [ADR-026](/sample-autonomous-cloud-coding-agents/decisions/adr-026-content-screening-failure-posture) records an exception for a Linear epic's sub-issue, whose own files are dropped and whose task still runs when one of them is blocked or cannot be screened.
-4. **Channel-agnostic schema.** The `Attachment` type is the same whether the source is a CLI flag, a webhook JSON field, a Slack file upload, or a Linear issue image. Channel-specific adapters normalize to this schema before entering the shared path.
+4. **Channel-agnostic schema.** The `Attachment` type is the same whether the source is a CLI flag, a webhook JSON field, or a Linear issue image. Channel-specific adapters normalize to this schema before entering the shared path.
 5. **Agent sees files, not infrastructure.** The agent receives attachments as local files in its workspace (images, documents) or as prompt content blocks (images for multimodal models). It does not interact with S3 directly.
 
 ## Data model
@@ -211,7 +211,7 @@ The design provides three upload paths, unified by a common screening + S3 stora
 
 ### Primary path: Presigned URL upload
 
-For attachments > 500 KB (or any attachment where the client prefers not to base64-encode), the client requests a presigned POST policy and uploads directly to S3. This bypasses the Lambda payload limit entirely. S3 enforces the `content-length-range` condition server-side, rejecting oversized uploads before storing them.
+For attachments > 500 KB (or any attachment where the client prefers not to base64-encode), the client requests a presigned POST policy and uploads directly to S3. This bypasses the Lambda payload limit entirely. S3 enforces the `content-length-range` condition server-side, rejecting oversized uploads before storing them. The path is taken on `POST /v1/tasks` only: every other channel refuses a presigned attachment (see [Webhook](#webhook)).
 
 ```mermaid
 sequenceDiagram
@@ -296,7 +296,7 @@ When a client retries a task creation with the same idempotency key, the existin
 
 | Existing task status | Behaviour |
 |---|---|
-| `PENDING_UPLOADS` | Return the existing task (`200`, `Idempotent-Replay: true`) with new presigned POST policies for the uploads that are still pending, under the same attachment IDs and S3 keys. Nothing is written. |
+| `PENDING_UPLOADS` | Return the existing task (`200`, `Idempotent-Replay: true`). On `POST /v1/tasks` the answer carries new presigned POST policies for the uploads that are still pending, under the same attachment IDs and S3 keys; on every other channel it is the task alone. Nothing is written. |
 | `SUBMITTED` or later | Return existing task (standard idempotency) |
 | `FAILED` / `CANCELLED` | Return existing task (standard idempotency) |
 
@@ -566,7 +566,7 @@ const { url, fields } = await createPresignedPost(s3Client, {
 
 **Why presigned POST over presigned PUT:** Presigned PUT URLs (`getSignedUrl` with `PutObjectCommand`) **cannot enforce `Content-Length` conditions** — the only way to limit upload size with PUT is a bucket resource policy using `s3:content-length-range`, but this condition key is **not documented for `s3:PutObject` actions in bucket policies** and its behavior is unreliable. Presigned POST policies, in contrast, have `content-length-range` as a [documented, first-class condition](https://docs.aws.amazon.com/AmazonS3/latest/API/sigv4-HTTPPOSTConstructPolicy.html#sigv4-PolicyConditions) that S3 enforces server-side before writing the object. This provides reliable, documented size enforcement at the S3 layer.
 
-**Client upload format:** Clients upload via `POST` with `multipart/form-data`, including the policy fields returned in the creation response. The CLI and webhook documentation include code examples. This is a minor ergonomic tradeoff (form-data POST vs raw PUT) for guaranteed size enforcement.
+**Client upload format:** Clients upload via `POST` with `multipart/form-data`, including the policy fields returned in the creation response. `bgagent submit --attachment` uploads this way (`cli/src/commands/submit.ts`). This is a minor ergonomic tradeoff (form-data POST vs raw PUT) for guaranteed size enforcement.
 
 **Defense-in-depth:** Even with presigned POST size enforcement, the `confirm-uploads` handler still validates object sizes via `HeadObject` (defense-in-depth against implementation bugs). The auto-cancel cleanup Lambda also deletes ALL objects under a task's `attachments/<user>/<task>/` prefix (not just confirmed ones), catching objects from tasks that were never confirmed.
 
@@ -954,30 +954,17 @@ The CLI enforces size limits client-side (fail fast with a clear error rather th
 
 ### Webhook
 
-Same `attachments` array in the JSON body. For attachments > 500 KB, webhook callers must use the presigned upload flow (same two-phase pattern as CLI). The webhook documentation will include code examples in Python and Node.js.
+Same `attachments` array in the JSON body of `POST /v1/webhooks/tasks`. The webhook takes two of the three upload paths: inline data (up to 500 KB per attachment and 3 MB per request) and URL attachments. A presigned attachment (no `data` and no `url`) is refused with `400 VALIDATION_ERROR`: an upload is confirmed on `POST /v1/tasks/{task_id}/confirm-uploads`, a route for signed-in users (Cognito), so presigned upload is available on `POST /v1/tasks` only. The message names the attachment and the two paths the channel takes:
+
+```
+attachments[0]: presigned upload is available on POST /v1/tasks only. On this channel send the content as inline data (up to 500 KB per attachment and 3 MB per request) or as an attachment of type 'url'.
+```
+
+`createTaskCore` makes this check for every channel but the API, when it validates the body: no task is written and no upload is signed for such a request, and its `Idempotency-Key` is not looked up, so a replayed key gets the same `400`. For a file above the inline limits the webhook takes a URL attachment.
 
 ### Slack
 
-When a user mentions `@Shoof` in a message that contains file uploads or image attachments:
-
-1. The `slack-events.ts` handler extracts `event.files[]` from the Slack event and passes the file references on with the mention.
-2. `slack-command-processor.ts` refuses a message with more than 10 files, then takes the files one by one and checks each before it downloads it: the size Slack declares against the inline limits (500 KB per file, 3 MB for the files of one message), the MIME type against the allowed image and file types, and that the download URL is an `https` address on `files.slack.com`.
-3. It downloads each file that passed from its `url_private_download` with the workspace's bot token, and checks the downloaded size against the same two limits (the size Slack declares can differ from what arrives).
-4. The files are passed to `createTaskCore()` as inline attachments (`data` in base64), the shape a client sends on the [inline path](#convenience-path-inline-base64-small-attachments), and are validated there like any other inline attachment.
-
-**Slack error surface — atomic failure (consistent with design principle 3):** If any file fails a check or its download, the **entire task is rejected** — no partial attachment submission. This matches the behaviour of all other channels (CLI, webhook, API). The Slack reply lists every file that failed so the user can fix them in one re-submission:
-
-| Failure | Slack reply |
-|---|---|
-| File too large | ":x: Task not created. `{filename}` (too large, {size} KB > 500 KB limit). Fix or remove these files and try again." |
-| Files too large together | ":x: Task not created. `{filename}` (more than 3 MB of attachments in total). Fix or remove these files and try again." The file named is the one that takes the message over the limit. |
-| Unsupported MIME type | ":x: Task not created. `{filename}` has unsupported type `{mime}`. Fix or remove these files and try again." |
-| Download failed | ":x: Task not created. `{filename}` (download failed: HTTP {status}). Fix or remove these files and try again." |
-| Too many files | ":x: Task not created. Too many attachments ({count}, max 10)." |
-| Multiple failures | ":x: Task not created. 2 attachment errors: `{file1}` (too large, 600 KB > 500 KB limit), `{file2}` has unsupported type `{mime}`. Fix or remove these files and try again." |
-| Refused by `createTaskCore()` (for example blocked by content screening) | ":x: Failed to create task: {error message}" |
-
-**Note:** Slack files take the inline path, not the presigned one: the processor hands their bytes to `createTaskCore()`, so the inline limits apply (500 KB per file, 3 MB per message), not the 10 MB of an uploaded attachment.
+Slack takes no files: a mention or a direct message on which Slack lists an attachment (a file, an image, a snippet) starts no task, with or without text, and gets a reply in the thread that names `bgagent submit --attachment`.
 
 ### Linear
 
@@ -1634,7 +1621,7 @@ The implementation is ordered to deliver value incrementally while maintaining s
 
 41. Add URL fetch in orchestrator hydration with full SSRF suite (manual DNS resolve → IP check → connect to resolved IP via undici; differentiated error messages: "DNS failed" vs "SSRF blocked")
 42. Add `--attachment` flag to `bgagent submit` (auto-detect file vs URL, size-based routing to inline vs presigned, URL attachment polling)
-43. Add Slack file extraction in `slack-events.ts` with atomic failure semantics (consistent with design principle 3 — all-or-nothing)
+43. ~~Add Slack file extraction in `slack-events.ts` with atomic failure semantics (consistent with design principle 3 — all-or-nothing)~~ — Removed: Slack takes no files; a message with one starts no task and gets a reply (see [Slack](#slack))
 44. Add Linear image URL extraction in `linear-webhook-processor.ts`
 
 **Security included in Phase 4:** Full SSRF protection suite with DNS resolution pinning (TOCTOU mitigation).
