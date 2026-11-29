@@ -24,9 +24,8 @@ import { logger } from './shared/logger';
 import { lookupRepo } from './shared/repo-config';
 import { slackFetch } from './shared/slack-api';
 import { getSlackSecret, SLACK_SECRET_PREFIX } from './shared/slack-verify';
-import type { Attachment } from './shared/types';
+import { buildCreateTaskFailureMessage } from './shared/tracker-intake';
 import { makeDocClient } from './shared/ua';
-import { MAX_INLINE_ATTACHMENT_SIZE_BYTES, MAX_TOTAL_INLINE_SIZE_BYTES } from './shared/validation';
 import { CODING_WORKFLOW_ID } from './shared/workflows';
 import type { SlackCommandPayload } from './slack-commands';
 
@@ -46,15 +45,6 @@ export interface SlashCommandEvent extends BasePayload, SlackCommandPayload {
   readonly source: 'slash';
 }
 
-/** Metadata for a file attached to a Slack message. */
-export interface SlackFileRef {
-  readonly id: string;
-  readonly name: string;
-  readonly mimetype: string;
-  readonly size: number;
-  readonly url_private_download: string;
-}
-
 /** @mention invocation — no response_url; reply via chat.postMessage in-thread. */
 export interface MentionEvent extends BasePayload {
   readonly source: 'mention';
@@ -62,7 +52,10 @@ export interface MentionEvent extends BasePayload {
   readonly mention_thread_ts?: string;
   /** The mention itself, which carries the progress reactions. */
   readonly mention_message_ts?: string;
-  readonly files?: readonly SlackFileRef[];
+  /** How many attachments (files, images, snippets) Slack lists on the message. */
+  readonly file_count?: number;
+  /** What the events handler of the release before sends in place of the count. */
+  readonly files?: readonly unknown[];
 }
 
 /** Discriminated union of the inbound events the processor accepts. */
@@ -240,6 +233,17 @@ async function findRepoReference(references: RepoReference[]): Promise<RepoRefer
 }
 
 async function handleSubmit(event: MentionEvent, message: string, reply: ReplyFn): Promise<void> {
+  // Checked first: a message that carries an attachment starts no task, with or without words.
+  if (event.file_count || event.files?.length) {
+    await reply(
+      'Attachments in Slack (files, images, snippets) do not reach the agent, so this message started no task. '
+      + 'To give the agent a file, use `bgagent submit --attachment` from the CLI. '
+      + 'To go on without it, send the request as text: that starts a new task and is not added to one that is already running.',
+    );
+    await swapReaction(event, 'eyes', 'x');
+    return;
+  }
+
   if (!message) {
     await reply('Usage: `/bgagent submit org/repo#42 description`');
     return;
@@ -305,15 +309,6 @@ async function handleSubmit(event: MentionEvent, message: string, reply: ReplyFn
     channelMetadata.slack_message_ts = event.mention_message_ts;
   }
 
-  // Extract file attachments from the Slack event (if present).
-  // Files are downloaded from Slack CDN and passed as inline base64 attachments.
-  const attachments = await extractSlackFileAttachments(event, reply);
-  if (attachments === null) {
-    // extractSlackFileAttachments already replied with the error
-    await swapReaction(event, 'eyes', 'x');
-    return;
-  }
-
   // Create the task through the shared core.
   const result = await createTaskCore(
     {
@@ -325,7 +320,6 @@ async function handleSubmit(event: MentionEvent, message: string, reply: ReplyFn
       // default/agent-v1 (which never commits or opens a PR). Mirrors the Jira
       // processor. See CODING_WORKFLOW_ID.
       workflow_ref: CODING_WORKFLOW_ID,
-      ...(attachments.length > 0 && { attachments }),
     },
     {
       userId: platformUserId,
@@ -344,7 +338,10 @@ async function handleSubmit(event: MentionEvent, message: string, reply: ReplyFn
   }
 
   const errMsg = body.error?.message ?? 'Unknown error';
-  await reply(`:x: Failed to create task: ${errMsg}`);
+  // A budget refusal is answered with the fixed sentence, which carries no amount and no team id.
+  await reply(result.statusCode === 429
+    ? buildCreateTaskFailureMessage(429, result.body)
+    : `:x: Failed to create task: ${errMsg}`);
   // Swap reaction to :x: on the mention message.
   await swapReaction(event, 'eyes', 'x');
 }
@@ -443,144 +440,6 @@ async function checkChannelAccess(teamId: string, channelId: string): Promise<{ 
       error: err instanceof Error ? err.message : String(err),
     });
     return { ok: true };
-  }
-}
-
-// ─── Slack File Extraction ───────────────────────────────────────────────────
-
-/** Max number of file attachments per Slack message. */
-const SLACK_FILE_MAX_COUNT = 10;
-
-/** MIME types supported for attachments (must match validation.ts — PNG/JPEG only). */
-const SUPPORTED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg']);
-const SUPPORTED_FILE_MIMES = new Set([
-  'text/plain', 'text/csv', 'text/markdown', 'application/json',
-  'application/pdf', 'text/x-log',
-]);
-
-/**
- * Download Slack file attachments and convert them to inline Attachment objects.
- * Returns null if validation fails (reply already sent). Returns an empty array
- * if no files are attached.
- *
- * Implements atomic failure semantics: if ANY file fails validation or download,
- * the entire submission is rejected with a descriptive error listing all failures.
- */
-async function extractSlackFileAttachments(
-  event: MentionEvent,
-  reply: ReplyFn,
-): Promise<Attachment[] | null> {
-  const files = event.files;
-  if (!files || files.length === 0) return [];
-
-  if (files.length > SLACK_FILE_MAX_COUNT) {
-    await reply(`:x: Task not created. Too many attachments (${files.length}, max ${SLACK_FILE_MAX_COUNT}).`);
-    return null;
-  }
-
-  const errors: string[] = [];
-  const attachments: Attachment[] = [];
-
-  const botToken = await getBotToken(event.team_id);
-  if (!botToken) {
-    await reply(':x: Task not created. Cannot download attachments (bot token not found).');
-    return null;
-  }
-
-  // The bytes accepted so far, and why a file of `bytes` more is refused, if it is.
-  // The files reach createTaskCore as inline attachments, so the limits are those
-  // of validateAttachments for inline data: 500 KB per file and 3 MB per task.
-  let totalBytes = 0;
-  const sizeError = (bytes: number): string | undefined => {
-    if (bytes > MAX_INLINE_ATTACHMENT_SIZE_BYTES) {
-      return `too large, ${Math.ceil(bytes / 1024)} KB > ${MAX_INLINE_ATTACHMENT_SIZE_BYTES / 1024} KB limit`;
-    }
-    if (totalBytes + bytes > MAX_TOTAL_INLINE_SIZE_BYTES) {
-      return `more than ${MAX_TOTAL_INLINE_SIZE_BYTES / (1024 * 1024)} MB of attachments in total`;
-    }
-    return undefined;
-  };
-
-  for (const file of files) {
-    // Validate the size Slack declares, before anything is downloaded.
-    const declaredSizeError = sizeError(file.size);
-    if (declaredSizeError) {
-      errors.push(`\`${file.name}\` (${declaredSizeError})`);
-      continue;
-    }
-
-    // Validate MIME type
-    const mime = file.mimetype.toLowerCase();
-    const isImage = SUPPORTED_IMAGE_MIMES.has(mime);
-    const isFile = SUPPORTED_FILE_MIMES.has(mime);
-    if (!isImage && !isFile) {
-      errors.push(`\`${file.name}\` has unsupported type \`${mime}\``);
-      continue;
-    }
-
-    // Validate the download URL points to a legitimate Slack domain before
-    // sending the bot token — prevents SSRF and token exfiltration via crafted events.
-    if (!isSlackFileUrl(file.url_private_download)) {
-      errors.push(`\`${file.name}\` (invalid download URL — not a Slack domain)`);
-      continue;
-    }
-
-    // Download the file from Slack CDN using the bot token
-    try {
-      const response = await fetch(file.url_private_download, {
-        headers: { Authorization: `Bearer ${botToken}` },
-      });
-
-      if (!response.ok) {
-        errors.push(`\`${file.name}\` (download failed: HTTP ${response.status})`);
-        continue;
-      }
-
-      const buffer = Buffer.from(await response.arrayBuffer());
-
-      // Post-download size validation: Slack's declared file.size may differ
-      // from the actual download (e.g., server-side processing, bug, or manipulation).
-      const downloadedSizeError = sizeError(buffer.length);
-      if (downloadedSizeError) {
-        errors.push(`\`${file.name}\` (${downloadedSizeError})`);
-        continue;
-      }
-      totalBytes += buffer.length;
-
-      attachments.push({
-        type: isImage ? 'image' : 'file',
-        content_type: mime,
-        filename: file.name,
-        data: buffer.toString('base64'),
-      });
-    } catch (err) {
-      logger.error('Failed to download Slack file', {
-        filename: file.name,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      errors.push(`\`${file.name}\` (download failed)`);
-    }
-  }
-
-  // Atomic failure: if any file failed, reject the entire submission
-  if (errors.length > 0) {
-    const errorList = errors.length === 1
-      ? errors[0]
-      : `${errors.length} attachment errors: ${errors.join(', ')}`;
-    await reply(`:x: Task not created. ${errorList}. Fix or remove these files and try again.`);
-    return null;
-  }
-
-  return attachments;
-}
-
-/** Validate that a URL points to a legitimate Slack file domain. */
-function isSlackFileUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === 'https:' && parsed.hostname === 'files.slack.com';
-  } catch {
-    return false;
   }
 }
 

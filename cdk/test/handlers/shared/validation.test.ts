@@ -713,6 +713,32 @@ describe('validateAttachments', () => {
     if (!result.valid) expect(result.error).toContain('500 KB');
   });
 
+  /** Inline PNG attachments of exactly these sizes in bytes. */
+  function inlinePngs(sizes: number[]): unknown[] {
+    return sizes.map((size, i) => ({
+      type: 'image',
+      content_type: 'image/png',
+      filename: `shot${i}.png`,
+      data: Buffer.concat([PNG_HEADER, Buffer.alloc(size - PNG_HEADER.length)]).toString('base64'),
+    }));
+  }
+
+  // Both sides of the two limits on inline data, 500 KB per attachment and 3 MB per request:
+  // `bgagent submit` sends files inline up to exactly these sizes. Six attachments of 500 KB
+  // and one of 72 KB are 3 MB.
+  test.each<[string, number[], string | undefined]>([
+    ['takes one attachment of exactly 500 KB', [500 * 1024], undefined],
+    ['refuses one attachment of 500 KB and one byte', [500 * 1024 + 1],
+      'attachments[0]: inline data exceeds 500 KB limit. Use presigned upload for larger files.'],
+    ['takes attachments of exactly 3 MB together', [...Array<number>(6).fill(500 * 1024), 72 * 1024], undefined],
+    ['refuses attachments of 3 MB and one byte together', [...Array<number>(6).fill(500 * 1024), 72 * 1024 + 1],
+      'Total inline attachment size exceeds 3 MB limit. Use presigned upload for larger files.'],
+  ])('inline data: %s', (_what, sizes, error) => {
+    const result = validateAttachments(inlinePngs(sizes));
+    // Only the error is compared: the result of a taken request carries the data, megabytes of base64.
+    expect(result.valid ? undefined : result.error).toBe(error);
+  });
+
   test('rejects presigned upload without expected_size_bytes', () => {
     const result = validateAttachments([{
       type: 'image', content_type: 'image/png', filename: 'big.png',

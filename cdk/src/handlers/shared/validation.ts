@@ -311,11 +311,11 @@ export function validatePrNumber(value: unknown): number | null | undefined {
 /** Maximum attachments per task. */
 export const MAX_ATTACHMENTS_PER_TASK = 10;
 /** Maximum decoded size for inline attachments. */
-export const MAX_INLINE_ATTACHMENT_SIZE_BYTES = 500 * 1024;
+const MAX_INLINE_ATTACHMENT_SIZE_BYTES = 500 * 1024;
 /** Maximum total decoded inline size per request (MiB). */
 const MAX_TOTAL_INLINE_SIZE_MB = 3;
 /** Maximum total decoded inline size per request. */
-export const MAX_TOTAL_INLINE_SIZE_BYTES = MAX_TOTAL_INLINE_SIZE_MB * 1024 * 1024;
+const MAX_TOTAL_INLINE_SIZE_BYTES = MAX_TOTAL_INLINE_SIZE_MB * 1024 * 1024;
 /** Maximum total attachment size per task (MiB). */
 const MAX_TOTAL_ATTACHMENT_SIZE_MB = 50;
 /** Maximum size per attachment (inline or presigned, decoded). */

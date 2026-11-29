@@ -427,6 +427,70 @@ describe('slack-events handler', () => {
     expect(payload.mention_message_ts).toBe('200.0002');
   });
 
+  describe('attachments of a mention', () => {
+    beforeEach(() => {
+      fetchMock.mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve({ ok: true }),
+      });
+      lambdaSend.mockResolvedValue({});
+    });
+
+    function eventOf(event: Record<string, unknown>): APIGatewayProxyEvent {
+      return signedEvent(JSON.stringify({ type: 'event_callback', team_id: 'T1', event: { user: 'U1', channel: 'C1', ts: '1.0', ...event } }));
+    }
+
+    /** What the processor was invoked with, one payload per invocation. */
+    function forwarded(): unknown[] {
+      return lambdaSend.mock.calls.map(([invokeCmd]) => JSON.parse(new TextDecoder().decode(invokeCmd.input.Payload)));
+    }
+
+    test('a mention is forwarded with the count of its attachments, whatever their fields, and with nothing else of them', async () => {
+      await handler(eventOf({
+        type: 'app_mention',
+        text: '<@BOT> fix the bug in org/repo',
+        files: [
+          { id: 'F1', name: 'shot.png', mimetype: 'image/png', size: 1024, url_private_download: 'https://files.slack.com/files/F1/shot.png' },
+          // A file of a Slack Connect channel as the Events API delivers it: no name and no address.
+          { id: 'F2', mode: 'file_access', file_access: 'check_file_info', created: 0, timestamp: 0, user: '' },
+        ],
+      }));
+
+      expect(forwarded()).toEqual([{
+        text: 'submit fix the bug in org/repo',
+        user_id: 'U1',
+        team_id: 'T1',
+        channel_id: 'C1',
+        source: 'mention',
+        mention_thread_ts: '1.0',
+        mention_message_ts: '1.0',
+        file_count: 2,
+      }]);
+    });
+
+    test.each([
+      ['a mention', { type: 'app_mention', text: '<@BOT>' }],
+      // A file shared in a direct message: a `message` event of subtype `file_share`, here without text.
+      ['a direct message', { type: 'message', channel_type: 'im', subtype: 'file_share', text: '' }],
+    ])('%s with an attachment and no text is forwarded too, so that the processor can answer it', async (_what, event) => {
+      await handler(eventOf({ ...event, files: [{ id: 'F1' }] }));
+
+      expect(forwarded()).toEqual([expect.objectContaining({ text: expect.stringMatching(/^submit\s*$/), file_count: 1 })]);
+      expect(slackCalls('reactions.add')).toEqual([{ channel: 'C1', timestamp: '1.0', name: 'eyes' }]);
+    });
+
+    test.each([
+      ['no files field', {}],
+      ['an empty list of files', { files: [] }],
+    ])('a mention with no text and %s is not forwarded and gets no reaction', async (_what, files) => {
+      const result = await handler(eventOf({ type: 'app_mention', text: '<@BOT>', ...files }));
+
+      expect(result.statusCode).toBe(200);
+      expect(lambdaSend).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
   test('app_mention with Lambda invoke failure swaps :eyes: to :x:', async () => {
     fetchMock.mockResolvedValue({
       ok: true,

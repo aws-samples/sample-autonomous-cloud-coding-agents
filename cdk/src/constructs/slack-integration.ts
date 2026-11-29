@@ -171,9 +171,9 @@ export class SlackIntegration extends Construct {
       externalModules: ['@aws-sdk/*'],
     };
     // pdf-parse (v2, pdfjs-based) can't be esbuild-bundled — ship it unbundled so
-    // it resolves natively at runtime. The Slack command processor hands inline
-    // file attachments to createTaskCore, which screens them (screenTextFile →
-    // extractPdfText for a PDF). Any handler that reaches attachment-screening's
+    // it resolves natively at runtime. The Slack command processor passes no
+    // attachments, but its bundle holds createTaskCore and with it attachment-screening
+    // (extractPdfText for a PDF). Any handler that reaches attachment-screening's
     // PDF path needs this carve-out — see the //:check:pdf-parse-bundling guard.
     const attachmentScreeningBundling: lambda.BundlingOptions = {
       ...commonBundling,
@@ -288,7 +288,7 @@ export class SlackIntegration extends Construct {
         SLACK_INSTALLATION_TABLE_NAME: this.installationTable.tableName,
         SLACK_CHANNEL_MAPPING_TABLE_NAME: this.channelMappingTable.tableName,
       },
-      // Screens inline file attachments via createTaskCore — pdf-parse must stay unbundled.
+      // The bundle reaches attachment-screening through createTaskCore — pdf-parse must stay unbundled.
       bundling: attachmentScreeningBundling,
     });
     this.userMappingTable.grantReadWriteData(commandProcessorFn);

@@ -25,7 +25,7 @@ import { logger } from './shared/logger';
 import { slackFetch } from './shared/slack-api';
 import { getSlackSecret, SLACK_SECRET_PREFIX, verifySlackRequest } from './shared/slack-verify';
 import { makeClient, makeDocClient } from './shared/ua';
-import type { MentionEvent, SlackFileRef } from './slack-command-processor';
+import type { MentionEvent } from './slack-command-processor';
 
 const ddb = makeDocClient();
 const sm = makeClient(SecretsManagerClient);
@@ -181,7 +181,11 @@ async function handleAppMention(
   // Strip the @mention prefix (e.g. "<@U12345> fix the bug" → "fix the bug").
   const text = rawText.replace(/<@[A-Z0-9]+>/g, '').trim();
 
-  if (!text) {
+  // Attachments (files, images, snippets) are counted, whatever their fields, and nothing
+  // of them is forwarded: the processor answers a message that carries one, with or without text.
+  const fileCount = Array.isArray(event.files) ? event.files.length : 0;
+
+  if (!text && fileCount === 0) {
     logger.info('app_mention with empty text after stripping mention, ignoring');
     return;
   }
@@ -197,18 +201,6 @@ async function handleAppMention(
   // a slash alone ("CI/CD", "and/or", a file path) does not make a repo.
   const commandText = `submit ${text}`;
 
-  // Extract file references from the Slack event (if any attached)
-  const rawFiles = Array.isArray(event.files) ? event.files as Array<Record<string, unknown>> : [];
-  const files: SlackFileRef[] = rawFiles
-    .filter(f => typeof f.url_private_download === 'string' && typeof f.name === 'string')
-    .map(f => ({
-      id: String(f.id ?? ''),
-      name: String(f.name),
-      mimetype: String(f.mimetype ?? 'application/octet-stream'),
-      size: typeof f.size === 'number' ? f.size : 0,
-      url_private_download: String(f.url_private_download),
-    }));
-
   // Two timestamps: replies go to the thread, reactions on the mention itself.
   // They differ when the mention is a reply inside a thread, whose first
   // message may be somebody else's and may carry the reactions of other tasks.
@@ -221,7 +213,7 @@ async function handleAppMention(
     source: 'mention',
     mention_thread_ts: threadTs ?? messageTs,
     mention_message_ts: mentionTs,
-    ...(files.length > 0 && { files }),
+    file_count: fileCount,
   };
 
   // React with :eyes: immediately so the user knows the bot saw their message.
@@ -243,6 +235,7 @@ async function handleAppMention(
       user_id: userId,
       channel_id: channelId,
       text_length: text.length,
+      file_count: fileCount,
     });
   } catch (err) {
     logger.error('Failed to invoke command processor for app_mention', {

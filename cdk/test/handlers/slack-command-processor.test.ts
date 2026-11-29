@@ -43,7 +43,7 @@ process.env.SLACK_USER_MAPPING_TABLE_NAME = 'SlackMap';
 process.env.SLACK_INSTALLATION_TABLE_NAME = 'SlackInstall';
 process.env.SLACK_CHANNEL_MAPPING_TABLE_NAME = 'SlackChannelMap';
 
-import { validateAttachments } from '../../src/handlers/shared/validation';
+import { buildCreateTaskFailureMessage } from '../../src/handlers/shared/tracker-intake';
 import { handler, type MentionEvent, type SlashCommandEvent } from '../../src/handlers/slack-command-processor';
 
 function mention(overrides: Partial<MentionEvent> = {}): MentionEvent {
@@ -308,6 +308,33 @@ describe('slack-command-processor handler', () => {
     });
     await handler(mention({ text: 'submit org/repo fix' }));
     expect(createTaskCoreMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('a budget refusal is answered in the thread with the fixed sentence, without the amounts or the team id of the response', async () => {
+    ddbSend.mockResolvedValueOnce({ Item: { status: 'active', platform_user_id: 'cognito-1' } });
+    ddbSend.mockResolvedValue({ Item: { status: 'active' } });
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: () => Promise.resolve({ ok: true, channel: { is_private: false, is_member: true } }),
+    });
+    createTaskCoreMock.mockResolvedValueOnce({
+      statusCode: 429,
+      body: JSON.stringify({
+        error: {
+          code: 'BUDGET_EXCEEDED',
+          message: "The monthly budget for team 'platform-eng' is exhausted ($250.00 of $250.00). New tasks are disabled until the next UTC month.",
+        },
+      }),
+    });
+
+    await handler(mention({ text: 'submit org/repo fix' }));
+
+    const replies = slackCalls('chat.postMessage').map(reply => reply.text);
+    // The sentence that the trackers post for the same refusal.
+    expect(replies).toEqual([buildCreateTaskFailureMessage(429, '')]);
+    expect(replies[0]).toContain('monthly budget');
+    expect(replies[0]).not.toMatch(/\$|platform-eng/);
+    expect(slackCalls('reactions.add')).toEqual([{ channel: 'C1', timestamp: '1000.0001', name: 'x' }]);
   });
 
   describe('a mention written as a reply inside a thread', () => {
@@ -725,212 +752,56 @@ describe('slack-command-processor handler', () => {
     });
   });
 
-  // ─── Slack file attachment extraction ────────────────────────────────────────
+  // ─── A mention that carries an attachment ────────────────────────────────────
 
-  describe('file attachments', () => {
-    beforeEach(() => {
-      // Standard setup: linked user, public channel
+  describe('a mention that carries an attachment', () => {
+    const ATTACHMENT_REPLY = 'Attachments in Slack (files, images, snippets) do not reach the agent, so this message started no task. '
+      + 'To give the agent a file, use `bgagent submit --attachment` from the CLI. '
+      + 'To go on without it, send the request as text: that starts a new task and is not added to one that is already running.';
+
+    test.each<[string, Partial<MentionEvent>]>([
+      ['a count of two', { file_count: 2 }],
+      // What the events handler of the release before forwards: the files themselves, and no count.
+      ['a files array', {
+        files: [{ id: 'F1', name: 'shot.png', mimetype: 'image/png', size: 1024, url_private_download: 'https://files.slack.com/files/F1/shot.png' }],
+      }],
+      // A message without words gets the answer about attachments, not the usage text.
+      ['a count of one and no words', { text: 'submit', file_count: 1 }],
+    ])('with %s creates no task, names `bgagent submit --attachment` in the thread and swaps :eyes: for :x:', async (_what, fields) => {
+      // Every table answers with an active row that names no platform user: a look at the link would answer "not linked".
+      ddbSend.mockResolvedValue({ Item: { status: 'active' } });
+
+      await handler(mention({ text: 'submit org/repo fix the bug', ...fields }));
+
+      expect(createTaskCoreMock).not.toHaveBeenCalled();
+      // One text, with and without words.
+      expect(slackCalls('chat.postMessage')).toEqual([{ channel: 'C1', thread_ts: '1000.0001', text: ATTACHMENT_REPLY }]);
+      expect(slackCalls('reactions.remove')).toEqual([{ channel: 'C1', timestamp: '1000.0001', name: 'eyes' }]);
+      expect(slackCalls('reactions.add')).toEqual([{ channel: 'C1', timestamp: '1000.0001', name: 'x' }]);
+      // The first check of a submission: only the installation is read, for the bot token.
+      expect(new Set(ddbSend.mock.calls.map(([cmd]) => cmd.input.TableName))).toEqual(new Set(['SlackInstall']));
+      // Every request of the run went to the Web API: nothing is fetched from a file's address.
+      expect(new Set(fetchMock.mock.calls.map(([requested]) => new URL(String(requested)).host))).toEqual(new Set(['slack.com']));
+    });
+
+    test('a mention with a count of zero creates its task, and the request carries no attachments', async () => {
       ddbSend.mockResolvedValueOnce({ Item: { status: 'active', platform_user_id: 'cognito-1' } });
       ddbSend.mockResolvedValue({ Item: { status: 'active' } });
       fetchMock.mockResolvedValueOnce({
         ok: true,
         json: () => Promise.resolve({ ok: true, channel: { is_private: false, is_member: true } }),
       });
-    });
-
-    test('downloads Slack files and passes as inline attachments', async () => {
-      // fetch for file download
-      fetchMock.mockResolvedValueOnce({
-        ok: true,
-        arrayBuffer: () => Promise.resolve(Buffer.from('file content')),
-      });
       createTaskCoreMock.mockResolvedValueOnce({
         statusCode: 201,
         body: JSON.stringify({ data: { task_id: 'T1' } }),
       });
 
-      await handler(mention({
-        text: 'submit org/repo fix the bug',
-        files: [{
-          id: 'F1',
-          name: 'screenshot.png',
-          mimetype: 'image/png',
-          size: 1024,
-          url_private_download: 'https://files.slack.com/files/F1/screenshot.png',
-        }],
-      }));
+      await handler(mention({ text: 'submit org/repo fix', file_count: 0 }));
 
-      expect(createTaskCoreMock).toHaveBeenCalledTimes(1);
-      const [reqBody] = createTaskCoreMock.mock.calls[0];
-      expect(reqBody.attachments).toHaveLength(1);
-      expect(reqBody.attachments[0].type).toBe('image');
-      expect(reqBody.attachments[0].content_type).toBe('image/png');
-      expect(reqBody.attachments[0].filename).toBe('screenshot.png');
-      expect(reqBody.attachments[0].data).toBe(Buffer.from('file content').toString('base64'));
-    });
-
-    test('rejects files with unsupported MIME types', async () => {
-      await handler(mention({
-        text: 'submit org/repo fix',
-        files: [{
-          id: 'F1',
-          name: 'virus.exe',
-          mimetype: 'application/x-executable',
-          size: 1024,
-          url_private_download: 'https://files.slack.com/files/F1/virus.exe',
-        }],
-      }));
-
-      expect(createTaskCoreMock).not.toHaveBeenCalled();
-      const reply = fetchMock.mock.calls.find(
-        ([url, opts]) => String(url).includes('chat.postMessage') && String((opts as { body: string }).body).includes('unsupported type'),
-      );
-      expect(reply).toBeTruthy();
-    });
-
-    test.each([
-      ['on another host under slack.com', 'https://other.slack.com/files/F1/screenshot.png'],
-      ['on a host whose name only begins with files.slack.com', 'https://files.slack.com.example.com/files/F1/screenshot.png'],
-      ['on files.slack.com over http', 'http://files.slack.com/files/F1/screenshot.png'],
-    ])('refuses a file whose download URL is %s, and requests nothing from that host', async (_what, url) => {
-      await handler(mention({
-        text: 'submit org/repo fix',
-        files: [{ id: 'F1', name: 'screenshot.png', mimetype: 'image/png', size: 1024, url_private_download: url }],
-      }));
-
-      // Every request of the run went to the Web API.
-      expect(new Set(fetchMock.mock.calls.map(([requested]) => new URL(String(requested)).host))).toEqual(new Set(['slack.com']));
-      expect(createTaskCoreMock).not.toHaveBeenCalled();
-      expect(slackCalls('chat.postMessage')).toEqual([
-        expect.objectContaining({ text: expect.stringContaining('`screenshot.png` (invalid download URL — not a Slack domain)') }),
-      ]);
-    });
-
-    // ─── Size limits: those of an inline attachment ────────────────────────────
-    //
-    // The files are handed to createTaskCore inline, and validateAttachments
-    // takes 500 KB per file and 3 MB per task that way. The user has to be told
-    // these numbers, before anything is downloaded.
-
-    /** A PNG of exactly `size` bytes: the signature validateAttachments checks, then padding. */
-    function png(size: number): Buffer {
-      return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(size - 8)]);
-    }
-
-    /**
-     * Submit a mention with one PNG per entry of `sizes`. Slack's CDN serves
-     * file i with sizes[i] bytes; the event declares it with declared[i].
-     */
-    async function submitPngs(sizes: number[], declared: number[] = sizes): Promise<void> {
-      fetchMock.mockImplementation((url: string) => {
-        const file = /^https:\/\/files\.slack\.com\/files\/F(\d+)\//.exec(url);
-        return Promise.resolve(file
-          ? { ok: true, arrayBuffer: () => Promise.resolve(png(sizes[Number(file[1])])) }
-          : { ok: true, json: () => Promise.resolve({ ok: true }) });
-      });
-      createTaskCoreMock.mockResolvedValueOnce({
-        statusCode: 201,
-        body: JSON.stringify({ data: { task_id: 'T1' } }),
-      });
-      await handler(mention({
-        text: 'submit org/repo fix',
-        files: declared.map((size, i) => ({
-          id: `F${i}`,
-          name: `shot${i}.png`,
-          mimetype: 'image/png',
-          size,
-          url_private_download: `https://files.slack.com/files/F${i}/shot${i}.png`,
-        })),
-      }));
-    }
-
-    function downloads(): unknown[] {
-      return fetchMock.mock.calls.filter(([url]) => String(url).startsWith('https://files.slack.com/'));
-    }
-
-    test('refuses a file over the 500 KB inline limit before downloading it', async () => {
-      await submitPngs([600 * 1024]);
-
-      expect(downloads()).toHaveLength(0);
-      expect(createTaskCoreMock).not.toHaveBeenCalled();
-      expect(slackCalls('chat.postMessage')).toEqual([
-        expect.objectContaining({ text: expect.stringContaining('`shot0.png` (too large, 600 KB > 500 KB limit)') }),
-      ]);
-    });
-
-    test('refuses a file that turns out larger than Slack declared', async () => {
-      // The events handler forwards size 0 when Slack sends none.
-      await submitPngs([600 * 1024], [0]);
-
-      expect(downloads()).toHaveLength(1);
-      expect(createTaskCoreMock).not.toHaveBeenCalled();
-      expect(slackCalls('chat.postMessage')).toEqual([
-        expect.objectContaining({ text: expect.stringContaining('`shot0.png` (too large, 600 KB > 500 KB limit)') }),
-      ]);
-    });
-
-    test('refuses files over the 3 MB inline total, without downloading the one that exceeds it', async () => {
-      // Seven screenshots of 480 KB pass the per-file limit and make 3,360 KB.
-      await submitPngs(Array<number>(7).fill(480 * 1024));
-
-      expect(downloads()).toHaveLength(6);
-      expect(createTaskCoreMock).not.toHaveBeenCalled();
-      expect(slackCalls('chat.postMessage')).toEqual([
-        expect.objectContaining({ text: expect.stringContaining('`shot6.png` (more than 3 MB of attachments in total)') }),
-      ]);
-    });
-
-    // The processor reads the two limits from validation.ts. These cases sit on
-    // both sides of each limit and fail when the processor and
-    // validateAttachments stop agreeing.
-    test.each([
-      ['a file of exactly 500 KB', [500 * 1024], true],
-      ['a file of 500 KB and one byte', [500 * 1024 + 1], false],
-      ['files of exactly 3 MB together', [...Array<number>(6).fill(500 * 1024), 3 * 1024 * 1024 - 6 * 500 * 1024], true],
-      ['files of 3 MB and one byte together', [...Array<number>(6).fill(500 * 1024), 3 * 1024 * 1024 - 6 * 500 * 1024 + 1], false],
-    ])('%s: handed over exactly when validateAttachments takes it', async (_what, sizes, accepted) => {
-      await submitPngs(sizes);
-
-      // The same files as the processor would hand them over.
-      const inline = sizes.map((size, i) => ({
-        type: 'image',
-        content_type: 'image/png',
-        filename: `shot${i}.png`,
-        data: png(size).toString('base64'),
-      }));
-      expect(validateAttachments(inline).valid).toBe(accepted);
-      // Byte counts, not the attachments: a megabyte of base64 in a failure message helps nobody.
-      const handedOver = createTaskCoreMock.mock.calls.map(
-        ([reqBody]) => (reqBody.attachments as Array<{ data: string }>).map(att => Buffer.from(att.data, 'base64').length),
-      );
-      expect(handedOver).toEqual(accepted ? [sizes] : []);
-    });
-
-    test('reports all file errors atomically', async () => {
-      await handler(mention({
-        text: 'submit org/repo fix',
-        files: [
-          { id: 'F1', name: 'big.png', mimetype: 'image/png', size: 11 * 1024 * 1024, url_private_download: 'https://files.slack.com/files/F1/big.png' },
-          { id: 'F2', name: 'bad.exe', mimetype: 'application/x-executable', size: 100, url_private_download: 'https://files.slack.com/files/F2/bad.exe' },
-        ],
-      }));
-
-      expect(createTaskCoreMock).not.toHaveBeenCalled();
-      const reply = fetchMock.mock.calls.find(
-        ([url, opts]) => String(url).includes('chat.postMessage') && String((opts as { body: string }).body).includes('2 attachment errors'),
-      );
-      expect(reply).toBeTruthy();
-    });
-
-    test('proceeds without attachments when no files are present', async () => {
-      createTaskCoreMock.mockResolvedValueOnce({
-        statusCode: 201,
-        body: JSON.stringify({ data: { task_id: 'T1' } }),
-      });
-      await handler(mention({ text: 'submit org/repo fix' }));
       expect(createTaskCoreMock).toHaveBeenCalledTimes(1);
       const [reqBody] = createTaskCoreMock.mock.calls[0];
       expect(reqBody.attachments).toBeUndefined();
+      expect(slackCalls('chat.postMessage')).toEqual([]);
     });
   });
 });
