@@ -1390,10 +1390,12 @@ export function toTaskSummary(record: TaskRecord): TaskSummary {
  * - `tool_group_session` — allow any tool in the matching tool group
  *                          (currently `file_write` → Write/Edit).
  * - `bash_pattern:...`   — allow Bash commands matching the pattern (fnmatch).
- * - `write_path:...`     — allow Write/Edit against paths matching the pattern.
- * - `rule:<rule_id>`     — allow soft-deny hits whose rule_id matches.
- * - `all_session`        — allow anything for the rest of the session. Gated
- *                          by blueprint `maxPreApprovalScope` (§7.5).
+ * - `write_path:...`     — allow Write, Edit and NotebookEdit against paths
+ *                          matching the pattern.
+ * - `rule:<rule_id>`     — approve the soft rule with that id; a call passes
+ *                          when every soft rule it matches is approved.
+ * - `all_session`        — allow every later gate of the task. There is no
+ *                          per-repository cap on scopes.
  *
  * Keep in sync with ``cli/src/types.ts``.
  */
@@ -1445,7 +1447,8 @@ export interface PendingApprovalSummary {
   readonly timeout_s: number;
   /** Derived: `created_at + timeout_s` in ISO 8601 UTC. */
   readonly expires_at: string;
-  /** Cedar rule ids that matched this request (design §10.1). Surfaced
+  /** Ids of the soft rules that gate this request (design §10.1): the
+   *  rules the call matched that no `rule:` scope had approved. Surfaced
    *  so `bgagent pending` can show _why_ a gate fired without the user
    *  spelunking TaskEventsTable. Empty array on pre-Cedar-HITL rows. */
   readonly matching_rule_ids: readonly string[];

@@ -28,8 +28,7 @@ import type { ApprovalScope } from '../types';
  * approve a pending Cedar HITL gate (design §8.1).
  *
  * Scope defaults to `this_call` server-side when omitted. `all_session`
- * is the only scope that normally requires interactive confirmation;
- * pass `--yes` to bypass.
+ * is refused unless `--yes` is given.
  */
 export function makeApproveCommand(): Command {
   return new Command('approve')
@@ -54,7 +53,8 @@ export function makeApproveCommand(): Command {
       if (scope === 'all_session' && !opts.yes) {
         throw new CliError(
           'Scope "all_session" grants the agent blanket approval for every subsequent gate.\n'
-          + 'Re-run with `--yes` to confirm, or pick a narrower scope (e.g. `tool_type_session`).',
+          + 'Re-run with `--yes` to confirm, or pick a narrower scope:\n'
+          + '`this_call`, `rule:<rule_id>`, `bash_pattern:<glob>` or `write_path:<glob>`.',
         );
       }
 

@@ -72,9 +72,17 @@ describe('approve command', () => {
   test('refuses all_session without --yes', async () => {
     const cmd = makeApproveCommand();
     cmd.exitOverride();
-    await expect(
-      cmd.parseAsync(['node', 'test', 'T1', 'R1', '--scope', 'all_session']),
-    ).rejects.toThrow(CliError);
+    const error: unknown = await cmd
+      .parseAsync(['node', 'test', 'T1', 'R1', '--scope', 'all_session'])
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CliError);
+    const { message } = error as CliError;
+    expect(message).toContain('--yes');
+    // The scopes it offers are narrower for every tool, so none is a tool scope.
+    expect(message).not.toMatch(/tool_(type|group)/);
+    for (const narrower of ['this_call', 'rule:', 'bash_pattern:', 'write_path:']) {
+      expect(message).toContain(narrower);
+    }
     expect(mockApproveTask).not.toHaveBeenCalled();
   });
 

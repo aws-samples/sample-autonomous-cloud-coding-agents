@@ -11,8 +11,7 @@ policy self-constrains via ``aws:PrincipalTag/*`` conditions
 condition on ``user_id`` for the trace bucket). Existing scoped credentials
 can only reach their tagged task. The compute role chooses those tags: a
 compromised worker with ambient credentials is a separate trust boundary.
-Task updates are additionally restricted to reporting/approval attributes;
-whole-row replacement and coordinator metadata writes are not granted.
+The session role may update its own task record.
 
 Two properties matter for correctness:
 
