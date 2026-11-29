@@ -17,9 +17,9 @@
  *  SOFTWARE.
  */
 
-// `add-workspace`, `invite-user`, `update-webhook-secret` and `list-projects` on a stack whose
-// registry already holds a workspace, driven through `parseAsync` with the OAuth flow, Linear
-// and AWS replaced by doubles.
+// `add-workspace`, `invite-user`, `update-webhook-secret` and `list-projects`, and one case of
+// `setup`, on a stack whose registry already holds a workspace, driven through `parseAsync` with
+// the OAuth flow, Linear and AWS replaced by doubles.
 //
 // The commands find a workspace by scanning the registry. DynamoDB applies a Scan's `Limit`
 // to the rows it reads, before the filter, and the registry double below answers the same
@@ -387,6 +387,36 @@ describe('linear commands on a registry that already holds a workspace', () => {
         '    Re-run `bgagent linear setup beta` to retry the self-link picker, or label an issue and follow the warning.',
       );
       expect(printed.filter((line) => /re-run.*add-workspace/i.test(line))).toEqual([]);
+    });
+  });
+
+  describe('a team query that Linear refuses', () => {
+    test.each([
+      ['setup', ['setup', 'beta', '--client-id', 'cid', '--no-browser']],
+      ['add-workspace', ['add-workspace', 'beta', '--no-browser']],
+    ])('`%s` records the workspace without team keys and says what they are for', async (_command, argv) => {
+      linear.teams = { errors: [{ message: 'Authentication required' }] };
+      // Of the two, only `setup` reads the stack-wide signing secret, which the stack names in an output.
+      cfnSend.mockResolvedValue({
+        Stacks: [{
+          Outputs: [
+            { OutputKey: 'LinearWorkspaceRegistryTableName', OutputValue: 'registry-table' },
+            { OutputKey: 'LinearUserMappingTableName', OutputValue: 'user-mapping-table' },
+            { OutputKey: 'LinearWebhookSecretArn', OutputValue: 'arn:stack-wide' },
+          ],
+        }],
+      });
+      secrets['stack-wide'] = 'lin_wh_alpha';
+
+      const printed = await run(...argv);
+
+      const [row] = puts('registry-table');
+      expect(row).toMatchObject({ workspace_slug: 'beta', status: 'active' });
+      expect(row).not.toHaveProperty('team_keys');
+      expect(printed).toContain(
+        '  ⚠ Could not read this workspace\'s Linear team keys; the registry row is written '
+        + 'without them (they only help tell apart two rows that share a slug).',
+      );
     });
   });
 

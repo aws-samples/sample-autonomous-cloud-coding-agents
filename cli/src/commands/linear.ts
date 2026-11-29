@@ -1616,15 +1616,13 @@ export function makeLinearCommand(): Command {
         // ─── Step 5: Persist registry + user-mapping rows ─────────────
         const ddb = makeDocClient({ region });
 
-        // Best-effort: fetch team keys so the screenshot processor can
-        // prefix-route Linear issue lookups (e.g. ENG-42 → the workspace
-        // owning the ENG team) instead of scanning every active workspace.
+        // Best-effort: the team keys (the ENG of ENG-42) go on the registry row, where they
+        // help an operator tell apart two rows that share a slug. No code reads them.
         const teamKeysResult = await queryLinearTeamKeys(`Bearer ${linearAccessToken}`);
         if (!teamKeysResult.ok) {
           console.log(
-            '  ⚠ Could not read this workspace\'s Linear team keys — recording the workspace '
-            + 'without them. Issue lookups will fall back to scanning every workspace; re-run '
-            + 'setup later to record team keys for faster prefix-routing.',
+            '  ⚠ Could not read this workspace\'s Linear team keys; the registry row is written '
+            + 'without them (they only help tell apart two rows that share a slug).',
           );
         }
         const teamKeys = teamKeysResult.ok ? teamKeysResult.keys : [];
@@ -1963,13 +1961,12 @@ export function makeLinearCommand(): Command {
         console.log(` ✓ (${secretName})`);
 
         // ─── Persist registry + user-mapping rows ──────────────────────
-        // Fetch team keys for prefix-routing (see same call in `setup`).
+        // Team keys for the registry row (see the same call in `setup`).
         const teamKeysResult = await queryLinearTeamKeys(`Bearer ${tokenResponse.access_token}`);
         if (!teamKeysResult.ok) {
           console.log(
-            '  ⚠ Could not read this workspace\'s Linear team keys — recording the workspace '
-            + 'without them. Issue lookups will fall back to scanning every workspace; re-run '
-            + `\`bgagent linear setup ${slug}\` later to record team keys for faster prefix-routing.`,
+            '  ⚠ Could not read this workspace\'s Linear team keys; the registry row is written '
+            + 'without them (they only help tell apart two rows that share a slug).',
           );
         }
         const teamKeys = teamKeysResult.ok ? teamKeysResult.keys : [];
@@ -2827,8 +2824,8 @@ interface LinearWorkspaceMember {
  * legitimate success (a workspace with no teams), so the only distinction the
  * two states carry is success-vs-failure — a network/auth/GraphQL break that
  * used to collapse into the same empty array as "no teams" (#756 Cat 2). The
- * caller warns on `ok: false` so prefix-routing degrading to a full-workspace
- * scan is visible instead of silent.
+ * caller warns on `ok: false`, so a row written without its team keys is
+ * visible instead of silent.
  *
  * This is the CLI-local twin of the handlers' `LookupResult<T>`
  * (`cdk/src/handlers/shared/lookup-result.ts`) — same intent, but with no
@@ -2842,11 +2839,10 @@ export type TeamKeysResult =
 
 /**
  * Query the workspace's team keys (e.g. `["ABCA", "PLAT"]`). Persisted on
- * the registry row so the screenshot processor can prefix-route Linear
- * issue lookups to the owning workspace instead of scanning every
- * workspace's tokens. On failure the caller persists the row without
- * `team_keys` and the lookup falls back to scanning — but the failure is
- * surfaced (see {@link TeamKeysResult}) rather than swallowed as "no teams".
+ * the registry row, where they help an operator tell apart two rows that
+ * share a slug; no code reads them. On failure the caller persists the row
+ * without `team_keys`, and the failure is surfaced (see {@link TeamKeysResult})
+ * rather than swallowed as "no teams".
  *
  * Every error layer is a failure, not an empty list. In particular Linear's
  * GraphQL API answers auth/scope/validation problems with **HTTP 200 and an
