@@ -34,14 +34,8 @@ import {
 import { renderPreviewBlock } from './shared/iteration-reply';
 import { deliverJiraDeploymentPreview } from './shared/jira-deployment-preview';
 import { appendOnceToComment, postIssueComment } from './shared/linear-feedback';
-import {
-  type LinearIssueLocation,
-  extractLinearIdentifier,
-  extractLinearIdentifierFromBranch,
-  findLinearIssueByIdentifier,
-} from './shared/linear-issue-lookup';
 import { logger } from './shared/logger';
-import { type LookupResult, LOOKUP_ABSENT, lookupFailed, lookupFound, lookupValueOr, isLookupFailure } from './shared/lookup-result';
+import { type LookupResult, LOOKUP_ABSENT, lookupFailed, lookupFound, lookupValueOr } from './shared/lookup-result';
 import { isIntegrationNode } from './shared/orchestration-integration-node';
 import { buildScreenshotKey, encodeMarkdownUrl, extractTaskIdFromBranch, isAllowedScreenshotUrl } from './shared/screenshot-url';
 import type { TaskRecord } from './shared/types';
@@ -62,11 +56,8 @@ const SCREENSHOT_BUCKET = process.env.SCREENSHOT_BUCKET_NAME!;
 // behalf.
 const SCREENSHOT_PUBLIC_HOST = process.env.SCREENSHOT_PUBLIC_HOST!;
 const GITHUB_TOKEN_SECRET_ARN = process.env.GITHUB_TOKEN_SECRET_ARN!;
-// Optional — when set, the processor also tries to post the
-// screenshot comment onto a linked Linear issue: the issue of the task
-// that opened the PR, else the one resolved from the GitHub PR
-// branch/title/body via a Linear-identifier regex (e.g. `ENG-42`) and
-// looked up across the active workspaces in the registry.
+// Optional — when set, the processor also posts the screenshot comment
+// onto the Linear issue that the task of the PR records.
 const LINEAR_WORKSPACE_REGISTRY_TABLE = process.env.LINEAR_WORKSPACE_REGISTRY_TABLE_NAME;
 
 /**
@@ -122,7 +113,7 @@ const PR_LOOKUP_RETRY_DELAYS_MS = [
  * the receiver already 200'd, so retries by GitHub will dedup at the
  * receiver layer.
  */
-// eslint-disable-next-line complexity -- predates the ceiling (56, down from 59 when it landed); must not grow
+// eslint-disable-next-line complexity -- predates the ceiling (55, down from 59 when it landed); must not grow
 export async function handler(event: ProcessorEvent): Promise<void> {
   // One wall-clock deadline shared across PR lookup + screenshot capture
   // + S3 PUT + comment POST. Without this, findPullRequestForShaWithRetry
@@ -368,7 +359,6 @@ export async function handler(event: ProcessorEvent): Promise<void> {
     });
   }
 
-  if (isLookupFailure(persisted)) return;
   const { isIntegrationNode: isIntegrationDeploy, isIteration: isIterationDeploy, task } = lookupValueOr(
     persisted, { isIntegrationNode: false, isIteration: false, task: undefined },
   );
@@ -384,16 +374,16 @@ export async function handler(event: ProcessorEvent): Promise<void> {
   // Best-effort Linear comment. The GitHub PR comment above is the
   // load-bearing artifact; the Linear comment is bonus surface for
   // reviewers who live in Linear. Only fires when the registry table
-  // is configured AND the task or the PR names a Linear issue.
+  // is configured AND the task of the PR records a Linear issue.
   //
   // The synthetic integration node has no Linear sub-issue of its
-  // own, so a Linear post here would resolve the parent-epic identifier from
-  // the PR title and land a "🖼️ Preview screenshot" comment ON THE PARENT —
-  // cluttering the maturing panel (which already embeds the combined preview
-  // via the persisted screenshot_url). Skip the Linear post for the integration
-  // node; the panel is the only Linear surface for the combined result.
+  // own. If its task records an issue, that is the parent epic, and a
+  // "🖼️ Preview screenshot" comment there would clutter the maturing panel
+  // (which already embeds the combined preview via the persisted
+  // screenshot_url). Skip the Linear post for the integration node; the
+  // panel is the only Linear surface for the combined result.
   if (LINEAR_WORKSPACE_REGISTRY_TABLE && !isIntegrationDeploy && task?.channel_source !== 'jira') {
-    const linearIssue = await linearIssueFor(task, repo, pr, LINEAR_WORKSPACE_REGISTRY_TABLE);
+    const linearIssue = linearIssueFor(task);
     if (linearIssue) {
       const ctx = {
         linearWorkspaceId: linearIssue.linearWorkspaceId,
@@ -446,35 +436,18 @@ export async function handler(event: ProcessorEvent): Promise<void> {
 }
 
 /**
- * The Linear issue a deployment's preview belongs on.
- *
- * The task that opened the pull request records its own issue and workspace, and
- * that is the answer whenever it is there. It needs no identifier in the pull
- * request: a task started from a comment is described by that comment alone. And
- * an identifier such as `ENG-7` is unique inside one workspace only: on a stack
- * with two workspaces that both have it, a lookup by identifier can return the
- * other tenant's issue.
+ * The Linear issue a deployment's preview belongs on: the issue, with its
+ * workspace, that the task of the pull request records. A pull request without
+ * such a task has none, whatever its branch, title or body name, and its
+ * preview is not posted on Linear.
  *
  * `task` is a task of the deployment's repository, named by a branch of that
  * repository: `persistScreenshotUrl` hands on no other, because the task id
  * comes from the branch name, which whoever opens a pull request chooses.
- *
- * A pull request without such a task is searched for an identifier. Branch name
- * first: it encodes this PR's own issue (`bgagent/{taskId}/eng-151-...`). Title
- * and body are fallbacks: in a stacked orchestration the body often names a
- * predecessor issue before the one the PR closes, and `extractLinearIdentifier`
- * returns the first match in document order. A fallback is tried only when every
- * workspace answered that it has no issue of the identifier before it: any word
- * followed by a number reads as one (`feature/upgrade-node-22` gives `NODE-22`).
- * After a lookup that could not be completed, or that found two issues, nothing
- * is tried: the preview must not land on an issue the pull request only mentions.
  */
-async function linearIssueFor(
+function linearIssueFor(
   task: TaskRecord | undefined,
-  repo: string,
-  pr: OpenPr,
-  registryTableName: string,
-): Promise<LinearIssueLocation | null> {
+): { readonly issueId: string; readonly linearWorkspaceId: string; readonly workspaceSlug: string } | null {
   const meta = task?.channel_metadata;
   if (meta?.linear_issue_id && meta.linear_workspace_id) {
     return {
@@ -484,26 +457,6 @@ async function linearIssueFor(
       workspaceSlug: meta.linear_workspace_slug ?? '',
     };
   }
-  const candidates = new Set([
-    extractLinearIdentifierFromBranch(pr.headRefName),
-    extractLinearIdentifier(pr.title),
-    extractLinearIdentifier(pr.body),
-  ]);
-  const tried: string[] = [];
-  for (const identifier of candidates) {
-    if (!identifier) continue;
-    tried.push(identifier);
-    const found = await findLinearIssueByIdentifier(identifier, registryTableName);
-    if (found.ok) return found.value;
-    if (isLookupFailure(found)) break;
-  }
-  if (tried.length > 0) {
-    logger.info('Linear identifier did not resolve to an issue — skipping Linear post', {
-      identifiers: tried,
-      repo,
-      pr_number: pr.number,
-    });
-  }
   return null;
 }
 
@@ -511,7 +464,7 @@ async function linearIssueFor(
  * Find the most-recent iteration's maturing-reply comment id AND
  * its task id for a Linear issue. An @bgagent iteration persists
  * ``iteration_reply_comment_id`` on its task's channel_metadata. The screenshot
- * webhook (resolving the issue by PR identifier) uses the reply id to append the
+ * webhook (for the issue that the PR's task records) uses the reply id to append the
  * preview to that reply, and the task id to persist the screenshot DURABLY onto
  * the iteration task — so the terminal-settle renders the preview from a
  * strongly-consistent DDB read rather than racing the (eventually-consistent)
@@ -527,11 +480,10 @@ async function linearIssueFor(
  * (pre-fix tasks that never stored it, or a non-PR deploy).
  *
  * Only a task of the deployment's repository ``repo`` is a candidate, for the
- * match by commit and for the fallback alike. The issue can come from an
- * identifier in the pull request's branch, title or body, which whoever writes
- * them chooses, and then be an issue of another repository: its iteration task
- * and its reply must not get this deployment's screenshot. The index projects
- * ``repo``, so this costs no read.
+ * match by commit and for the fallback alike. The tasks of one issue need not
+ * all be tasks of this repository, and the iteration task of another
+ * repository and its reply must not get this deployment's screenshot. The
+ * index projects ``repo``, so this costs no read.
  *
  * Returns a {@link LookupResult}: ``found`` with the reply + task ids, ``absent``
  * when the query ran and this issue has no reply-bearing iteration of this
@@ -619,20 +571,10 @@ async function persistScreenshotOnIterationTask(taskId: string, publicUrl: strin
   }
 }
 
-/**
- * Open PR shape we extract from the GitHub commit-pulls API. Title +
- * body are used downstream by the Linear issue lookup; the others go
- * into log lines for debugging.
- */
+/** What the processor reads of the deployment's open PR. */
 interface OpenPr {
   readonly number: number;
-  readonly title: string;
-  readonly body: string;
-  /**
-   * Head branch ref (e.g. `bgagent/{taskId}/eng-151-...`). Names the
-   * task, and is the first place searched for a Linear identifier when
-   * the task record names no issue — see `linearIssueFor`.
-   */
+  /** Head branch ref (e.g. `bgagent/{taskId}/eng-151-...`). Names the task. */
   readonly headRefName: string;
   /**
    * The repository that holds the head branch (`head.repo.full_name`): the
@@ -781,8 +723,6 @@ async function findPullRequestForSha(
     const pr = parsed as {
       number?: unknown;
       state?: unknown;
-      title?: unknown;
-      body?: unknown;
       head?: { sha?: unknown; ref?: unknown; repo?: { full_name?: unknown } | null };
     } | null;
     const reject = (reason: PrLookupRejectionReason): PrLookup => ({ ok: false, kind: 'pr_rejected', reason });
@@ -795,8 +735,6 @@ async function findPullRequestForSha(
       ok: true,
       pr: {
         number: validatedPrNumber,
-        title: typeof pr.title === 'string' ? pr.title : '',
-        body: typeof pr.body === 'string' ? pr.body : '',
         headRefName: pr.head.ref,
         headRepo: typeof pr.head.repo?.full_name === 'string' ? pr.head.repo.full_name : null,
       },
@@ -810,17 +748,14 @@ async function findPullRequestForSha(
   const pulls = parsed as Array<{
     number?: number;
     state?: string;
-    title?: string;
-    body?: string | null;
     head?: { ref?: string; sha?: string; repo?: { full_name?: unknown } | null } | null;
     base?: { repo?: { full_name?: unknown } | null } | null;
   }>;
   // GitHub lists the open pull requests of a commit by the repository of their
   // HEAD branch, so the answer can hold one that somebody opened in another
   // repository from a branch of this one. Its number is a number of that
-  // repository and its title and body are that author's: only a pull request
-  // that lives in this repository (`base.repo`) counts, and one that names no
-  // base does not.
+  // repository: only a pull request that lives in this repository (`base.repo`)
+  // counts, and one that names no base does not.
   const here = repo.toLowerCase();
   const openPulls = pulls.filter((p) => {
     const baseRepo = p.base?.repo?.full_name;
@@ -836,9 +771,8 @@ async function findPullRequestForSha(
   //
   // Of several, the lowest number, not the first listed: a second pull request
   // from the same branch can be opened by anyone who can open one in the
-  // repository (in a public one, into another of its branches), with a title of
-  // its author's choice, and the order of GitHub's answer must not decide which
-  // of the two gets the screenshot and has its title searched for an issue. ABCA
+  // repository (in a public one, into another of its branches), and the order
+  // of GitHub's answer must not decide which of the two gets the screenshot. ABCA
   // opens its pull request right after it pushes the branch, so its number is
   // the lower one unless another was opened in between. The task record cannot
   // say which is its own here: it holds the pull request only from the end of
@@ -850,8 +784,6 @@ async function findPullRequestForSha(
     ok: true,
     pr: {
       number: owner.number!,
-      title: owner.title ?? '',
-      body: owner.body ?? '',
       headRefName: owner.head?.ref ?? '',
       headRepo: typeof headRepo === 'string' ? headRepo : null,
     },

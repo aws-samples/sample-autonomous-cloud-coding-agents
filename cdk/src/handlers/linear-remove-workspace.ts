@@ -231,10 +231,7 @@ export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayPr
     // registry shape in `shared/jira-tenant-registry.ts:32-46`, which is
     // also where the `ConsistentRead` precedent comes from. The registry
     // holds one row per onboarded workspace and stays small (tens of rows at
-    // most); if it ever grows large, add a GSI on `workspace_slug` and Query
-    // it. (`shared/linear-issue-lookup.ts:131-136` scans this table
-    // *without* pagination — a counter-example, not the precedent, and worth
-    // its own fix.)
+    // most); if it ever grows large, add a GSI on `workspace_slug` and Query it.
     const matches: Record<string, unknown>[] = [];
     let scanKey: Record<string, unknown> | undefined;
     let pages = 0;

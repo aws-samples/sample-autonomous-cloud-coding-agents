@@ -71,10 +71,8 @@ export interface GitHubScreenshotIntegrationProps {
 
   /**
    * The trackers that also get the screenshot, on the issue of the task
-   * that opened the PR. Linear alone falls back to the issue resolved from
-   * the GitHub PR branch/title/body via a Linear-identifier regex (e.g.
-   * `ENG-42`) and looked up across all `status='active'` workspaces in the
-   * registry via Linear's `issueVcsBranchSearch` GraphQL.
+   * that opened the PR. A PR that no task of a tracker opened gets the
+   * screenshot on GitHub only.
    */
   readonly trackers?: readonly FeedbackTracker[];
 
