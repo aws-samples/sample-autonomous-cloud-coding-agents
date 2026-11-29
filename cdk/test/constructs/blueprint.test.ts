@@ -318,10 +318,10 @@ describe('Blueprint construct', () => {
     expect(withModel).toContain('#model_id = :model_id');
   });
 
-  test('removes an asset list declared as [] and does not name one that is not declared', () => {
-    // A list that is not declared stays, as model_id does above: the CLI writes the same row, and every deploy makes this call.
+  test('sets the MCP servers a Blueprint lists, removes the skills it leaves out and does not name the policy modules it leaves out', () => {
+    // Policy modules that are not declared stay, as model_id does above: the CLI writes the same row, and every deploy makes this call.
     const { UpdateExpression, ExpressionAttributeNames } = updateCall(createStack({
-      assets: { mcpServers: ['registry://mcp_server/acme/pdf-tools@^1.4.1'], skills: [] },
+      assets: { mcpServers: ['registry://mcp_server/acme/pdf-tools@^1.4.1'] },
     }).template).parameters;
     expect(UpdateExpression).toBe(
       'SET #status = :active, #updated_at = :now, #onboarded_at = if_not_exists(#onboarded_at, :now), #mcp_servers = :mcp_servers'
@@ -338,9 +338,9 @@ describe('Blueprint construct', () => {
   });
 
   test.each<[string, NonNullable<BlueprintProps['assets']>]>([
-    ['#mcp_servers', { mcpServers: [] }],
-    ['#cedar_policy_modules', { cedarPolicyModules: [] }],
-    ['#skills', { skills: [] }],
+    ['#mcp_servers, #skills', {}],
+    ['#mcp_servers, #skills', { mcpServers: [], skills: [] }],
+    ['#mcp_servers, #cedar_policy_modules, #skills', { cedarPolicyModules: [] }],
     ['#mcp_servers, #cedar_policy_modules, #skills', { mcpServers: [], cedarPolicyModules: [], skills: [] }],
   ])('removes %s when the Blueprint declares %j', (columns, assets) => {
     expect(updateCall(createStack({ assets }).template).parameters.UpdateExpression).toBe(
@@ -616,19 +616,21 @@ describe('Blueprint construct', () => {
     expect(() => Template.fromStack(stackMax)).not.toThrow();
   });
 
-  test('a Blueprint with no override activates the row, keeps onboarded_at and removes ttl alone', () => {
+  test('a Blueprint with no override activates the row, keeps onboarded_at and removes ttl, the MCP servers and the skills', () => {
     expect(updateCall(createStack().template)).toEqual({
       service: 'DynamoDB',
       action: 'updateItem',
       parameters: {
         TableName: 'table-name',
         Key: { repo: { S: 'org/my-repo' } },
-        UpdateExpression: 'SET #status = :active, #updated_at = :now, #onboarded_at = if_not_exists(#onboarded_at, :now) REMOVE #ttl',
+        UpdateExpression: 'SET #status = :active, #updated_at = :now, #onboarded_at = if_not_exists(#onboarded_at, :now) REMOVE #ttl, #mcp_servers, #skills',
         ExpressionAttributeNames: {
           '#status': 'status',
           '#updated_at': 'updated_at',
           '#onboarded_at': 'onboarded_at',
           '#ttl': 'ttl',
+          '#mcp_servers': 'mcp_servers',
+          '#skills': 'skills',
         },
         ExpressionAttributeValues: { ':active': { S: 'active' }, ':now': { S: expect.any(String) } },
       },
@@ -658,12 +660,13 @@ describe('Blueprint construct', () => {
     [['cedar_policy_modules'], { assets: { cedarPolicyModules: ['registry://cedar_policy_module/acme/force-push@~2.0.0'] } }],
     [['skills'], { assets: { skills: ['registry://skill/acme/research@1.0.0'] } }],
     [['compute_type', 'model_id', 'max_turns'], { compute: { type: 'ecs' }, agent: { modelId: 'us.anthropic.claude-sonnet-4-6', maxTurns: 50 } }],
-  ])('the update call sets %j, removes ttl alone and declares exactly the placeholders its expression uses', (columns, props) => {
+  ])('the update call sets %j, removes ttl and the MCP servers and skills it does not set, and declares exactly the placeholders its expression uses', (columns, props) => {
     const { UpdateExpression, ExpressionAttributeNames, ExpressionAttributeValues } = updateCall(createStack(props).template).parameters;
     expect([...new Set(UpdateExpression.match(/#\w+/g))].sort()).toEqual(Object.keys(ExpressionAttributeNames).sort());
     expect([...new Set(UpdateExpression.match(/:\w+/g))].sort()).toEqual(Object.keys(ExpressionAttributeValues).sort());
     expect(Object.keys(ExpressionAttributeValues)).toEqual([':active', ':now', ...columns.map(column => `:${column}`)]);
-    expect(UpdateExpression).toMatch(/ REMOVE #ttl$/);
+    const removed = ['ttl', 'mcp_servers', 'skills'].filter(column => !columns.includes(column));
+    expect(UpdateExpression.split(' REMOVE ')[1]).toBe(removed.map(column => `#${column}`).join(', '));
   });
 
   test('grants DynamoDB UpdateItem alone', () => {

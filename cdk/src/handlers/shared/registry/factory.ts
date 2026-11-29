@@ -33,8 +33,10 @@ export function makeRegistryClient(): RegistryClient {
   if (!registryId) {
     throw new Error(
       'Agent Registry is disabled or not configured (AGENT_REGISTRY_ID is not set); '
-      + 'remove the registry:// refs from the repository record (declare the asset list as [] in the Blueprint, '
-      + 'or bgagent repo onboard <repo> --unset <column>) or deploy with enableAgentRegistry=true',
+      + 'remove the registry:// refs from the repository record '
+      + '(MCP servers and skills: leave them out of the Blueprint and deploy, or bgagent repo onboard <repo> --unset mcp_servers --unset skills; '
+      + 'policy modules: declare assets.cedarPolicyModules as [] in the Blueprint and deploy, or bgagent repo onboard <repo> --unset cedar_policy_modules) '
+      + 'or deploy with enableAgentRegistry=true',
     );
   }
   return new AgentRegistryClient({ registryId });

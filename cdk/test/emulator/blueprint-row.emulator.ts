@@ -115,15 +115,24 @@ describe('Blueprint row against the AWS Emulator', () => {
     expect(await row(repo)).toMatchObject({ max_turns: { N: '50' }, build_command: { S: 'npm run build' } });
   });
 
-  test('a stored asset list survives a Blueprint that does not declare it, and one that declares it as [] removes it', async () => {
+  test('a Blueprint that declares no asset list removes the stored MCP servers and skills and keeps the stored policy modules, and one that declares the modules as [] removes them', async () => {
     const repo = newRepo();
-    const pins = { L: [{ S: 'registry://mcp_server/acme/pdf-tools@^1.4.1' }] };
-    await ddb.send(new PutItemCommand({ TableName: TABLE_NAME, Item: { repo: { S: repo }, status: { S: 'active' }, mcp_servers: pins } }));
+    const modules = { L: [{ S: 'registry://cedar_policy_module/acme/force-push@~2.0.0' }] };
+    await ddb.send(new PutItemCommand({
+      TableName: TABLE_NAME,
+      Item: {
+        repo: { S: repo },
+        status: { S: 'active' },
+        mcp_servers: { L: [{ S: 'registry://mcp_server/acme/pdf-tools@^1.4.1' }] },
+        cedar_policy_modules: modules,
+        skills: { L: [{ S: 'registry://skill/acme/research@1.0.0' }] },
+      },
+    }));
 
-    await write(repo);
-    expect(await row(repo)).toMatchObject({ mcp_servers: pins });
+    const now = await write(repo);
+    expect(await row(repo)).toEqual({ repo: { S: repo }, status: { S: 'active' }, onboarded_at: now, updated_at: now, cedar_policy_modules: modules });
 
-    await write(repo, { assets: { mcpServers: [] } });
-    expect(await row(repo)).not.toHaveProperty('mcp_servers');
+    await write(repo, { assets: { cedarPolicyModules: [] } });
+    expect(await row(repo)).not.toHaveProperty('cedar_policy_modules');
   });
 });

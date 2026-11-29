@@ -234,8 +234,10 @@ export interface BlueprintProps {
    * orchestrator resolves the refs at task start and threads the resolved bundle
    * into the agent payload; an unresolvable ref fails the task (fail-closed).
    *
-   * A list that is left out keeps the value the repository's record holds; a
-   * list declared as ``[]`` is removed from the record.
+   * Each deploy removes the record's MCP servers when ``mcpServers`` lists none
+   * (left out, or ``[]``), and its skills when ``skills`` lists none. It removes
+   * the record's policy modules only when ``cedarPolicyModules`` is declared as
+   * ``[]``: left out, the record keeps the modules it holds.
    */
   readonly assets?: {
     /** MCP servers merged into the agent's ``.mcp.json`` (PR 2). */
@@ -252,8 +254,9 @@ export interface BlueprintProps {
  * a RepoConfig record to the shared RepoTable via a custom resource.
  *
  * Create and Update: one UpdateItem that sets status='active', updated_at, onboarded_at
- * (only if the row has none) and the fields the Blueprint declares, removes ttl and each
- * asset list the Blueprint declares as empty, and leaves every other attribute as it is,
+ * (only if the row has none) and the fields the Blueprint declares, and removes ttl. It
+ * also removes the MCP servers or the skills when the Blueprint lists none of them, and
+ * the policy modules when it declares them as []. Every other attribute stays as it is,
  * because `bgagent repo onboard` writes the same row (ADR-017).
  * Delete: UpdateItem to set status='removed' and TTL for eventual cleanup.
  *
@@ -351,11 +354,11 @@ export class Blueprint extends Construct {
     }
 
     const declared = Object.keys(overrides);
-    // ttl, so that a row an offboard left does not expire; an asset list declared as [], so that its pins are detached.
+    // ttl, so that a row an offboard left does not expire; the MCP servers or the skills when the Blueprint lists none of them; the policy modules only when declared as [].
     const removed = ['ttl', ...Object.entries({
-      mcp_servers: assets.mcpServers,
+      mcp_servers: mcpServerRefs,
       cedar_policy_modules: assets.cedarPolicyModules,
-      skills: assets.skills,
+      skills: skillRefs,
     }).filter(([, refs]) => refs?.length === 0).map(([column]) => column)];
 
     new cr.AwsCustomResource(this, 'RepoConfigCR', {
