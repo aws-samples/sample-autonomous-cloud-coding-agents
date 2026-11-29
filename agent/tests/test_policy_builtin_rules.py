@@ -31,7 +31,7 @@ class Call(NamedTuple):
     """A tool call as the PreToolUse hook hands it to the engine."""
 
     tool: str
-    target: str  # Bash: the command. Write and Edit: the file path.
+    target: str  # Bash: the command. Write, Edit and NotebookEdit: the file path.
     read_only: bool = False  # the task runs a read-only workflow
 
 
@@ -42,7 +42,8 @@ class Call(NamedTuple):
 # leave the ``*`` empty, one call does and another does not: the bare call and
 # the call inside a longer command or path. A pattern that lost a ``*``, or
 # was narrowed to the text of one call, then no longer matches another. The
-# file rules are reached through Write and through Edit.
+# file rules are reached through Write, through Edit and through NotebookEdit,
+# the rule on the Edit tool through Edit and through NotebookEdit.
 BUILTIN_RULES: dict[str, tuple[str, list[Call], Call]] = {
     "read_only_forbid_write": (
         "hard",
@@ -51,7 +52,10 @@ BUILTIN_RULES: dict[str, tuple[str, list[Call], Call]] = {
     ),
     "read_only_forbid_edit": (
         "hard",
-        [Call("Edit", "src/main.py", read_only=True)],
+        [
+            Call("Edit", "src/main.py", read_only=True),
+            Call("NotebookEdit", "notebooks/report.ipynb", read_only=True),
+        ],
         Call("Edit", "src/main.py"),
     ),
     "rm_slash": (
@@ -66,12 +70,20 @@ BUILTIN_RULES: dict[str, tuple[str, list[Call], Call]] = {
     ),
     "write_git_internals": (
         "hard",
-        [Call("Write", ".git/config"), Call("Edit", ".git/hooks/pre-commit")],
+        [
+            Call("Write", ".git/config"),
+            Call("Edit", ".git/hooks/pre-commit"),
+            Call("NotebookEdit", ".git/info/notes.ipynb"),
+        ],
         Call("Write", ".gitignore"),
     ),
     "write_git_internals_nested": (
         "hard",
-        [Call("Write", "vendor/lib/.git/config"), Call("Edit", "packages/app/.git/HEAD")],
+        [
+            Call("Write", "vendor/lib/.git/config"),
+            Call("Edit", "packages/app/.git/HEAD"),
+            Call("NotebookEdit", "/workspace/repo/.git/info/notes.ipynb"),
+        ],
         Call("Write", "vendor/lib/.gitignore"),
     ),
     "drop_table": (
@@ -161,12 +173,20 @@ BUILTIN_RULES: dict[str, tuple[str, list[Call], Call]] = {
     ),
     "write_env_files": (
         "soft",
-        [Call("Write", "config/.env"), Call("Edit", ".env")],
+        [
+            Call("Write", "config/.env"),
+            Call("Edit", ".env"),
+            Call("NotebookEdit", "deploy/prod.env"),
+        ],
         Call("Write", "src/env.py"),
     ),
     "write_credentials": (
         "soft",
-        [Call("Write", ".aws/credentials"), Call("Edit", "credentials.json")],
+        [
+            Call("Write", ".aws/credentials"),
+            Call("Edit", "credentials.json"),
+            Call("NotebookEdit", "notebooks/credentials-check.ipynb"),
+        ],
         Call("Write", "src/auth/login.py"),
     ),
 }
@@ -184,7 +204,7 @@ _ON_PURPOSE = (
 
 def _decide(call: Call, task_type: str = "new_task") -> PolicyDecision:
     engine = PolicyEngine(task_type=task_type, repo="owner/repo", read_only=call.read_only)
-    key = "command" if call.tool == "Bash" else "file_path"
+    key = {"Bash": "command", "NotebookEdit": "notebook_path"}.get(call.tool, "file_path")
     return engine.evaluate_tool_use(call.tool, {key: call.target})
 
 
@@ -251,9 +271,9 @@ def test_user_guide_lists_exactly_the_shipped_rules() -> None:
         for call in caught
         for task_type in _TASK_TYPES
         # A command rule holds in a read-only task as well: the review workflow
-        # is read-only and runs Bash. A file rule shows only in a task that may
-        # write: in a read-only one the two read_only rules deny Write and Edit
-        # before a file rule is reached.
+        # is read-only and runs Bash. A file rule is pinned in a task that may
+        # write: in a read-only one the two read_only rules deny Write, Edit and
+        # NotebookEdit, and a soft file rule is not reached.
         for read_only in ((False, True) if call.tool == "Bash" else (call.read_only,))
     ],
 )

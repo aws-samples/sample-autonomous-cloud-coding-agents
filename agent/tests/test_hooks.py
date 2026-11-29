@@ -667,12 +667,27 @@ _FAIL_CLOSED_CASES = [
 class TestRedactionMarkerGuard:
     """A redaction marker stands, in what the model is shown, for a value that
     the screening of tool output hides. Written into a file it would take the
-    place of that value, in the repository and in the pull request, so a Write
-    or an Edit that would add one is refused."""
+    place of that value, in the repository and in the pull request, so a Write,
+    an Edit or a NotebookEdit that would add one is refused."""
 
     MARKER = "[REDACTED-AWS_KEY]"
     ON_DISK = "A=1\nAWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\n"
     SHOWN = f"A=1\nAWS_ACCESS_KEY_ID={MARKER}\n"
+
+    @staticmethod
+    def _notebook(*cells: str) -> str:
+        """The text of a notebook file with one code cell for each of *cells*."""
+        return _json.dumps(
+            {
+                "cells": [
+                    {"cell_type": "code", "id": f"cell-{n}", "outputs": [], "source": source}
+                    for n, source in enumerate(cells)
+                ],
+                "metadata": {},
+                "nbformat": 4,
+                "nbformat_minor": 5,
+            }
+        )
 
     def _decide(self, tool_name, tool_input, cwd="/workspace", trajectory=None):
         engine = PolicyEngine(task_type="new_task", repo="owner/repo")
@@ -742,6 +757,33 @@ class TestRedactionMarkerGuard:
         assert output["permissionDecision"] == "deny"
         assert self.MARKER in output["permissionDecisionReason"]
 
+    def test_refuses_a_notebook_edit_whose_new_source_adds_a_marker(self, tmp_path, capfd):
+        notebook = self._notebook("import os\n", self.ON_DISK)
+        (tmp_path / "setup.ipynb").write_text(notebook, encoding="utf-8")
+        trajectory = MagicMock()
+
+        output = self._decide(
+            "NotebookEdit",
+            {"notebook_path": "setup.ipynb", "cell_id": "cell-1", "new_source": self.SHOWN},
+            cwd=str(tmp_path),
+            trajectory=trajectory,
+        )
+
+        assert output["permissionDecision"] == "deny"
+        reason = output["permissionDecisionReason"]
+        assert reason.startswith("This NotebookEdit would write the redaction marker")
+        assert self.MARKER in reason
+        assert "hidden from you" in reason
+        assert "still in the file on disk" in reason
+        # A NotebookEdit writes a cell as a whole, so the way on is another cell.
+        assert reason.endswith(
+            "Leave the cell that holds that value as it is and make the change in another cell."
+        )
+        trajectory.write_policy_decision.assert_called_once_with(
+            "NotebookEdit", False, "redaction_marker_blocked", 0
+        )
+        assert "DENIED NotebookEdit of setup.ipynb: it would write" in capfd.readouterr().out
+
     @pytest.mark.parametrize(
         "marker", [_SCREENING_ERROR, "[Output redacted: hook error — fail-closed]"]
     )
@@ -781,6 +823,20 @@ class TestRedactionMarkerGuard:
         )
         assert output["permissionDecision"] == "allow"
 
+    def test_lets_a_notebook_edit_through_that_keeps_a_marker_the_notebook_holds(self, tmp_path):
+        # A notebook about the scanner holds the marker as a text of its own.
+        target = tmp_path / "scanner.ipynb"
+        target.write_text(self._notebook(f'EXPECTED = "{self.MARKER}"\n'), encoding="utf-8")
+        output = self._decide(
+            "NotebookEdit",
+            {
+                "notebook_path": str(target),
+                "cell_id": "cell-0",
+                "new_source": f'EXPECTED = "{self.MARKER}"\nOTHER = 1\n',
+            },
+        )
+        assert output["permissionDecision"] == "allow"
+
     @pytest.mark.parametrize(
         ("tool_name", "tool_input"),
         [
@@ -813,9 +869,19 @@ class TestRedactionMarkerGuard:
                 id="an Edit of another line",
             ),
             pytest.param(
+                "NotebookEdit",
+                {"notebook_path": "/workspace/setup.ipynb", "cell_id": "c1", "new_source": "A=2\n"},
+                id="a NotebookEdit without a marker",
+            ),
+            pytest.param(
+                "NotebookEdit",
+                {"notebook_path": "/workspace/setup.ipynb", "cell_id": "c1", "edit_mode": "delete"},
+                id="a NotebookEdit without new_source",
+            ),
+            pytest.param(
                 "Bash",
                 {"command": f"printf '%s\\n' 'KEY={MARKER}' >> settings.ini"},
-                id="a Bash command: only Write and Edit are looked at",
+                id="a Bash command: only Write, Edit and NotebookEdit are looked at",
             ),
         ],
     )

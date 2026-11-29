@@ -723,6 +723,103 @@ class TestEveryMatchingSoftRule:
         assert "Recent DENIED on rule 'force_push_main'" in d.reason
 
 
+# An operator's soft rules that a NotebookEdit can match: on the path it
+# writes, on the Edit tool, on its own tool and on every tool.
+_ASK_REPORTS = (
+    '@tier("soft") @rule_id("ask_reports") @severity("low") '
+    'forbid (principal, action == Agent::Action::"write_file", resource) '
+    'when { context.file_path like "*/reports/*" };'
+)
+_ASK_EVERY_EDIT = (
+    '@tier("soft") @rule_id("ask_every_edit") @severity("medium") '
+    'forbid (principal, action == Agent::Action::"invoke_tool", resource == Agent::Tool::"Edit");'
+)
+_ASK_EVERY_NOTEBOOK_EDIT = (
+    '@tier("soft") @rule_id("ask_every_notebook_edit") @severity("high") '
+    'forbid (principal, action == Agent::Action::"invoke_tool", '
+    'resource == Agent::Tool::"NotebookEdit");'
+)
+_ASK_EVERY_TOOL = (
+    '@tier("soft") @rule_id("ask_every_tool") @severity("low") '
+    'forbid (principal, action == Agent::Action::"invoke_tool", resource);'
+)
+_REPORT_CELL = {"notebook_path": "/workspace/repo/reports/q3.ipynb", "new_source": "x = 1"}
+_OTHER_CELL = {"notebook_path": "/workspace/repo/analysis.ipynb", "new_source": "x = 1"}
+
+
+class TestNotebookEditIsAFileWrite:
+    """A NotebookEdit is judged as a write of the file at its notebook_path,
+    and the rules on the Edit tool hold for it."""
+
+    @staticmethod
+    def _engine(*rules: str, approvals: tuple[str, ...] = (), read_only: bool = False):
+        return PolicyEngine(
+            task_type="new_task",
+            repo="owner/repo",
+            read_only=read_only,
+            blueprint_policies=list(rules),
+            initial_approvals=list(approvals),
+        )
+
+    def test_file_rule_asks_for_a_matching_notebook_path(self):
+        engine = self._engine(_ASK_REPORTS)
+        d = engine.evaluate_tool_use("NotebookEdit", _REPORT_CELL)
+        assert d.outcome == Outcome.REQUIRE_APPROVAL
+        assert d.matching_rule_ids == ("ask_reports",)
+        # A notebook that no rule names is edited without a request.
+        d = engine.evaluate_tool_use("NotebookEdit", _OTHER_CELL)
+        assert d.outcome == Outcome.ALLOW
+        assert d.reason == "permitted"
+
+    @pytest.mark.parametrize(
+        ("scope", "pre_approved"),
+        [
+            pytest.param("write_path:*/reports/*", True, id="write_path for the notebook's path"),
+            pytest.param("write_path:docs/*", False, id="write_path for other paths"),
+            # The scope of the Edit tool and the file_write group do not take it in.
+            pytest.param("tool_type:Edit", False, id="tool_type for Edit"),
+            pytest.param("tool_group:file_write", False, id="tool_group file_write"),
+        ],
+    )
+    def test_which_scopes_pre_approve_a_gated_notebook_edit(self, scope, pre_approved):
+        engine = self._engine(_ASK_REPORTS, approvals=(scope,))
+        d = engine.evaluate_tool_use("NotebookEdit", _REPORT_CELL)
+        if pre_approved:
+            assert d.outcome == Outcome.ALLOW
+            assert d.reason == "Pre-approved by allowlist"
+        else:
+            assert d.outcome == Outcome.REQUIRE_APPROVAL
+            assert d.matching_rule_ids == ("ask_reports",)
+
+    def test_rule_on_the_edit_tool_asks_for_a_notebook_edit(self):
+        d = self._engine(_ASK_EVERY_EDIT).evaluate_tool_use("NotebookEdit", _OTHER_CELL)
+        assert d.outcome == Outcome.REQUIRE_APPROVAL
+        assert d.matching_rule_ids == ("ask_every_edit",)
+
+    def test_request_names_each_matching_rule_once(self):
+        # The rule on every tool matches when NotebookEdit is evaluated and
+        # again when Edit is.
+        engine = self._engine(
+            _ASK_REPORTS, _ASK_EVERY_EDIT, _ASK_EVERY_NOTEBOOK_EDIT, _ASK_EVERY_TOOL
+        )
+        d = engine.evaluate_tool_use("NotebookEdit", _REPORT_CELL)
+        assert d.outcome == Outcome.REQUIRE_APPROVAL
+        assert sorted(d.matching_rule_ids) == [
+            "ask_every_edit",
+            "ask_every_notebook_edit",
+            "ask_every_tool",
+            "ask_reports",
+        ]
+        assert d.severity == "high"
+
+    def test_read_only_task_refuses_it_by_the_rule_on_edit_and_names_the_file_rule(self):
+        d = self._engine(read_only=True).evaluate_tool_use(
+            "NotebookEdit", {"notebook_path": ".git/info/notes.ipynb", "new_source": "x = 1"}
+        )
+        assert d.outcome == Outcome.DENY
+        assert d.reason == "Hard-deny: read_only_forbid_edit, write_git_internals"
+
+
 # ---------------------------------------------------------------------------
 # Recent-decision cache integration
 # ---------------------------------------------------------------------------
@@ -1043,6 +1140,12 @@ class TestLoadTimeValidation:
                 'when { resource == Agent::Tool::"Edit" && context.file_path like "*.pem" };',
                 "file_path",
                 id="a rule for the Edit tool reads the file path",
+            ),
+            pytest.param(
+                "forbid (principal, action, resource) when "
+                '{ resource == Agent::Tool::"NotebookEdit" && context.file_path like "*.pem" };',
+                "file_path",
+                id="a rule for the NotebookEdit tool reads the file path",
             ),
             pytest.param(
                 'forbid (principal, action == Agent::Action::"write_file", resource) '

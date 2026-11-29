@@ -123,6 +123,14 @@ TOOL_GROUPS: dict[str, frozenset[str]] = {
     "file_write": frozenset({"Write", "Edit"}),
 }
 
+# The tools whose call the file rules (action write_file) and the write_path
+# scopes judge, with the argument that names the file.
+_FILE_PATH_ARG: dict[str, str] = {
+    "Write": "file_path",
+    "Edit": "file_path",
+    "NotebookEdit": "notebook_path",
+}
+
 # Location of built-in policy files. Resolved relative to this module so the
 # Docker image can ship them alongside src/.
 _POLICIES_DIR = Path(__file__).resolve().parent.parent / "policies"
@@ -323,8 +331,8 @@ class ApprovalAllowlist:
             # fnmatch semantics documented as Cedar-`like` superset (§5.5).
             if any(fnmatch(cmd, pat) for pat in self._bash_patterns):
                 return True
-        if tool_name in ("Write", "Edit"):
-            fp = tool_input.get("file_path", "")
+        if tool_name in _FILE_PATH_ARG:
+            fp = tool_input.get(_FILE_PATH_ARG[tool_name], "")
             if any(fnmatch(fp, pat) for pat in self._write_path_patterns):
                 return True
         return False
@@ -929,6 +937,7 @@ class PolicyEngine:
                 ("Read", {}),
                 ("Write", {"file_path": "probe"}),
                 ("Edit", {"file_path": "probe"}),
+                ("NotebookEdit", {"notebook_path": "probe"}),
                 ("Bash", {"command": "probe"}),
             ):
                 self._eval_for_tool(
@@ -1169,8 +1178,9 @@ class PolicyEngine:
     ) -> tuple[str, list[str]] | None:
         """Run every Cedar eval that applies to a given tool + input.
 
-        The evals are invoke_tool on the tool, then write_file with the path
-        for Write/Edit, then execute_bash with the command for Bash. Returns
+        The evals are invoke_tool on the tool (for NotebookEdit also on Edit),
+        then write_file with the path for Write/Edit/NotebookEdit, then
+        execute_bash with the command for Bash. Returns
         ``("deny", policy_ids)`` with the policies of every eval that denied,
         in order and without repeats, or None if no eval denied. The list is
         empty when one of the denying evals named no policy, whatever the
@@ -1201,10 +1211,13 @@ class PolicyEngine:
 
         # Check tool-type eval first (invoke_tool on the real tool sentinel).
         _run("invoke_tool", "Agent::Tool", tool_name, base_context)
+        # A NotebookEdit edits a file: the rules on the Edit tool hold for it.
+        if tool_name == "NotebookEdit":
+            _run("invoke_tool", "Agent::Tool", "Edit", base_context)
 
-        # Write/Edit: evaluate write_file with file_path in context.
-        if tool_name in ("Write", "Edit"):
-            file_path = tool_input.get("file_path", "")
+        # Write/Edit/NotebookEdit: evaluate write_file with the path in context.
+        if tool_name in _FILE_PATH_ARG:
+            file_path = tool_input.get(_FILE_PATH_ARG[tool_name], "")
             if file_path:
                 _run(
                     "write_file",
