@@ -210,7 +210,7 @@ REGION=us-east-1  # your deployment region
 node lib/bin/bgagent.js github set-token --region "$REGION" --stack-name backgroundagent-dev
 ```
 
-For a repository with a per-blueprint token secret (`credentials.githubTokenSecretArn` on the Blueprint), target that repo instead:
+Store this token in every case: the agent clones and pushes with it, and pre-flight checks access to the repository with it. For a repository whose record names a token secret of its own (`--token-secret-arn`, or `credentials.githubTokenSecretArn` on the Blueprint), that secret holds the token of the platform's own reads, checks and status comments for the repository. Store that token in addition:
 
 ```bash
 cd cli

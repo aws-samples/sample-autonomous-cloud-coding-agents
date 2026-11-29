@@ -45,7 +45,7 @@ Use AskUserQuestion to collect (only the repository is required — the rest fal
   below (`global.`) must match the deployment's `bedrockGeoRegion`; `bgagent repo
   onboard` rejects a mismatch at the CLI rather than letting the task fail at turn 0. If overriding, it must be a model **already granted to the runtime** (see "Model not yet wired into the runtime"), specified as a cross-Region **inference-profile ID** (e.g. `global.anthropic.claude-opus-5-5`), not a raw `anthropic.*` foundation-model ID.
 - **Max turns** — default 100 (range 1–500).
-- **Per-repo GitHub token** — only if this repo needs a different token than the platform default (provide its Secrets Manager ARN).
+- **Per-repo GitHub token** — only if the platform's own reads, checks and status comments of this repo need a different token than the platform default (provide its Secrets Manager ARN). The agent clones and pushes with the platform's token either way.
 - **Build and lint commands** — only if the repo does not build with `mise run build` / `mise run lint` (e.g. `npm run build && npm test`). Without its real build command, build-regression gating is off for the repo.
 
 > **Per-task cost limits aren't set here.** `max_budget` / `max_turns` *per task* are flags on `bgagent submit` (the `submit-task` skill), not repo-onboarding fields. Onboarding sets the per-repo **defaults** (`--max-turns`, `--max-budget`).
@@ -69,8 +69,8 @@ bgagent repo onboard <owner/repo>
 #   --build-command <command>          for a repo without mise, e.g. 'npm run build && npm test'
 #   --lint-command <command>           e.g. 'npm run lint'
 #   --system-prompt-file <path>        extra system prompt instructions (UTF-8 file, at most 64 KB)
-#   --cedar-policy-file <path>         Cedar rules, one tier per file; repeatable, the files given replace the stored rules
-#   --token-secret-arn <arn>           per-repo GitHub token (else platform default); its IAM needs a redeploy
+#   --cedar-policy-file <path>         Cedar rules, one tier per file; repeatable, the files given replace the stored rules (dropping a stored rule needs --allow-drop)
+#   --token-secret-arn <arn>           secret of the GitHub token for the platform's own reads and checks (the agent uses the platform's token); its IAM needs a redeploy
 #   --runtime-arn <arn>                override AgentCore runtime ARN (agentcore only); its IAM needs a redeploy
 #   --poll-interval <ms>               agent completion poll interval
 #   --unset <column>                   remove a setting, e.g. --unset max_budget_usd
@@ -123,7 +123,10 @@ custom egress domains. This **does** require editing the CDK app and redeploying
 3. Redeploy with the `deploy` skill: `bgagent setup` with the stack's current features (`DeploymentFeatures` output) and `--yes`. Setup shows the diff and refuses to delete data without the user's confirmation.
 
 A setting deleted from a definition stays in the row: to remove it, also run
-`bgagent repo onboard <owner/repo> --unset <column>`.
+`bgagent repo onboard <owner/repo> --unset <column>`. The lists of MCP servers and
+skills are the exception: a deploy removes them when the definition no longer declares
+them. A list of policy modules stays unless the definition declares it as `[]` or
+`--unset cedar_policy_modules` is run.
 
 > **Sample-repo shortcut:** the stack's AgentPlugins blueprint resolves its `repo` from
 > `BLUEPRINT_REPO` (env) → CDK context `blueprintRepo` → default `awslabs/agent-plugins`.
@@ -207,7 +210,7 @@ platform default, and treat "add model X" as a separate, later change.
 | `max_budget_usd` | Cost ceiling per task | Unlimited |
 | `memory_token_budget` | Token budget for the memory context loaded into the agent's prompt | 2000 |
 | `system_prompt_overrides` | Custom system instructions | None |
-| `github_token_secret_arn` | Repo-specific GitHub token | Platform default |
+| `github_token_secret_arn` | GitHub token secret for the platform's own reads, checks and status comments of the repo (the agent uses the platform's token) | Platform default |
 | `poll_interval_ms` | Completion polling frequency | 30000ms |
 
 The other seven settings (`build_command`, `lint_command`, `approval_gate_cap`, `cedar_policies` and the registry pins `mcp_servers`, `cedar_policy_modules`, `skills`) have flags too: see `bgagent repo onboard --help`.
@@ -217,7 +220,7 @@ Task-level parameters override per-repo defaults where one exists (`memory_token
 ## Common issues
 
 - **`REPO_NOT_ONBOARDED` / 422** — the repo isn't registered. Run `bgagent repo onboard <owner/repo>` (Path A). Confirm the `owner/repo` matches exactly what you pass to `bgagent submit --repo`.
-- **Preflight failure after onboarding** — the GitHub PAT lacks access to the new repo. Ensure the token has Contents (read/write) + Pull requests (read/write) on it, or onboard with a repo-specific `--token-secret-arn`.
+- **Preflight failure after onboarding** — the platform's GitHub PAT lacks access to the new repo. The agent clones and pushes with that token and pre-flight checks access with it, also when the repo has its own `--token-secret-arn`, which holds the token of the platform's own reads, checks and status comments. (A repo on its own AgentCore runtime, `--runtime-arn`, is the exception: there pre-flight checks access with the token of the repo's own secret.) Ensure the platform's token has Contents (read/write) + Pull requests (read/write) on the repo; `bgagent github set-token` stores a new one.
 - **400 "Invocation with on-demand throughput isn't supported"** — `model_id` is a raw foundation-model ID; use the inference-profile ID (e.g. `global.anthropic.claude-opus-5-5`).
 - **403 "not authorized to perform bedrock:InvokeModelWithResponseStream"** — the repo's model isn't wired into the runtime. See "Model not yet wired into the runtime."
 - **Model not available / "not available on your Bedrock deployment"** — account-level Bedrock access isn't enabled for that model/Region (separate from IAM); complete [model access](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html), then use an enabled inference-profile ID.

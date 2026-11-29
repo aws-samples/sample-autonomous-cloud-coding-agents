@@ -58,7 +58,7 @@ definitions.push({
     maxTurns: 150,                                    // default turn limit for this repo
     systemPromptOverrides: 'Extra instructions...',   // appended to the platform prompt
   },
-  credentials: { githubTokenSecretArn: '...' },       // per-repo GitHub token secret
+  credentials: { githubTokenSecretArn: '...' },       // token secret for the platform's own GitHub reads and checks
   pipeline: {
     pollIntervalMs: 5000,                             // poll interval awaiting completion
     buildCommand: 'npm run build && npm test',        // build/test verification (default: mise run build)
@@ -67,7 +67,9 @@ definitions.push({
 });
 ```
 
-If you use a custom runtime ARN or GitHub token secret (`--runtime-arn` and `--token-secret-arn`, or `compute.runtimeArn` and `credentials.githubTokenSecretArn`), pass the ARNs to `TaskOrchestrator` via `additionalRuntimeArns` and `additionalSecretArns` so the Lambda has IAM permission. See [Repo onboarding](/sample-autonomous-cloud-coding-agents/architecture/repo-onboarding) for the full model.
+A per-repo token secret (`--token-secret-arn`, or `credentials.githubTokenSecretArn`) holds the GitHub token of the platform's own reads, checks and status comments for the repository. On the compute backends the stack deploys, the agent clones and pushes with the platform's token.
+
+If you use a custom runtime ARN or GitHub token secret (`--runtime-arn` and `--token-secret-arn`, or `compute.runtimeArn` and `credentials.githubTokenSecretArn`), pass the ARNs to `TaskOrchestrator` via `additionalRuntimeArns` and `additionalSecretArns` so the Lambda has IAM permission. `FanOutConsumer`, whose function posts the status comments, has no such property: the function is granted the platform's GitHub token secret, and for a repository whose record names a token secret of its own it posts no status comment on GitHub unless its role can read that secret. See [Repo onboarding](/sample-autonomous-cloud-coding-agents/architecture/repo-onboarding) for the full model.
 
 #### Build-regression gating (important for non-mise repos)
 
@@ -75,7 +77,7 @@ Before opening a PR, the agent runs a **build** and **lint** command in its clou
 
 The command defaults to **`mise run build`** / **`mise run lint`**. A repo that uses [mise](https://mise.jdx.dev/) with `build` / `lint` tasks gets gating for free. A repo that uses npm, gradle, cargo, make, etc. **must set its build command** (and optionally its lint command) to its real command, with `bgagent repo onboard owner/repo --build-command 'npm run build && npm test'` (and `--lint-command`) or with `pipeline.buildCommand` (and `lintCommand`) in its Blueprint — otherwise the default `mise run build` finds no task, **build-regression gating is silently OFF, and a change that breaks the build still reports success**. When that happens the agent surfaces a `⚠️ Build-regression gating is OFF` warning on the PR so the gap is visible, but the fix is to configure the command. For #247 orchestration this matters doubly: dependent sub-issues stack onto a predecessor's branch, so an unverified broken predecessor propagates downstream.
 
-Redeploy after changing Blueprints: `mise //cdk:deploy`. A redeploy writes the overrides a definition declares. It does not clear one that was deleted from the definition: see [Removing a per-repo override](/sample-autonomous-cloud-coding-agents/customizing/per-repo-overrides#removing-a-per-repo-override).
+Redeploy after changing Blueprints: `mise //cdk:deploy`. A redeploy writes the overrides a definition declares. It does not clear one that was deleted from the definition, except the lists of MCP servers and skills, which it removes when the definition lists none: see [Removing a per-repo override](/sample-autonomous-cloud-coding-agents/customizing/per-repo-overrides#removing-a-per-repo-override).
 
 ### Stack decomposition and synthesis budgets
 
