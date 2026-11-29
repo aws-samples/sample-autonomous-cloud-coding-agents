@@ -47,9 +47,9 @@ flowchart TB
 |------|----------------|
 | `task.pipeline` | Root span: end-to-end task execution |
 | `task.context_hydration` | GitHub issue fetch + prompt assembly |
-| `task.repo_setup` | Clone, branch, mise install, initial build |
+| `task.repo_setup` | Clone, branch, mise install, initial build (clone and branch only for a workflow that leaves the repository optional) |
 | `task.agent_execution` | Claude Agent SDK invocation |
-| `task.post_hooks` | Safety-net commit, build/lint verification, PR creation |
+| `task.post_hooks` | Safety-net commit, build/lint verification, PR creation; for a task with a repository that delivers an artifact, the delivery of the answer instead |
 
 Root span attributes (`task.id`, `repo.url`, `agent.model`, `agent.cost_usd`, `build.passed`, `pr.url`, etc.) enable CloudWatch querying and filtering.
 
@@ -233,7 +233,7 @@ Every finished task has exactly one outcome:
 |---------|-------------|------|
 | `verified_pr` | Verified pull request | Asked for a new pull request, `COMPLETED`, has a pull request (`pr_url`), and `build_passed` is true |
 | `unverified_pr` | Pull request without a passed build | Asked for a new pull request, `COMPLETED`, has a pull request, and `build_passed` is false (the build was already failing before the change and still fails) or absent (the build command could not run, which is always the case in a repository that has neither a build command in its blueprint nor a `mise run build` task) |
-| `no_new_pr` | Finished, no new pull request | Every other `COMPLETED` task: one that asked for a new pull request and stopped to ask a question instead, a follow-up on a pull request, a review, a restack, a task without a repository, an integration task |
+| `no_new_pr` | Finished, no new pull request | Every other `COMPLETED` task: one that asked for a new pull request and stopped to ask a question instead, a follow-up on a pull request, a review, a restack, a task that delivers an artifact, an integration task |
 | `failed` | Failed | `FAILED`. This includes a change that broke a passing build, whose pull request stays on the record, and a task that never started |
 | `cancelled` | Cancelled | `CANCELLED` |
 | `timed_out` | Ran out of time | `TIMED_OUT` |

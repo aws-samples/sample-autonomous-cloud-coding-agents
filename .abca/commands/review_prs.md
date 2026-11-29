@@ -30,15 +30,15 @@ cannot be — executed by ABCA's headless agent runtime.** The distinction matte
 core tool, `Workflow`, is unavailable to headless tasks by construction:
 
 - The runtime hard-blocks `Workflow` via a **deny-list**, which is the load-bearing mechanism.
-  `agent/src/runner.py` passes `disallowed_tools=_DISALLOWED_TOOLS` (`= ["Workflow", "Task", "Agent",
-  "Monitor", "SendMessage", "CronCreate", "CronDelete", "CronList"]`) to `ClaudeAgentOptions` — the
-  incident-driven hardening after a repo-less task launched a detached background `Workflow` and
-  finalized on a placeholder. This is the *only* thing that removes the tool from the surface: the
-  runtime runs under `permission_mode="bypassPermissions"`, so a tool that is merely **absent from
-  the `allowed_tools` auto-approve list is auto-*allowed*, not blocked** (runner.py is emphatic:
-  "`disallowed_tools` is the only hard lock … do not rely on this allow-list, nor on Cedar, to remove
-  a tool from the surface" — Cedar PreToolUse default-permits on no-match). So the guarantee rests on
-  `disallowed_tools`, not on `Workflow` being off the allow-list. Interactive Claude Code / Cursor
+  `agent/src/runner.py` passes `disallowed_tools=_resolve_disallowed_tools(allowed_tools)` to
+  `ClaudeAgentOptions`. That list is the constant `_DISALLOWED_TOOLS`, which names `Workflow`, for
+  every task — the incident-driven hardening after a repo-less task launched a detached background
+  `Workflow` and finalized on a placeholder — plus each of `Bash`, `Write` and `Edit` that the
+  task's workflow tool list (`allowed_tools`) does not name, and `NotebookEdit` along with `Edit`.
+  Those four are the only tools the runtime withholds on account of a workflow's tool list: the
+  runtime runs under `permission_mode="bypassPermissions"`, and to the SDK `allowed_tools` is an
+  auto-approve list (Cedar PreToolUse default-permits on no-match). So the guarantee rests on
+  `_DISALLOWED_TOOLS`, not on `Workflow` being off the allow-list. Interactive Claude Code / Cursor
   sessions are not gated this way, so `Workflow` is available there — which is where this command runs.
 - The runtime loads project `.claude/` config only when a repo is cloned:
   `_resolve_setting_sources(config)` returns `["project"]` when `config.repo_url` is set and `[]`

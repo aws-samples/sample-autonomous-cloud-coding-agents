@@ -68,7 +68,7 @@ A token can read a repository and still be refused every push. A classic PAT wit
 | The organization enforces SAML single sign-on, or an IP allow list | `GitHub organization policy blocks pushes to <repo>`, naming the policy and its fix |
 | No answer: GitHub or the network down after retries, or no reply within 120 s | `BLOCKED[dependency_unreachable]`, retryable |
 
-The dry run sends no ref update, so the remote is not changed. It checks write access only: branch rules and push protection are evaluated on a real push. Tasks that never push skip the check: read-only workflows (`coding/pr-review-v1`) and repository-bound workflows that deliver an artifact instead of a PR.
+The dry run sends no ref update, so the remote is not changed. It checks write access only: branch rules and push protection are evaluated on a real push. Tasks that never push skip the check: read-only workflows (`coding/pr-review-v1`) and workflows whose primary outcome is an artifact, which deliver an answer instead of a PR (a `default/agent-v1` or `knowledge/web-research-v1` task whose request names a repository among them).
 
 Setup also makes every push from the clone use the task's token over HTTPS. It pins the push URL to `https://github.com/<owner>/<repo>.git`, which git's `pushInsteadOf` rules do not rewrite, and stops with an error if an `insteadOf` rule in the machine's git configuration still would. It clears the `github.com` credential helpers the clone would inherit (a saved GitHub login, for instance) before adding `gh`; helpers for other hosts keep working. Tasks whose workflow only looks up an existing pull request (`ensure_pr` with the `resolve` strategy) skip the check, as they never push.
 
@@ -131,7 +131,7 @@ The `run.sh` script overrides the container's default CMD to run `python /app/sr
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `GITHUB_TOKEN` | Yes | | Fine-grained PAT (see permissions above) |
+| `GITHUB_TOKEN` | Yes | | Fine-grained PAT (see permissions above). `run.sh` stops without it; the agent needs it for a task with a repository, and a task without one is given no GitHub token |
 | `AWS_REGION` | Yes | | AWS region for Bedrock (e.g., `us-east-1`) |
 | `AWS_ACCESS_KEY_ID` | Conditional† | | Explicit keys, if you are not using CLI-based resolution |
 | `AWS_SECRET_ACCESS_KEY` | Conditional† | | Explicit keys, if you are not using CLI-based resolution |
@@ -229,6 +229,8 @@ Request payload (representative fields — the API orchestrator sends a fuller o
 - Optional platform fields (when using the full stack) include `hydrated_context`, `system_prompt_overrides`, `prompt_version`, and `memory_id`.
 
 All fields in `input` fall back to container environment variables when omitted. Secrets like `GITHUB_TOKEN` should be set as runtime environment variables via the CDK stack — not sent in the payload, since AgentCore logs the full request payload in plain text.
+
+A task without a repository is given no GitHub token: `github_token` and `GITHUB_TOKEN` are not used for it, and its agent runs without `GITHUB_TOKEN` and `GH_TOKEN`.
 
 Immediate response (acceptance):
 
@@ -411,10 +413,12 @@ The agent pipeline (shared by both modes). Behavior varies by task type (`new_ta
    - Understands the codebase
    - **`new_task`**: Makes changes, runs tests and linters, commits and pushes after each unit of work, creates a pull request
    - **`pr_iteration`**: Reads review feedback, addresses it with focused changes, commits and pushes, posts a summary comment on the PR
-   - **`pr_review`**: Analyzes changes read-only (no `Write` or `Edit` tools available), composes structured review findings, posts a batch review via the GitHub Reviews API
+   - **`pr_review`**: Analyzes changes read-only (no `Write`, `Edit` or `NotebookEdit` tools available), composes structured review findings, posts a batch review via the GitHub Reviews API
 6. **Deterministic post-hooks** — verifies `mise run build` and `mise run lint`, ensures a PR exists (creates one if the agent did not). For `pr_review`, build status is informational only and the commit/push steps are skipped.
 7. **Status resolution** — `_resolve_overall_task_status()` maps the agent outcome (success/end_turn/error/unknown) and build gate into a final task status. `agent_status=unknown` (SDK stream ended without a ResultMessage) always fails — success is never inferred from PR or build alone. If a post-hook raises after the agent ran, `_chain_prior_agent_error()` preserves the agent-layer error so it is not masked by the later exception.
 8. **Metrics** — returns duration, disk usage, turn count, cost, and PR URL
+
+A task of `default/agent-v1` or `knowledge/web-research-v1` has none of the tools `Bash`, `Write`, `Edit` and `NotebookEdit`, and its final message is delivered as the task's artifact. Without a repository it runs no pre-hook and no post-hook, and it is given no GitHub token. When its request names a repository, the pre-hooks (step 4) clone it, create the branch and configure git auth, and run no `mise` command; the GitHub token is not in the agent's environment after the clone; and the post-hooks (step 6) deliver the answer: nothing is committed, built or opened as a pull request.
 
 ### Commit trailers
 
@@ -506,8 +510,8 @@ agent/
 │       ├── new_task.py  Workflow fragment for coding/new-task-v1 (create branch, implement, open PR)
 │       ├── pr_iteration.py  Workflow fragment for coding/pr-iteration-v1 (read feedback, address, push)
 │       ├── pr_review.py     Workflow fragment for coding/pr-review-v1 (read-only analysis, structured review comments)
-│       ├── default_agent.py Repo-less prompt for default/agent-v1 (no git/branch/PR; deliverable is the final message)
-│       └── web_research.py  Repo-less research prompt for knowledge/web-research-v1 (WebFetch sourcing, structured cited answer)
+│       ├── default_agent.py Prompt for default/agent-v1, with or without a repository (no branch/PR; deliverable is the final message)
+│       └── web_research.py  Research prompt for knowledge/web-research-v1, with or without a repository (WebFetch sourcing, structured cited answer)
 ├── scripts/diagnostics/ Optional ops diagnostics (not bundled in the production image)
 │   ├── test_sdk_smoke.py        Minimal SDK smoke test (ClaudeSDKClient → CLI → Bedrock)
 │   └── test_subprocess_threading.py  Subprocess-in-background-thread verification

@@ -2,12 +2,13 @@
 # mutating it. Selected via workflow_ref (pr_review → coding/pr-review-v1).
 #
 # read_only:true with Write/Edit dropped from allowed_tools (validator rule 6 —
-# read-only tier may not grant mutating tools). Read-only is enforced by Cedar
-# `context.read_only == true` (hard-deny read_only_forbid_write/edit) AND by the
-# trimmed allowed_tools — defense in depth. It resolves the existing PR URL
+# read-only tier may not grant mutating tools). With read_only:true, Write,
+# Edit and NotebookEdit are withheld from the session, and the hard rules
+# read_only_forbid_write and read_only_forbid_edit refuse a call of them
+# (Cedar `context.read_only == true`). It resolves the existing PR URL
 # without pushing via ensure_pr(strategy: resolve); the post_review step is not
 # used. The Cedar principal is the id-derived audit identity "pr_review" —
-# enforcement keys off context.read_only, not the principal.
+# the two hard rules key off context.read_only, not the principal.
 id: coding/pr-review-v1
 version: 1.0.0
 domain: coding
