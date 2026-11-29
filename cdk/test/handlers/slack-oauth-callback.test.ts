@@ -118,6 +118,17 @@ describe('slack-oauth-callback handler', () => {
     expect(result.body).toContain('invalid_code');
   });
 
+  test('escapes the error text of a rejected exchange in the page', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: () => Promise.resolve({ ok: false, error: '<em>"invalid" & expired</em>' }),
+    });
+    const result = await handler(makeEvent('badcode'));
+    expect(result.statusCode).toBe(400);
+    expect(result.body).toContain('Slack authorization failed: &lt;em&gt;&quot;invalid&quot; &amp; expired&lt;/em&gt;');
+    expect(result.body).not.toContain('<em>');
+  });
+
   test('uses credentials stored since the previous callback', async () => {
     // The operator pasted a wrong client secret, saw the install fail, stored
     // the right values and opened the install link again. The same warm
