@@ -18,6 +18,7 @@
  */
 
 import type { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
+import { isKnownAbcaComment } from '../../../src/handlers/shared/comment-trigger';
 import { logger } from '../../../src/handlers/shared/logger';
 import {
   appendAdvisorySection,
@@ -146,5 +147,22 @@ describe('buildCreateTaskFailureMessage', () => {
       "❌ ABCA couldn't create this task (status 500). Check the ABCA admin logs for details."],
   ])('%s', (_case, status, raw, hint, expected) => {
     expect(buildCreateTaskFailureMessage(status, raw, hint)).toBe(expected);
+  });
+
+  test('a budget refusal is one fixed sentence, without the amounts or the team id of the response', () => {
+    const ofATeam = body("The monthly budget for team 'platform-eng' is exhausted ($250.00 of $250.00). New tasks are disabled until the next UTC month.");
+    const ofTheUser = body('Your monthly budget is exhausted ($10.00 of $10.00). New tasks are disabled until the next UTC month.');
+
+    const message = buildCreateTaskFailureMessage(429, ofATeam);
+
+    expect(message).toBe(
+      "❌ ABCA couldn't start this task: your monthly budget, or a monthly budget of your team, is used up. "
+      + "`bgagent budget status --me` shows your own budget, and an administrator knows a team's. New tasks start again next month (UTC).",
+    );
+    expect(message).not.toMatch(/\$|platform-eng/);
+    // The user's own budget and a caller's retry hint give the same sentence: the kind is not read out of the response.
+    expect(buildCreateTaskFailureMessage(429, ofTheUser, 'Please re-comment in a few minutes.')).toBe(message);
+    // The Jira comment trigger takes the sentence for one of the platform's own comments.
+    expect(isKnownAbcaComment(message)).toBe(true);
   });
 });

@@ -30,6 +30,10 @@ import { emitWebhookScreeningFailedMetric } from './webhook-screening-metric';
  * blocked by content policy") and add a per-status prefix so the user can tell
  * a guardrail block from a 503 from a validation error.
  *
+ * A 429 is the exception: createTaskCore answers it only when a monthly budget refuses
+ * the task, and the comment is then one fixed sentence. The amounts and a team's id
+ * stay in the answer to the caller's own API request.
+ *
  * Falls back to a generic message if the body fails to parse — best-effort, never throws.
  */
 export function buildCreateTaskFailureMessage(
@@ -37,6 +41,11 @@ export function buildCreateTaskFailureMessage(
   rawBody: string,
   retryHint = 'Please re-apply the trigger label in a few minutes.',
 ): string {
+  if (statusCode === 429) {
+    return "❌ ABCA couldn't start this task: your monthly budget, or a monthly budget of your team, is used up. "
+      + "`bgagent budget status --me` shows your own budget, and an administrator knows a team's. New tasks start again next month (UTC).";
+  }
+
   let detail = '';
   try {
     if (rawBody) {
