@@ -355,6 +355,9 @@ _NO_CLARIFICATION_WORKFLOW_IDS = frozenset(
 # ``bypassPermissions`` they are simply allowed. ``disallowed_tools`` is the
 # only hard lock (it removes the tool from the model's context even under
 # bypass), so the block must live there, not in the allow-list.
+# ``_resolve_disallowed_tools`` extends this list, per task, with those of
+# ``Bash``, ``Write``, ``Edit`` and ``NotebookEdit`` that the task's tool list
+# withholds.
 # ``Workflow`` (background multi-agent orchestration) is the one that bit us;
 # ``Task``/``Agent`` are the sub-agent spawners (name varies by CLI version, so
 # block both); ``Monitor`` streams a background command's output mid-turn;
@@ -382,30 +385,53 @@ _DISALLOWED_TOOLS = [
 ]
 
 
+def _tool_of(entry: str) -> str:
+    """The tool a tool-list entry names: ``Bash`` for ``Bash`` and for ``Bash(git status:*)``."""
+    return entry.split("(", 1)[0]
+
+
 def _resolve_allowed_tools(config: TaskConfig) -> list[str]:
     """Resolve the SDK ``allowed_tools`` (auto-approve) list for a task.
 
     - The resolved workflow's ``agent_config.allowed_tools`` (threaded onto
       ``config.allowed_tools``) is passed to the SDK verbatim. An empty list —
-      legacy/batch callers that never resolved a workflow — falls back to the
-      built-in full surface.
-    - ``Write``/``Edit`` are dropped whenever ``config.read_only`` is true.
+      a workflow file whose list is empty, or a config built without a
+      workflow — falls back to the built-in full surface.
+    - ``Write``/``Edit`` entries are dropped whenever ``config.read_only`` is true.
 
-    IMPORTANT: this list only governs auto-approval, NOT the reachable surface.
-    Per the Agent SDK, a tool omitted here is not blocked — it falls through to
+    IMPORTANT: to the SDK this list only governs auto-approval, NOT the reachable
+    surface: a tool omitted here is not blocked — it falls through to
     ``permission_mode`` (``bypassPermissions`` ⇒ allowed). The actual surface
-    lock is ``_DISALLOWED_TOOLS`` passed to ``disallowed_tools``. NOTE the Cedar
-    PreToolUse hooks are NOT a backstop for an unknown tool name: the engine
-    default-permits on no-match (``policy.py``), so it only denies the specific
-    actions it has ``forbid`` rules for (e.g. Write/Edit under read_only) —
-    ``Workflow``/``Task``/``Agent`` match nothing and would be allowed. So
-    ``disallowed_tools`` is the ONLY thing keeping them out; do not rely on this
-    allow-list, nor on Cedar, to remove a tool from the surface.
+    lock is ``disallowed_tools``, built by ``_resolve_disallowed_tools``:
+    ``_DISALLOWED_TOOLS`` for every task, plus each of ``Bash``, ``Write`` and
+    ``Edit`` that this list does not name, and ``NotebookEdit`` along with
+    ``Edit``. NOTE the Cedar PreToolUse hooks are NOT a backstop for an unknown
+    tool name: the engine default-permits on no-match (``policy.py``), so it
+    only denies the specific actions it has ``forbid`` rules for (e.g.
+    Write/Edit under read_only) — ``Workflow``/``Task``/``Agent`` match nothing
+    and would be allowed. So ``disallowed_tools`` is the ONLY thing keeping them
+    out; do not rely on this allow-list, nor on Cedar, to remove any other tool
+    from the surface.
     """
     tools = list(config.allowed_tools) if config.allowed_tools else list(_FULL_TOOL_SURFACE)
     if config.read_only:
-        tools = [t for t in tools if t not in _WRITE_TOOLS]
+        tools = [t for t in tools if _tool_of(t) not in _WRITE_TOOLS]
     return tools
+
+
+def _resolve_disallowed_tools(allowed_tools: list[str]) -> list[str]:
+    """Resolve the SDK ``disallowed_tools`` list for a task: what its session is not given.
+
+    ``_DISALLOWED_TOOLS``, plus each of ``Bash``, ``Write`` and ``Edit`` that
+    ``allowed_tools`` (the list ``_resolve_allowed_tools`` returned) does not
+    name, plus ``NotebookEdit`` when ``Edit`` is not named: ``NotebookEdit``
+    goes with ``Edit``, and an entry of its own does not keep it.
+    """
+    named = {_tool_of(entry) for entry in allowed_tools}
+    withheld = [tool for tool in ("Bash", "Write", "Edit") if tool not in named]
+    if "Edit" in withheld:
+        withheld.append("NotebookEdit")
+    return [*_DISALLOWED_TOOLS, *withheld]
 
 
 def _resolve_setting_sources(config: TaskConfig) -> list[Literal["user", "project", "local"]]:
@@ -610,8 +636,10 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
         # Hard surface lock (NOT allowed_tools — that is auto-approve only). Keeps
         # off-session/defer vectors out of the model's context even under
         # bypassPermissions, so a one-shot headless task cannot launch detached
-        # work it has no supervisor to await. See _DISALLOWED_TOOLS.
-        disallowed_tools=list(_DISALLOWED_TOOLS),
+        # work it has no supervisor to await, and keeps out those of Bash, Write,
+        # Edit and NotebookEdit that the task's tool list withholds. See
+        # _resolve_disallowed_tools.
+        disallowed_tools=_resolve_disallowed_tools(allowed_tools),
         permission_mode="bypassPermissions",
         cwd=cwd,
         max_turns=config.max_turns,

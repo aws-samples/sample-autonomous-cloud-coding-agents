@@ -13,6 +13,7 @@ import asyncio
 import gzip
 import json
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -22,6 +23,7 @@ import pytest
 
 import runner
 from clarification_tool import CLARIFICATION_SERVER_NAME, CLARIFICATION_TOOL_NAME
+from config import build_config
 from gateway_tools import GATEWAY_SERVER_NAME, GATEWAY_URL_ENV
 from models import AgentResult, TaskConfig, TokenUsage
 from runner import (
@@ -32,6 +34,7 @@ from runner import (
     _log_claude_cli_version,
     _register_gateway_server,
     _resolve_allowed_tools,
+    _resolve_disallowed_tools,
     _resolve_setting_sources,
     _setup_agent_env,
     _setup_bedrock_cost_attribution,
@@ -426,16 +429,63 @@ class TestResolveAllowedTools:
         config = _config(allowed_tools=["Bash", "Read", "Write", "Edit"], read_only=True)
         assert _resolve_allowed_tools(config) == ["Bash", "Read"]
 
+    def test_read_only_drops_write_and_edit_entries_that_carry_a_specifier(self):
+        # ``Edit(docs/**)`` names Edit as ``Edit`` does.
+        tools = ["Bash", "Read", "Write(docs/**)", "Edit(docs/**)"]
+        config = _config(allowed_tools=tools, read_only=True)
+        assert _resolve_allowed_tools(config) == ["Bash", "Read"]
+
     def test_read_leaning_default_lane_keeps_its_restricted_list(self):
         # default/agent-v1 and web-research-v1 declare [Read, Glob, Grep,
         # WebFetch] and are read_only:false — Cedar's read_only rules do NOT
-        # fire, so the tool list is the ONLY thing keeping Write/Bash off the
-        # lane. Verify the restricted list survives intact (no fallback widening).
+        # fire. Verify the restricted list survives intact (no fallback
+        # widening): _resolve_disallowed_tools reads it to withhold Bash, Write,
+        # Edit and NotebookEdit.
         restricted = ["Read", "Glob", "Grep", "WebFetch"]
         config = _config(allowed_tools=list(restricted), read_only=False)
         assert _resolve_allowed_tools(config) == restricted
         assert "Bash" not in _resolve_allowed_tools(config)
         assert "Write" not in _resolve_allowed_tools(config)
+
+
+class TestResolveDisallowedTools:
+    """A task's tool list decides which of ``Bash``, ``Write``, ``Edit`` and
+    ``NotebookEdit`` its session is given: the SDK is told to withhold each of
+    the first three that the list does not name, and ``NotebookEdit`` along with
+    ``Edit``. The tools of ``_DISALLOWED_TOOLS`` are withheld from every task."""
+
+    @pytest.mark.parametrize(
+        ("tools", "withheld"),
+        [
+            pytest.param(list(_FULL_TOOL_SURFACE), [], id="full list"),
+            pytest.param(
+                ["Read", "Glob", "Grep", "WebFetch"],
+                ["Bash", "Write", "Edit", "NotebookEdit"],
+                id="none of the three named",
+            ),
+            pytest.param(["Bash", "Read"], ["Write", "Edit", "NotebookEdit"], id="Bash only"),
+            pytest.param(["Read", "Write", "Edit"], ["Bash"], id="no Bash"),
+            pytest.param(
+                ["Bash(git status:*)", "Write(docs/**)", "Edit(docs/**)"],
+                [],
+                id="an entry with a specifier names its tool",
+            ),
+            pytest.param(
+                ["BashOutput", "Write", "Edit"],
+                ["Bash"],
+                id="a longer name is another tool",
+            ),
+            pytest.param(
+                ["Bash", "Write", "NotebookEdit"],
+                ["Edit", "NotebookEdit"],
+                id="NotebookEdit goes with Edit",
+            ),
+        ],
+    )
+    def test_withholds_bash_write_and_edit_where_not_named_and_notebookedit_with_edit(
+        self, tools, withheld
+    ):
+        assert _resolve_disallowed_tools(tools) == [*_DISALLOWED_TOOLS, *withheld]
 
 
 class TestBedrockCostAttribution:
@@ -894,8 +944,8 @@ class TestOptionsOfTheSdkClient:
         run = _run_agent(monkeypatch, _result(), config=config, cwd="/w")
 
         options = run.options
-        # The one hard lock on the tools that leave work running after the
-        # session: under bypassPermissions ``allowed_tools`` restricts nothing.
+        # No tool list on the config, so the full one applies: only the tools
+        # that leave work running after the session are withheld.
         assert options.disallowed_tools == _DISALLOWED_TOOLS
         # Cedar policy, output screening, cancellation and nudges all run as hooks.
         assert options.hooks is run.hooks
@@ -911,7 +961,47 @@ class TestOptionsOfTheSdkClient:
         options = _run_agent(monkeypatch, _result(), config=config).options
 
         assert options.allowed_tools == ["Bash", "Read"]
+        # Bash, which the list names, is not among the withheld tools.
+        assert options.disallowed_tools == [*_DISALLOWED_TOOLS, "Write", "Edit", "NotebookEdit"]
         assert options.mcp_servers == {}
+
+    def test_tool_list_without_bash_write_and_edit_withholds_them_and_notebookedit(
+        self, monkeypatch
+    ):
+        config = _config(allowed_tools=["Read", "Glob", "Grep", "WebFetch"])
+        options = _run_agent(monkeypatch, _result(), config=config).options
+
+        withheld = ["Bash", "Write", "Edit", "NotebookEdit"]
+        assert options.disallowed_tools == [*_DISALLOWED_TOOLS, *withheld]
+
+    def test_each_shipped_workflow_withholds_the_tools_pinned_here(self, monkeypatch):
+        # Every workflow file of the image, through the config a task of it runs
+        # with: a new file or a changed tool list has to be entered below.
+        root = Path(__file__).resolve().parents[1] / "workflows"
+        withheld = {}
+        for path in sorted(root.rglob("*.yaml")):
+            workflow_id = str(path.relative_to(root).with_suffix(""))
+            config = build_config(
+                repo_url="owner/repo",
+                task_description="task",
+                pr_number="1",
+                github_token="ghp_test",
+                aws_region="us-east-1",
+                resolved_workflow={"id": workflow_id, "version": "1.0.0"},
+            )
+            options = _run_agent(monkeypatch, _result(), config=config).options
+            withheld[workflow_id] = [
+                tool for tool in options.disallowed_tools if tool not in _DISALLOWED_TOOLS
+            ]
+
+        assert withheld == {
+            "coding/new-task-v1": [],
+            "coding/pr-iteration-v1": [],
+            "coding/pr-review-v1": ["Write", "Edit", "NotebookEdit"],
+            "coding/restack-v1": [],
+            "default/agent-v1": ["Bash", "Write", "Edit", "NotebookEdit"],
+            "knowledge/web-research-v1": ["Bash", "Write", "Edit", "NotebookEdit"],
+        }
 
 
 class TestCleanResult:
