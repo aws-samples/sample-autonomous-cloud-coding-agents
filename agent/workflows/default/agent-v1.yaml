@@ -12,7 +12,7 @@
 # (read_only:false) so any future tool addition stays HITL-gated.
 #
 # Delivery is ``s3_and_comment`` (primary outcome ``artifact``): the S3 upload to
-# artifacts/{task_id}/ is the always-retrievable deliverable (the default often
+# artifacts/{task_id}/ is the deliverable, kept for 7 days (the default often
 # runs for api-origin tasks that have no notification channel), while the comment
 # milestone is rendered by the channel fan-out when one IS present.
 #

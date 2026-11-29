@@ -399,7 +399,7 @@ class TestRepoLessPipeline:
         mock_setup_repo.assert_not_called()
         assert result["pr_url"] is None
         # default/agent-v1 delivers via `s3_and_comment`: the agent's result text
-        # is uploaded to artifacts/{task_id}/ (always retrievable) and a comment
+        # is uploaded to artifacts/{task_id}/ (kept for 7 days) and a comment
         # milestone is recorded. Task succeeds with the artifact URI set.
         assert result["status"] == "success"
         assert result["artifact_uri"] == "s3://artifacts-bkt/artifacts/repoless-1/result.md"
