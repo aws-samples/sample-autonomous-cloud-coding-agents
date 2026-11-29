@@ -70,9 +70,10 @@ export async function lookupLinearPlatformUser(
  * agent session) so they admit exactly the same issues.
  *
  *  - ``mapped`` — an active mapping. ``ownerVerified`` is ``false`` for a row
- *    written before the owning workspace was recorded: allowed for now (rejecting
- *    it would break working installs on deploy; ``bgagent linear onboard-project``
- *    records the owner and ``bgagent platform doctor`` reports what is left).
+ *    written before the owning workspace was recorded: the callers serve it while
+ *    one workspace is active and refuse it when more are (``bgagent linear
+ *    onboard-project`` records the owner and ``bgagent platform doctor`` reports
+ *    what is left).
  *  - ``foreign`` — the mapping belongs to ANOTHER workspace. The mapping table is
  *    keyed on the project id alone and that id arrives in the request body, so
  *    without this check naming another workspace's project would steer a task at

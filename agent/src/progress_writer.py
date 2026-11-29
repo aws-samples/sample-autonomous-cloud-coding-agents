@@ -924,8 +924,9 @@ class _ProgressWriter:
           histogram. When absent (legacy caller), the metric emit is
           skipped + a ``METRICS_SCHEMA_MISMATCH`` counter fires, rather
           than polluting percentile widgets with zero-valued samples.
-        - ``matching_rule_ids`` — rule ids that matched at gate-fire
-          time, propagated from the approval row's
+        - ``matching_rule_ids`` — ids of the soft rules that gated the
+          call at gate-fire time (matched, and approved by no ``rule:``
+          scope), propagated from the approval row's
           ``matching_rule_ids``. Used by the publisher Lambda to emit
           ``TimedOutEffectiveTimeout`` with a ``rule_id`` dimension
           (normalized against an allowlist so unknown rules collapse

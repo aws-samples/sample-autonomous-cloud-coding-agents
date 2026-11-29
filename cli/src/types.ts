@@ -891,7 +891,8 @@ export interface PendingApprovalSummary {
   readonly created_at: string;
   readonly timeout_s: number;
   readonly expires_at: string;
-  /** Cedar rule ids that matched this request — shown by
+  /** Ids of the soft rules that gate this request: the rules the call
+   *  matched that no ``rule:`` scope had approved. Shown by
    *  ``bgagent pending`` so users can see which rule fired without
    *  spelunking TaskEventsTable. */
   readonly matching_rule_ids: readonly string[];
