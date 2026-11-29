@@ -29,6 +29,7 @@ import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import { NagSuppressions } from 'cdk-nag';
 import { Construct } from 'constructs';
+import { LINEAR_OAUTH_REFRESH_ENV } from '../handlers/shared/linear-oauth-resolver';
 import { FeedbackTracker, grantTrackerFeedback, integrationTable, secretArnPattern, webhookDedupTable } from './integration-parts';
 import { LinearIdentityVault } from './linear-identity-vault';
 import { ComponentUaAspect } from './solution-ua-aspect';
@@ -600,6 +601,9 @@ export class LinearIntegration extends Construct implements FeedbackTracker {
     grantTrackerFeedback(
       fn, this.workspaceRegistryTable, 'LINEAR_WORKSPACE_REGISTRY_TABLE_NAME', 'bgagent-linear-oauth-*', options.writeBack,
     );
+    // A function without the write could not store the refresh token that a refresh returns,
+    // so the resolver refreshes nothing there and uses the stored token.
+    if (!options.writeBack) fn.addEnvironment(LINEAR_OAUTH_REFRESH_ENV, 'off');
   }
 }
 

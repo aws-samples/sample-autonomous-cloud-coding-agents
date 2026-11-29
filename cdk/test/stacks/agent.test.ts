@@ -1109,6 +1109,19 @@ describe('AgentStack', () => {
     ]);
   });
 
+  test('only the functions that resolve a Linear token without the write on its secret are told not to refresh it', () => {
+    // grantFeedback sets the variable where it leaves the write out, and Linear's resolver reads it:
+    // none of the four holders of the write in the test above is among these.
+    const told = Object.fromEntries([template, ...nestedStacks.map(nested => nested.template)]
+      .flatMap(each => Object.entries(each.findResources('AWS::Lambda::Function')))
+      .map(([id, fn]) => [id.replace(/[0-9A-F]{8}$/, ''), fn.Properties.Environment?.Variables?.LINEAR_OAUTH_REFRESH])
+      .filter(([, refresh]) => refresh !== undefined));
+
+    expect(told).toEqual({
+      IterationHeartbeatSweepFn: 'off', OrchestrationReconcilerReconcilerFn: 'off', StrandedOrchestrationReconcilerReconcilerFn: 'off',
+    });
+  });
+
   test('the stranded-orchestration sweep gets the registries its panel refresh needs', () => {
     // It shares refreshPanelAndSettle with the live reconciler; without a
     // registry that feedback no-ops and a recovered epic's panel stays stale.

@@ -191,12 +191,17 @@ describe.each([
   [
     'LinearIntegration', LinearIntegration, 'LinearIssueIndex',
     'LINEAR_WORKSPACE_REGISTRY_TABLE_NAME', 'LinearIntegrationWorkspaceRegistryTableC954A5BC', 'bgagent-linear-oauth-*',
+    // Linear's resolver refreshes a token only in a function that can store the rotated one.
+    { LINEAR_OAUTH_REFRESH: 'off' },
   ],
   [
     'JiraIntegration', JiraIntegration, 'JiraIssueIndex',
     'JIRA_WORKSPACE_REGISTRY_TABLE_NAME', 'JiraIntegrationWorkspaceRegistryTableFF87F094', 'bgagent-jira-oauth-*',
+    {},
   ],
-] as const)('%s as a FeedbackTracker', (id, Integration, issueIndexName, registryEnvironmentName, registryLogicalId, oauthSecretNamePattern) => {
+] as const)('%s as a FeedbackTracker', (
+  id, Integration, issueIndexName, registryEnvironmentName, registryLogicalId, oauthSecretNamePattern, withoutWriteBack,
+) => {
   let tracker: LinearIntegration | JiraIntegration;
   let template: Template;
 
@@ -226,13 +231,15 @@ describe.each([
     expect(tracker.issueIndexName).toBe(issueIndexName);
   });
 
-  test.each<[string, string | string[]]>([
-    ['WriteBack', ['secretsmanager:GetSecretValue', 'secretsmanager:PutSecretValue']],
-    ['NoWriteBack', 'secretsmanager:GetSecretValue'],
-  ])('grantFeedback, consumer %s: its registry read and name, then %j on its OAuth secrets', (consumerId, secretActions) => {
+  test.each<[string, string | string[], Record<string, string>]>([
+    ['WriteBack', ['secretsmanager:GetSecretValue', 'secretsmanager:PutSecretValue'], {}],
+    ['NoWriteBack', 'secretsmanager:GetSecretValue', withoutWriteBack],
+  ])('grantFeedback, consumer %s: its registry read and name, then %j on its OAuth secrets; further environment %j', (
+    consumerId, secretActions, furtherEnvironment,
+  ) => {
     const { environment, statements } = granted(template, consumerId);
 
-    expect(environment).toEqual({ [registryEnvironmentName]: { Ref: registryLogicalId } });
+    expect(environment).toEqual({ [registryEnvironmentName]: { Ref: registryLogicalId }, ...furtherEnvironment });
     expectTableRead(statements.slice(0, -1), registryLogicalId);
     expect(statements.at(-1)).toEqual({ Action: secretActions, Effect: 'Allow', Resource: secretsNamed(oauthSecretNamePattern) });
   });

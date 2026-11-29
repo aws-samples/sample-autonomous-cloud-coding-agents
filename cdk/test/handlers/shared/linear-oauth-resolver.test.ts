@@ -791,6 +791,74 @@ describe('resolveLinearOauthToken', () => {
   });
 });
 
+describe('LINEAR_OAUTH_REFRESH=off: the stored token is used and never refreshed', () => {
+  // LinearIntegration.grantFeedback sets the variable on a function it gives no write on the OAuth secrets.
+  let saved: string | undefined;
+  /** Linear's token endpoint, which would grant a refresh. Only the last test may ask it for one. */
+  let tokenEndpoint: jest.Mock;
+
+  /** Resolves the token of a workspace whose stored one expires `secondsFromNow` from now. */
+  async function resolveWithStoredTokenExpiring(secondsFromNow: number) {
+    const clients = makeFakeClients({
+      registryItem: { workspace_slug: 'acme', oauth_secret_arn: 'arn:secret:acme', status: 'active' },
+      storedToken: makeStoredToken({
+        access_token: 'lin_oauth_stored',
+        expires_at: new Date(Date.now() + secondsFromNow * 1000).toISOString(),
+      }),
+    });
+    const result = await resolveLinearOauthToken(WS_ACME, REGISTRY_TABLE, { ...clients, fetchImpl: tokenEndpoint as unknown as typeof fetch });
+    return { result, sentToSecretsManager: clients.smSend.mock.calls.map((c) => c[0].constructor.name) };
+  }
+
+  beforeEach(() => {
+    _resetCachesForTesting();
+    saved = process.env.LINEAR_OAUTH_REFRESH;
+    process.env.LINEAR_OAUTH_REFRESH = 'off';
+    tokenEndpoint = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ access_token: 'lin_oauth_new', expires_in: 86399, refresh_token: 'rt-new' }),
+    });
+  });
+  afterEach(() => {
+    if (saved === undefined) delete process.env.LINEAR_OAUTH_REFRESH;
+    else process.env.LINEAR_OAUTH_REFRESH = saved;
+    jest.restoreAllMocks();
+  });
+
+  test('a stored token inside the refresh threshold is returned, and no request goes to the token endpoint', async () => {
+    const { result, sentToSecretsManager } = await resolveWithStoredTokenExpiring(10);
+
+    expect(result?.accessToken).toBe('lin_oauth_stored');
+    expect(tokenEndpoint).not.toHaveBeenCalled();
+    expect(sentToSecretsManager).toEqual(['GetSecretValueCommand']);
+  });
+
+  test('an expired stored token resolves to null with one warning that names the workspace, again without a request', async () => {
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+
+    const { result, sentToSecretsManager } = await resolveWithStoredTokenExpiring(-1);
+
+    expect(result).toBeNull();
+    expect(tokenEndpoint).not.toHaveBeenCalled();
+    expect(sentToSecretsManager).toEqual(['GetSecretValueCommand']);
+    expect(warn.mock.calls).toEqual([[
+      expect.stringContaining('does not refresh'),
+      expect.objectContaining({ workspace_id: WS_ACME }),
+    ]]);
+  });
+
+  test('without the variable the same token is refreshed and the rotated one stored', async () => {
+    delete process.env.LINEAR_OAUTH_REFRESH;
+
+    const { result, sentToSecretsManager } = await resolveWithStoredTokenExpiring(10);
+
+    expect(result?.accessToken).toBe('lin_oauth_new');
+    expect(tokenEndpoint).toHaveBeenCalledTimes(1);
+    expect(sentToSecretsManager).toEqual(['GetSecretValueCommand', 'PutSecretValueCommand']);
+  });
+});
+
 describe('markWorkspaceRevoked — the verdict must not outlive the grant it judged', () => {
   const WS = 'ws-uuid-1';
   const INSTALLED = '2026-07-22T10:00:00.000Z';

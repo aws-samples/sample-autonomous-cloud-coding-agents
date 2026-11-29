@@ -73,6 +73,14 @@ const REFRESH_THRESHOLD_SECONDS = 60;
 const REFRESH_TIMEOUT_MS = 10_000;
 
 /**
+ * Environment variable that `LinearIntegration.grantFeedback` sets to `off` on a function
+ * it gives no write on the workspaces' OAuth secrets. Linear replaces the refresh token on
+ * every refresh, and such a function could not store the replacement: it uses the stored
+ * token until that expires and leaves the refresh to a function that holds the write.
+ */
+export const LINEAR_OAUTH_REFRESH_ENV = 'LINEAR_OAUTH_REFRESH';
+
+/**
  * Why a registry row was latched `revoked`.
  *
  * The complete vocabulary, so the re-probe guard below can be read as an
@@ -472,7 +480,8 @@ function refreshRejectionRecorder(
  * Resolve a usable Linear OAuth access token for the given workspace. Refreshes
  * silently if the cached token is expiring. Returns null on any failure
  * (registry miss, secret missing, refresh-token revoked) so callers can
- * gracefully no-op rather than blowing up.
+ * gracefully no-op rather than blowing up. Where {@link LINEAR_OAUTH_REFRESH_ENV}
+ * is `off` it never refreshes, and returns null once the stored token has expired.
  *
  * Throws ONLY for environment misconfigurations (e.g. workspace registry
  * env var unset, Linear OAuth client credentials env vars unset) — those
@@ -1239,6 +1248,18 @@ async function refreshLinearToken(
   secretArn: string,
   options: ResolverOptions,
 ): Promise<StoredOauthToken | null> {
+  // A function without the write on the secret does not refresh (see LINEAR_OAUTH_REFRESH_ENV):
+  // it uses the stored token to its last second, and has none after that.
+  if (process.env[LINEAR_OAUTH_REFRESH_ENV] === 'off') {
+    if (!isTokenExpiring(current.expires_at, 0)) return current;
+    logger.warn('Stored Linear OAuth token has expired and this function does not refresh it', {
+      secret_arn: secretArn,
+      workspace_id: current.workspace_id,
+      expires_at: current.expires_at,
+    });
+    return null;
+  }
+
   // First attempt with whatever refresh_token we have.
   const first = await tryRefreshOnce(current, sm, secretArn, options);
   if (first.kind === 'success') return first.token;
