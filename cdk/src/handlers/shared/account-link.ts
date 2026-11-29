@@ -28,6 +28,9 @@ import { parseBody } from './validation';
 
 const ddb = makeDocClient();
 
+/** Longest code a request may carry. The codes the surfaces issue are much shorter. */
+const MAX_CODE_LENGTH = 64;
+
 /** What differs between the account-link handlers of the surfaces. */
 export interface LinkSpec {
   /** The surface's name in the log lines and in the success message. */
@@ -50,8 +53,9 @@ export interface LinkSpec {
 
 /**
  * The handler of `POST /v1/<surface>/link`: the signed-in user redeems a pending link
- * code. It maps the surface identity stored with the code to that user and deletes the
- * pending row.
+ * code. It deletes the pending row and maps the surface identity stored with the code
+ * to that user. A code is redeemed once: the delete is conditional, and of several
+ * requests with one code only the one whose delete succeeds maps.
  */
 export function makeLinkHandler(spec: LinkSpec): (event: APIGatewayProxyEvent) => Promise<APIGatewayProxyResult> {
   return async (event) => {
@@ -69,14 +73,42 @@ export function makeLinkHandler(spec: LinkSpec): (event: APIGatewayProxyEvent) =
       }
 
       const code = spec.upperCaseCode ? body.code.trim().toUpperCase() : body.code.trim();
+      if (code.length > MAX_CODE_LENGTH) {
+        return errorResponse(400, ErrorCode.VALIDATION_ERROR, `The "code" field must be at most ${MAX_CODE_LENGTH} characters.`, requestId);
+      }
       const pendingKey = { [spec.identityAttr]: `pending#${code}` };
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const refuse = () => {
+        logger.warn(`${spec.surface} link code refused`, { platform_user_id: userId, request_id: requestId });
+        return errorResponse(404, ErrorCode.VALIDATION_ERROR, 'Invalid or expired link code.', requestId);
+      };
 
-      const pending = (await ddb.send(new GetCommand({ TableName: spec.tableName, Key: pendingKey, ConsistentRead: true }))).Item;
+      let pending = (await ddb.send(new GetCommand({ TableName: spec.tableName, Key: pendingKey, ConsistentRead: true }))).Item;
 
       // DynamoDB TTL deletes lazily, so an expired code can still be in the table.
-      if (!pending || pending.status !== 'pending'
-        || typeof pending.ttl !== 'number' || pending.ttl < Math.floor(Date.now() / 1000)) {
-        return errorResponse(404, ErrorCode.VALIDATION_ERROR, 'Invalid or expired link code.', requestId);
+      if (!pending || pending.status !== 'pending' || typeof pending.ttl !== 'number' || pending.ttl < nowSeconds) {
+        return refuse();
+      }
+
+      const preview = spec.dryRun && body.dry_run === true;
+      if (!preview) {
+        // The claim. DynamoDB deletes the row for one request only, under the same test
+        // as above, and that request maps the row the delete returns. `status` and `ttl`
+        // are reserved words in an expression.
+        try {
+          pending = (await ddb.send(new DeleteCommand({
+            TableName: spec.tableName,
+            Key: pendingKey,
+            ConditionExpression: '#status = :pending AND #ttl >= :now',
+            ExpressionAttributeNames: { '#status': 'status', '#ttl': 'ttl' },
+            ExpressionAttributeValues: { ':pending': 'pending', ':now': nowSeconds },
+            ReturnValues: 'ALL_OLD',
+          }))).Attributes;
+        } catch (err) {
+          if ((err as { name?: string })?.name !== 'ConditionalCheckFailedException') throw err;
+          pending = undefined;
+        }
+        if (!pending) return refuse();
       }
 
       const tenant = pending[spec.tenantAttr] as string;
@@ -85,13 +117,14 @@ export function makeLinkHandler(spec: LinkSpec): (event: APIGatewayProxyEvent) =
         (attr) => [attr, attr === spec.tenantAttr || attr === spec.userAttr ? pending[attr] : (pending[attr] ?? '')],
       ));
 
-      if (spec.dryRun && body.dry_run === true) {
+      if (preview) {
         return successResponse(200, { dry_run: true, ...fields }, requestId);
       }
 
       const now = new Date().toISOString();
 
-      await ddb.send(new PutCommand({
+      // Linking an identity again replaces its mapping.
+      const replaced = (await ddb.send(new PutCommand({
         TableName: spec.tableName,
         Item: {
           [spec.identityAttr]: `${tenant}#${user}`,
@@ -101,9 +134,18 @@ export function makeLinkHandler(spec: LinkSpec): (event: APIGatewayProxyEvent) =
           linked_at: now,
           ...spec.mappingExtras,
         },
-      }));
+        ReturnValues: 'ALL_OLD',
+      }))).Attributes;
 
-      await ddb.send(new DeleteCommand({ TableName: spec.tableName, Key: pendingKey }));
+      if (replaced?.platform_user_id && replaced.platform_user_id !== userId) {
+        logger.warn(`${spec.surface} account link replaced the link of another platform user`, {
+          platform_user_id: userId,
+          replaced_platform_user_id: replaced.platform_user_id,
+          [spec.tenantAttr]: tenant,
+          [spec.userAttr]: user,
+          request_id: requestId,
+        });
+      }
 
       logger.info(`${spec.surface} account linked`, {
         platform_user_id: userId,

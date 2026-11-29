@@ -130,8 +130,8 @@ describe('jira-link handler', () => {
           jira_account_id: 'acc-1',
         },
       })
-      .mockResolvedValueOnce({}) // Put (confirmed mapping)
-      .mockResolvedValueOnce({}); // Delete (pending)
+      .mockResolvedValueOnce({ Attributes: { jira_cloud_id: 'cloud-1', jira_account_id: 'acc-1' } }) // Delete (pending): returns the row
+      .mockResolvedValueOnce({}); // Put (confirmed mapping)
 
     const result = await handler(makeEvent({ code: 'link-3f8b4a2c' }, 'cognito-user-1'));
     expect(result.statusCode).toBe(200);
@@ -201,7 +201,7 @@ describe('jira-link handler', () => {
           jira_account_id: 'a',
         },
       })
-      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ Attributes: { jira_cloud_id: 'c', jira_account_id: 'a' } })
       .mockResolvedValueOnce({});
 
     await handler(makeEvent({ code: '  link-3f8b4a2c  ' }, 'cognito-user-1'));

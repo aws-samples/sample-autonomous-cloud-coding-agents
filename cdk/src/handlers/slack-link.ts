@@ -26,7 +26,7 @@ export const handler = makeLinkHandler({
   tenantAttr: 'slack_team_id',
   userAttr: 'slack_user_id',
   responseAttrs: ['slack_team_id', 'slack_user_id'],
-  mappingExtras: { link_method: 'slash_command' },
+  mappingExtras: { status: 'active', link_method: 'slash_command' },
   dryRun: false,
   // The Slack slash command issues its codes in upper case.
   upperCaseCode: true,
