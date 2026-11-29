@@ -167,7 +167,7 @@ Plugins, skills, and MCP servers are out of scope for MVP. Additional tools can 
 
 The harness enforces tool-call policy via Cedar-based hooks:
 
-- **PreToolUse** (`agent/src/hooks.py` + `agent/src/policy.py`) - Evaluates tool calls before execution. `pr_review` agents cannot use `Write`/`Edit`. Writes to `.git/*` are blocked. Destructive bash commands are denied. Fail-closed: an agent whose Cedar engine cannot be loaded does not start, and a call that Cedar cannot evaluate is denied.
+- **PreToolUse** (`agent/src/hooks.py` + `agent/src/policy.py`) - Evaluates tool calls before execution. `pr_review` agents cannot use `Write`, `Edit` or `NotebookEdit`. Writes to `.git/*` are blocked. Destructive bash commands are denied. Fail-closed: an agent whose Cedar engine cannot be loaded does not start, and a call that Cedar cannot evaluate is denied.
 - **PostToolUse** (`agent/src/hooks.py` + `agent/src/output_scanner.py`) - Screens tool outputs for secrets and redacts before re-entering agent context.
 
 Per-repo custom Cedar policies are supported via Blueprint `security.cedarPolicies`. See [SECURITY.md](./SECURITY.md) for the full policy enforcement model.
@@ -204,7 +204,8 @@ flowchart TB
 | AWS services | VPC endpoints (private network) | Bedrock, DynamoDB, S3, Secrets Manager, ECR, CloudWatch, STS, X-Ray |
 | GitHub | NAT Gateway -> internet | `github.com`, `api.github.com`, `*.githubusercontent.com` |
 | Package registries | NAT Gateway -> internet | `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org` |
-| Everything else | Blocked by security group (TCP 443 only) + DNS Firewall (domain allowlist) | - |
+| Issue trackers, where deployed | NAT Gateway -> internet | `api.linear.app` (Linear); `api.atlassian.com`, `*.webtrigger.atlassian.app` (Jira) |
+| Everything else | Security group: TCP 443 only. DNS Firewall: a name off the allowlist is logged by default, blocked with `dnsFirewallEnforce=true` | - |
 
 ### VPC endpoints
 
@@ -220,18 +221,18 @@ flowchart TB
 
 ### DNS Firewall
 
-Route 53 Resolver DNS Firewall provides domain-level egress filtering. Three rules evaluate in priority order:
+Route 53 Resolver DNS Firewall checks each DNS lookup from the VPC against a domain allowlist. Three rules evaluate in priority order:
 
 1. **Priority 100** - ALLOW platform baseline (GitHub, npm, PyPI, `*.amazonaws.com`)
-2. **Priority 200** - ALLOW additional domains from Blueprint `networking.egressAllowlist`
-3. **Priority 300** - ALERT or BLOCK everything else
+2. **Priority 200** - ALLOW the additional list: the Blueprints' `networking.egressAllowlist` domains and, where Linear or Jira is deployed, the tracker hosts the agent calls (`api.linear.app`; `api.atlassian.com` and `*.webtrigger.atlassian.app`)
+3. **Priority 300** - ALERT (the default) or BLOCK everything else
 
-**Current state: observation mode.** Non-allowlisted domains are logged but not blocked. The rollout process:
+**Default: logged, not blocked.** A lookup of a name off the allowlist is logged (ALERT) and answered. The context key `dnsFirewallEnforce=true` makes the third rule BLOCK, with the answer `NODATA`, in both network topologies. The rollout process:
 
-1. Deploy with `observationMode: true` (default)
+1. Deploy without the key (the default)
 2. Analyze DNS query logs over 1-2 weeks
 3. Add missing domains to baseline or Blueprint `egressAllowlist`
-4. Switch to `observationMode: false` to enforce blocking
+4. Deploy with `dnsFirewallEnforce=true` to enforce blocking. The [deployment guide](../guides/DEPLOYMENT_GUIDE.md#dns-firewall-mode) says how to pass the key and what blocking covers. Blocking has not been exercised on a deployed stack.
 
 Configured with `FirewallFailOpen: ENABLED` so a DNS Firewall outage does not kill running sessions.
 
@@ -242,10 +243,10 @@ Configured with `FirewallFailOpen: ENABLED` so a DNS Firewall outage does not ki
 
 ### Security layers
 
-Multiple layers restrict egress, each catching what the others miss:
+Several layers restrict or record egress:
 
 1. **Security group** - TCP 443 only (always enforced)
-2. **DNS Firewall** - Domain allowlist (observation or enforcement mode)
+2. **DNS Firewall** - Domain allowlist: a name off it is logged by default, blocked with `dnsFirewallEnforce=true`
 3. **VPC endpoints** - AWS traffic stays on private network
 4. **VPC flow logs** - All traffic (ACCEPT + REJECT) logged to CloudWatch (30-day retention)
 
