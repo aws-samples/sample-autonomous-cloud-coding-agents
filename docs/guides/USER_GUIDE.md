@@ -928,7 +928,7 @@ Lists every approval across your tasks that is currently awaiting your decision.
   rules:      force_push_any
   preview:    git push --force origin feature/xyz
   created:    2026-05-13T12:04:12Z
-  expires:    2026-05-13T12:09:12Z (timeout_s=300)
+  expires:    2026-05-13T12:34:12Z (timeout_s=1800)
   approve:    bgagent approve 01KN37PZ77P1W19D71DTZ15X6X 01R...
   deny:       bgagent deny 01KN37PZ77P1W19D71DTZ15X6X 01R... --reason "..."
 ```
@@ -996,7 +996,7 @@ node lib/bin/bgagent.js submit --repo owner/repo --issue 42 \
   --pre-approve tool_type:Bash \
   --pre-approve 'write_path:tests/**'
 
-# Per-task timeout override (platform default is 300s)
+# Per-task timeout override (the default is 1800s, or the blueprint's security.approvalTimeoutSeconds)
 node lib/bin/bgagent.js submit --repo owner/repo --issue 42 --approval-timeout 600
 ```
 
@@ -1005,7 +1005,7 @@ node lib/bin/bgagent.js submit --repo owner/repo --issue 42 --approval-timeout 6
 `--approval-timeout` sets the task-wide default; a rule with its own `@approval_timeout_s` annotation still takes the minimum of the two.
 
 For Lambda MicroVM tasks, a waiting approval can put the worker to sleep so it
-stops billing compute. With the defaults (a 300-second approval window and a
+stops billing compute. With the defaults (a 1800-second approval window and a
 60-second sleep delay) the worker sleeps after one minute and wakes when you
 answer, or 60 seconds before the deadline so a timeout is still recorded
 normally. `--microvm-sleep-after 120` selects two minutes and

@@ -120,7 +120,7 @@ Settled during the 2026-04-23 design discussion and extended after the 2026-04-2
 | 3 | **Wait mechanism: DDB strongly-consistent polling, 2s → 5s backoff** | Initial 2s cadence for the first 30s, then 5s. `ConsistentRead=True` so the agent never misses an approval that already landed. |
 | 4 | **Scope allowlist: in-process, seeded from persisted `initial_approvals`** | Runtime escalation lives in the `PolicyEngine` instance. Submit-time `--pre-approve` flags persist on TaskTable and seed the allowlist at container startup. Lost on restart (rare; reconciler fails stranded tasks). |
 | 5 | **CLI UX: standalone `bgagent approve/deny` + `--pre-approve <scope>` + `bgagent policies list` + `bgagent pending`** | No inline interactive prompt in the streaming CLI for v1. Discovery + listing commands solve the request_id/rule_id copy problem. |
-| 6 | **Timeouts: per-task default + per-rule Cedar annotation override, min wins, bounded floor + ceiling, fail-closed** | Per-task default: **300s** (5 min), overridable via `--approval-timeout` on submit and bounded by `[30, min(3600, maxLifetime - 300)]`. Floor: 30s (engine-enforced on both task default and rule annotations). Ceiling: `min(1h, maxLifetime_remaining - cleanup_margin)` — sized so the TTL on the approval row always covers the decision window. On timeout → deny (never auto-approve). See §14.8 for the off-hours trade-off this posture deliberately accepts. |
+| 6 | **Timeouts: per-task default + per-rule Cedar annotation override, min wins, bounded floor + ceiling, fail-closed** | Per-task default: **1800s** (30 min), set per repo with the blueprint's `security.approvalTimeoutSeconds`, overridable via `--approval-timeout` on submit and bounded by `[30, min(3600, maxLifetime - 300)]`. Floor: 30s (engine-enforced on both task default and rule annotations). Ceiling: `min(1h, maxLifetime_remaining - cleanup_margin)` — sized so the TTL on the approval row always covers the decision window. On timeout → deny (never auto-approve). See §14.8 for the off-hours trade-off this posture deliberately accepts. |
 | 7 | **Concurrency slots: AWAITING_APPROVAL holds the slot** | Matches PAUSED semantics. Container is alive, consuming memory. |
 | 8 | **Hard-deny is absolute** | No `--pre-approve` scope, and no blueprint `disable:` directive, can bypass it. CreateTaskFn validates and rejects `rule:<hard_deny_rule_id>`; blueprint loader rejects `disable:` entries that name built-in hard-deny rules. |
 | 9 | **Submit-time scope cap: 20 entries, ≤128 chars each** | Keeps audit trail legible, bounds allowlist check cost, limits abuse-vector damage. |
@@ -178,20 +178,20 @@ Narrative walk-through of the happy path. Sequence diagrams in the round-trip Me
     - Hard-deny eval: matches nothing → `allowed=True`
     - Allowlist fast-path: `tool_type:Bash`? no. `bash_pattern` matches `git push --force ...`? `git status*` doesn't match `git push --force ...` → skip
     - Recent-decision cache: no matching `(Bash, sha256(input))` in cache → skip
-    - Soft-deny eval: policy `force_push_any` matches. `diagnostics.reasons == ["policy1"]`. Lookup: `policy1` → annotations `{rule_id: "force_push_any", approval_timeout_s: "300", severity: "medium"}`.
-    - Returns `PolicyDecision(outcome=REQUIRE_APPROVAL, reason="Cedar soft-deny: force_push_any", timeout_s=300, severity="medium", matching_rule_ids=["force_push_any"])`.
+    - Soft-deny eval: policy `force_push_any` matches. `diagnostics.reasons == ["policy1"]`. Lookup: `policy1` → annotations `{rule_id: "force_push_any", approval_timeout_s: "3600", severity: "medium"}`.
+    - Returns `PolicyDecision(outcome=REQUIRE_APPROVAL, reason="Cedar soft-deny: force_push_any", timeout_s=3600, severity="medium", matching_rule_ids=["force_push_any"])`.
 
     Effective timeout computation:
     ```
     effective = max(
         FLOOR_30S,
         min(
-            rule_annotation_timeout_s or task_default,     # 300
+            rule_annotation_timeout_s or task_default,     # 3600
             task_default,                                   # 600 from submit
             maxLifetime_remaining_s - CLEANUP_MARGIN_120S   # ~7h remaining
         )
     )
-    → effective = 300s
+    → effective = 600s
     ```
     If `maxLifetime_remaining_s - CLEANUP_MARGIN_120S < FLOOR_30S`, hook returns DENY immediately with reason `"insufficient lifetime for approval"` (§13.7).
 
@@ -210,7 +210,7 @@ Narrative walk-through of the happy path. Sequence diagrams in the round-trip Me
       "matching_rule_ids": ["force_push_any"],        # list, not set — supports empty
       "status": "PENDING",
       "created_at": "2026-04-23T14:00:00Z",
-      "timeout_s": 300,
+      "timeout_s": 600,
       "ttl": 1734567890,  # created_at + timeout_s + CLEANUP_MARGIN_120S; always covers the decision window
       "user_id": "...",
       "repo": "my-org/my-app"
@@ -227,7 +227,7 @@ Narrative walk-through of the happy path. Sequence diagrams in the round-trip Me
                 reason: Cedar soft-deny: force_push_any
                 bgagent approve <task_id> 01KPR... [--scope ...]
                 bgagent deny <task_id> 01KPR... [--reason "..."]
-                timeout 300s
+                timeout 600s
     ```
     Severity colors the line (respecting `NO_COLOR` env var).
 18. Hook enters poll loop with strongly-consistent reads:
@@ -421,7 +421,7 @@ Fail-on-error is the right posture for blueprint misconfiguration — silent-fal
 |---|---|---|---|
 | `@rule_id("...")` | **Yes on soft-deny**, recommended on hard-deny | Kebab-case or snake_case identifier, unique across both tiers | Stable ID for `--pre-approve rule:X`, for audit trail, and for the `bgagent policies` discovery endpoint. `PolicyEngine.__init__` raises on duplicates. |
 | `@tier("hard"\|"soft")` | **Yes** | Exactly one of "hard" or "soft" | Validates policy is in the correct file/section. Engine rejects mismatch at load time. |
-| `@approval_timeout_s("N")` | No | Integer seconds ≥ 30 | Per-rule timeout. If absent, uses the task default (**300s** by default, overridable via submit-time `--approval-timeout`; see decision #6). Has no effect on hard-deny rules. Values below the floor are rejected at load time. Values below **120s** emit a blueprint-load WARN but are accepted down to the 30s floor — almost no human responds to an approval request in under 2 minutes, so sub-120s is usually a policy-authoring mistake (see IMPL-25). Loader policy: STRICT at the floor (30s, reject) and ADVISORY below 120s (warn, accept). |
+| `@approval_timeout_s("N")` | No | Integer seconds ≥ 30 | Per-rule timeout. If absent, uses the task default (**1800s** by default, set per repo with the blueprint's `security.approvalTimeoutSeconds`, overridable via submit-time `--approval-timeout`; see decision #6). Has no effect on hard-deny rules. Values below the floor are rejected at load time. Values below **120s** emit a blueprint-load WARN but are accepted down to the 30s floor — almost no human responds to an approval request in under 2 minutes, so sub-120s is usually a policy-authoring mistake (see IMPL-25). Loader policy: STRICT at the floor (30s, reject) and ADVISORY below 120s (warn, accept). |
 | `@severity("low"\|"medium"\|"high")` | No | One of the three | Shown in CLI approval prompt, colored by severity. Default: "medium". |
 | `@category("...")` | No | "destructive", "network", "filesystem", "auth", or free-form | UX grouping. CLI could filter approvals by category. Not enforced. |
 
@@ -454,7 +454,7 @@ forbid (principal, action == Agent::Action::"execute_bash", resource)
 ```cedar
 @tier("soft")
 @rule_id("force_push_any")
-@approval_timeout_s("300")
+@approval_timeout_s("3600")
 @severity("medium")
 @category("destructive")
 forbid (principal, action == Agent::Action::"execute_bash", resource)
@@ -462,7 +462,7 @@ forbid (principal, action == Agent::Action::"execute_bash", resource)
 
 @tier("soft")
 @rule_id("force_push_main")
-@approval_timeout_s("600")
+@approval_timeout_s("3600")
 @severity("high")
 @category("destructive")
 forbid (principal, action == Agent::Action::"execute_bash", resource)
@@ -473,7 +473,7 @@ forbid (principal, action == Agent::Action::"execute_bash", resource)
 
 @tier("soft")
 @rule_id("push_to_protected_branch")
-@approval_timeout_s("300")
+@approval_timeout_s("3600")
 @severity("medium")
 @category("destructive")
 forbid (principal, action == Agent::Action::"execute_bash", resource)
@@ -483,13 +483,13 @@ forbid (principal, action == Agent::Action::"execute_bash", resource)
       || context.command like "*git push origin release/*" };
 ```
 
-A force-push to any branch needs approval within the task's approval window (30 minutes by default). A force-push to `main` or `prod` raises the severity. A non-force push to a protected branch (`main`/`prod`/`master`/`release/*`) also gates — catches the case where an agent directly pushes rather than opening a PR. If a command matches both `force_push_any` and `force_push_main`, multi-match merging picks `min(300, 600) = 300s` and `max(medium, high) = high`.
+A force-push to any branch needs approval within the task's approval window (30 minutes by default). A force-push to `main` or `prod` raises the severity. A non-force push to a protected branch (`main`/`prod`/`master`/`release/*`) also gates — catches the case where an agent directly pushes rather than opening a PR. If a command matches both `force_push_any` and `force_push_main`, multi-match merging picks `min(3600, 3600) = 3600s`, which the task's window then caps, and `max(medium, high) = high`.
 
 **Protect sensitive file paths** (soft-deny — part of the built-in starter set):
 ```cedar
 @tier("soft")
 @rule_id("write_env_files")
-@approval_timeout_s("600")
+@approval_timeout_s("3600")
 @severity("high")
 @category("filesystem")
 forbid (principal, action == Agent::Action::"write_file", resource)
@@ -497,7 +497,7 @@ forbid (principal, action == Agent::Action::"write_file", resource)
 
 @tier("soft")
 @rule_id("write_credentials")
-@approval_timeout_s("300")
+@approval_timeout_s("3600")
 @severity("high")
 @category("auth")
 forbid (principal, action == Agent::Action::"write_file", resource)
@@ -1062,7 +1062,7 @@ New field reference:
 
 | Field | Type | Required? | Default | Description |
 |---|---|---|---|---|
-| `approval_timeout_s` | integer seconds | No | **300** | Per-task default approval timeout. Bounded by `[30, min(3600, maxLifetime - 300)]`. Per-rule `@approval_timeout_s` annotations may clip this further (min-wins; see decision #6 and §6.3). Default matches the §10.2 `TaskTable.approval_timeout_s` default. |
+| `approval_timeout_s` | integer seconds | No | **1800** | Per-task default approval timeout, or the blueprint's `security.approvalTimeoutSeconds`. Bounded by `[30, min(3600, maxLifetime - 300)]`. Per-rule `@approval_timeout_s` annotations may clip this further (min-wins; see decision #6 and §6.3). Default matches the §10.2 `TaskTable.approval_timeout_s` default. |
 | `initial_approvals` | list of scope strings | No | `[]` | Pre-approval allowlist scopes (≤20 entries, ≤128 chars each). Validated per §7.3 rules below. |
 
 `CreateTaskFn` validations:
@@ -1116,10 +1116,10 @@ New read-only endpoint for rule discovery and `bgagent policies list`:
     ],
     "soft": [
       {"rule_id": "force_push_any", "severity": "medium",
-       "category": "destructive", "approval_timeout_s": 300,
+       "category": "destructive", "approval_timeout_s": 3600,
        "summary": "Force push to any branch"},
       {"rule_id": "write_env_files", "severity": "high",
-       "category": "filesystem", "approval_timeout_s": 600,
+       "category": "filesystem", "approval_timeout_s": 3600,
        "summary": "Write to *.env files"},
       ...
     ]
@@ -1203,7 +1203,7 @@ bgagent submit --task "..." --pre-approve all_session --yes
 
 `--pre-approve-file` reads a YAML/JSON array of scope strings — supports the 20-entry cap without command-line bloat.
 
-`--approval-timeout` default (CLI and server): **300 seconds** (5 min), matching decision #6, §7.3, and the `TaskTable.approval_timeout_s` default in §10.2. Accepted range `[30, min(3600, maxLifetime - 300)]` — CLI validates client-side and the server re-validates. `bgagent submit --help` surfaces the default explicitly.
+`--approval-timeout` default (CLI and server): **1800 seconds** (30 min), or the blueprint's `security.approvalTimeoutSeconds`, matching decision #6, §7.3, and the `TaskTable.approval_timeout_s` default in §10.2. Accepted range `[30, min(3600, maxLifetime - 300)]` — CLI validates client-side and the server re-validates. `bgagent submit --help` surfaces the default explicitly.
 
 ### 8.3 Streaming UX
 
@@ -1214,7 +1214,7 @@ Approval requests surface as:
             reason:   Cedar soft-deny: force_push_any
             respond:  bgagent approve <task-id> 01KPR... [--scope tool_type_session]
                       bgagent deny    <task-id> 01KPR... [--reason "..."]
-            timeout:  300s   (or "bgagent pending" to list all)
+            timeout:  1800s   (or "bgagent pending" to list all)
 ```
 
 Severity colors the line (respecting `NO_COLOR` env var). When `NO_COLOR` is set, severity is emitted as `[HIGH]` prefix.
@@ -1427,7 +1427,7 @@ Five new attributes on the existing task row:
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `approval_timeout_s` | N | No | Default timeout for soft-deny gates. Default 300. |
+| `approval_timeout_s` | N | No | Default timeout for soft-deny gates. Default 1800, or the blueprint's `security.approvalTimeoutSeconds`. |
 | `initial_approvals` | L | No | List of scope strings from submit time |
 | `awaiting_approval_request_id` | S | No | Set when status = AWAITING_APPROVAL; cleared on transition back (via joint `UpdateExpression`) |
 | `approval_gate_count` | N | No | Running counter of approval gates fired on this task; used to enforce `approval_gate_cap` (decision #13) |
@@ -1911,7 +1911,7 @@ BLOCKED[<kind>]: <detail> (resource: <resource>)   # when a resource is named
 
 ### 14.1 Scenario A: force-push with per-rule timeout
 
-Setup: repo `my-org/my-app` blueprint extends soft-deny with `force_push_main` (@approval_timeout_s=600). Task default is 300s.
+Setup: repo `my-org/my-app` blueprint extends soft-deny with `force_push_main` (@approval_timeout_s=600). The task sets `--approval-timeout 300` (the default is 1800s).
 
 ```bash
 $ bgagent run --repo my-org/my-app \
@@ -1919,7 +1919,7 @@ $ bgagent run --repo my-org/my-app \
     --approval-timeout 300
 ```
 
-Agent force-pushes. Both `force_push_any` and `force_push_main` match. Annotation merge: `min(300, 600, 300) = 300s`, `max(medium, high) = high`.
+Agent force-pushes. Both `force_push_any` and `force_push_main` match. Annotation merge: `min(3600, 600, 300) = 300s` (the built-in `force_push_any` allows 3600s), `max(medium, high) = high`.
 
 ```
 [14:00:00]  ★ approval_requested: Bash "git push --force origin main" (severity=high)
@@ -2029,7 +2029,7 @@ Each phase has explicit scope. Matches real-world review workflows. Visible in a
 
 ### 14.6 Scenario F: VM-throttle + late-approval race (trace)
 
-Setup: task default 300s; force-push gate fires. User Alice approves at the very edge of the timeout window while the VM is throttled.
+Setup: the task runs with `--approval-timeout 300` (the default is 1800s); force-push gate fires. User Alice approves at the very edge of the timeout window while the VM is throttled.
 
 ```
 t=0.00s    PreToolUse hook fires: Bash "git push --force origin feature-x"
@@ -2100,7 +2100,7 @@ Bob sees both the pre-submit warning (`approval_timeout_capped_at_submit`) and t
 - Configure escalation on the `approval_requested` event via the notification plane (see `docs/design/INTERACTIVE_AGENTS.md` for channel configuration). Route to whoever is on-call; escalation schedule is the tenant's responsibility, not the timeout engine's.
 - Schedule the task during business hours.
 
-The `approvalGateCap` (decision #13) will force-fail the task after approximately `cap × task_default_timeout_s` of unanswered gates — default worst case ~4h at cap=50 / timeout=300s. Plan accordingly.
+The `approvalGateCap` (decision #13) will force-fail the task after approximately `cap × task_default_timeout_s` of unanswered gates — ~25h at cap=50 and the 1800s default, so the task's maximum lifetime ends it first, and ~4h at `--approval-timeout 300`. Plan accordingly.
 
 **Why the timer itself is timezone-unaware:** Business-hours logic belongs in the notification plane, not the authorization engine. Baking calendars or on-call rotations into the timer couples the security boundary to a scheduling system it doesn't own. Same rule evaluated at 9am and 3am because the security property (adversary cannot wait out review) is time-invariant. Delivery-availability-aware scheduling is the notification plane's job via subscribed-channel health and escalation policies.
 
@@ -2274,7 +2274,7 @@ Rollout steps:
 
 ### 15.5 Backward compatibility
 
-- Existing tasks without `initial_approvals` → empty list → no pre-approvals, default `approval_timeout_s = 300`
+- Existing tasks without `initial_approvals` → empty list → no pre-approvals, default `approval_timeout_s = 1800` (or the blueprint's `security.approvalTimeoutSeconds`)
 - Existing policies without `@rule_id` / `@tier` → engine fails to start (fail-closed). Blueprint authors must add annotations explicitly during migration.
 - `PolicyDecision.allowed` property provides backward compat for existing `if not decision.allowed` callers
 - Hook return shape unchanged — Phase 1a/1b tests continue to pass
@@ -2431,7 +2431,7 @@ Items from the design reviews not captured above as design changes — to be add
 
 **IMPL-9** (functional P1-3): Runtime allowlist revocation. Not shipped in v1. Placeholder: `bgagent revoke-approval <task_id> <scope>` noted in §17.
 
-**IMPL-10** (functional P1-12): `approval_timeout_s` default 300 documented consistently in §3 #6, §7.3 table, §10.2 attribute description.
+**IMPL-10** (functional P1-12): `approval_timeout_s` default (300 then, 1800 since #1066) documented consistently in §3 #6, §7.3 table, §10.2 attribute description.
 
 **IMPL-11** (functional P2-8): CLI `run.ts` command exists from Phase 1b. `submit.ts` also exists. `--pre-approve` / `--approval-timeout` flags added to both.
 
@@ -2621,7 +2621,7 @@ See §15.2. Net new files: ~15. Net modified files: ~15. Total LOC estimate: ~40
 - [ ] Backward compat: Phase 1a/1b tests pass without modification
 - [ ] ULID length references are 26 chars throughout CLI + docs
 - [ ] **Re-read approval row on TIMED_OUT ConditionCheckFailed (IMPL-24)**: `_best_effort_update_status("TIMED_OUT")` failure path re-reads with ConsistentRead and honors APPROVED/DENIED if the user's decision beat the agent's timer; emits `approval_late_win` milestone. See §6.5 pseudocode, §13.12 VM-throttle race, §14.6 trace, §15.2 task #43.
-- [ ] **Default `--approval-timeout` is 300s** documented consistently in decision #6, §5.2, §7.3 field table, §8.2 CLI flags, and §10.2 TaskTable schema.
+- [ ] **Default `--approval-timeout` is 1800s** (300s before #1066) documented consistently in decision #6, §5.2, §7.3 field table, §8.2 CLI flags, and §10.2 TaskTable schema.
 - [ ] **Sub-120s `@approval_timeout_s` emits WARN (IMPL-25)** at blueprint load; sub-30s still rejected. `bgagent lint-policies` (§17.14) surfaces the same WARN pre-submit.
 - [ ] **User-visible timeout milestones (IMPL-26)**: `approval_timeout_capped` (per-gate, on SSE stream), `approval_timeout_capped_at_submit` (on `POST /v1/tasks` response), `approval_ceiling_shrinking` (once per task at lifetime threshold). All carry `{requested_timeout_s, effective_timeout_s, reason}`.
 - [ ] **Runtime JWT ceiling (IMPL-27)**: no separate JWT expiry term required in v1 — container uses auto-refreshed IAM credentials (verified by grep of `agent/src/`). Ceiling stays `min(1h, maxLifetime_remaining - cleanup_margin)`. Review if container auth shape changes (see §13.13).
