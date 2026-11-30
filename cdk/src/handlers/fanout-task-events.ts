@@ -1780,11 +1780,17 @@ async function replyToStandaloneTrigger(
   const screenshotUrl = shot.screenshotUrl ?? (typeof task.screenshot_url === 'string' ? task.screenshot_url : null);
   const deployUrl = shot.deployUrl ?? (typeof task.screenshot_preview_url === 'string' ? task.screenshot_preview_url : null);
 
-  // Build the maturing-reply terminal state. code_changed===false (a
-  // question) → 💬 answered; else ✅ updated. A failure → ❌ with the sanitized
+  // Build the maturing-reply terminal state. A run that changed nothing on
+  // purpose (no_change_reason: a person denied what it needed or a platform
+  // control blocked it) → ➖ with the reason, as the top-level comment says it;
+  // code_changed===false (a question) → 💬 answered; else ✅ updated. The reason
+  // goes first because a new task (a clarify resume) has no code_changed at all,
+  // and would otherwise read "✅ Updated". A failure → ❌ with the sanitized
   // reason. Cost / running total / screenshot fold into the one reply.
-  let state: 'updated' | 'answered' | 'failed';
+  const noChangeReason = typeof task.no_change_reason === 'string' ? task.no_change_reason.trim() : '';
+  let state: 'updated' | 'answered' | 'no_change' | 'failed';
   if (!succeeded) state = 'failed';
+  else if (noChangeReason) state = 'no_change';
   else if (task.code_changed === false) state = 'answered';
   else state = 'updated';
 
@@ -1800,6 +1806,7 @@ async function replyToStandaloneTrigger(
       prNumber,
       ...(typeof task.pr_url === 'string' && { prUrl: task.pr_url }),
       ...(typeof task.answer_text === 'string' && { answerText: task.answer_text }),
+      ...(state === 'no_change' && { noChangeReason }),
       costUsd: thisCost,
       durationS,
       runningTotalUsd,
@@ -1867,7 +1874,11 @@ async function replyToStandaloneTrigger(
   // this in the reconciler; the standalone path was missing it, leaving a
   // stale 👀 on every plain-issue iteration forever. Best-effort + idempotent
   // (the ack_replied_at claim above gates this to once; the swap re-converges).
-  const reaction = state === 'failed' ? EMOJI_FAILURE : (state === 'answered' ? EMOJI_NEEDS_INPUT : EMOJI_SUCCESS);
+  // A run that changed nothing is neither an update nor a failure: 💬, as the
+  // reconciler marks a no-change iteration.
+  const reaction = state === 'failed'
+    ? EMOJI_FAILURE
+    : (state === 'answered' || state === 'no_change' ? EMOJI_NEEDS_INPUT : EMOJI_SUCCESS);
   await swapCommentReaction(replyCtx, triggerCommentId, reaction);
 }
 
