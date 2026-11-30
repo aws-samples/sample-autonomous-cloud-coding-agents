@@ -18,9 +18,13 @@
  */
 
 import * as fs from 'fs';
+import { createHash } from 'node:crypto';
 import * as path from 'path';
-import { App, AspectPriority, Aspects, NestedStack } from 'aws-cdk-lib';
+import * as bedrock from '@aws-cdk/aws-bedrock-alpha';
+import { App, AspectPriority, Aspects, NestedStack, Stack } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
+import { CfnGuardrail } from 'aws-cdk-lib/aws-bedrock';
+import * as sqs from 'aws-cdk-lib/aws-sqs';
 import {
   BEDROCK_GEO_REGION_CONTEXT_KEY,
   DEFAULT_BEDROCK_GEO_REGION,
@@ -28,11 +32,13 @@ import {
 } from '../../src/constructs/bedrock-models';
 import * as lambdaMicrovmCompute from '../../src/constructs/lambda-microvm-compute';
 import { buildAppId, SolutionUaAspect } from '../../src/constructs/solution-ua-aspect';
-import { AgentStack } from '../../src/stacks/agent';
+import { AgentStack, publishGuardrailVersion } from '../../src/stacks/agent';
 
 describe('AgentStack', () => {
   let template: Template;
   let concurrencyMaintenance: Template;
+  /** The nested stacks, each with the values the root template passes for its parameters (none below a nested stack). */
+  let nestedStacks: { path: string; template: Template; parameters: Record<string, unknown> }[];
 
   beforeAll(() => {
     const app = new App();
@@ -41,6 +47,11 @@ describe('AgentStack', () => {
     });
     template = Template.fromStack(stack);
     concurrencyMaintenance = Template.fromStack(stack.node.findChild('ConcurrencyMaintenance') as NestedStack);
+    nestedStacks = stack.node.findAll().filter((child): child is NestedStack => NestedStack.isNestedStack(child)).map(child => ({
+      path: child.node.path,
+      template: Template.fromStack(child),
+      parameters: template.toJSON().Resources[stack.resolve(child.nestedStackResource!.logicalId)]?.Properties.Parameters ?? {},
+    }));
   });
 
   test('synthesizes without errors', () => {
@@ -49,15 +60,16 @@ describe('AgentStack', () => {
 
   test('nests scheduled maintenance while retaining its data in the parent', () => {
     const parentFunctions = Object.keys(template.findResources('AWS::Lambda::Function'));
-    for (const prefix of ['ConcurrencyReconciler', 'AdmissionQueuePickup', 'StrandedTaskReconciler', 'PendingUploadCleanup']) {
+    for (const prefix of ['ConcurrencyReconciler', 'AdmissionQueuePickup', 'StrandedTaskReconciler', 'PendingUploadCleanup', 'PrOutcomeSweep']) {
       expect(parentFunctions.some(id => id.startsWith(prefix))).toBe(false);
       expect(Object.keys(concurrencyMaintenance.findResources('AWS::Lambda::Function'))
         .filter(id => id.startsWith(prefix))).toHaveLength(1);
     }
-    concurrencyMaintenance.resourceCountIs('AWS::Lambda::Function', 4);
-    concurrencyMaintenance.resourceCountIs('AWS::Events::Rule', 4);
+    concurrencyMaintenance.resourceCountIs('AWS::Lambda::Function', 5);
+    concurrencyMaintenance.resourceCountIs('AWS::Events::Rule', 5);
     concurrencyMaintenance.resourceCountIs('AWS::S3::Bucket', 0);
     concurrencyMaintenance.resourceCountIs('AWS::DynamoDB::Table', 0);
+    concurrencyMaintenance.resourceCountIs('AWS::SecretsManager::Secret', 0);
     concurrencyMaintenance.hasResourceProperties('AWS::Events::Rule', {
       ScheduleExpression: 'rate(15 minutes)',
     });
@@ -70,6 +82,37 @@ describe('AgentStack', () => {
       .toEqual({ Ref: expect.stringMatching(/^TaskTable/) });
     expect(nested.Properties.Parameters[variables.USER_CONCURRENCY_TABLE_NAME.Ref])
       .toEqual({ Ref: expect.stringMatching(/^UserConcurrencyTable/) });
+  });
+
+  test('the pull-request sweep works on the stack\'s own tables, reads GitHub with its token secret, and is granted that secret only', () => {
+    const sweep = Object.entries(concurrencyMaintenance.findResources('AWS::Lambda::Function'))
+      .find(([id]) => id.startsWith('PrOutcomeSweep'))![1];
+    const variables = sweep.Properties.Environment.Variables;
+    const nested = Object.entries(template.findResources('AWS::CloudFormation::Stack'))
+      .find(([id]) => id.startsWith('ConcurrencyMaintenanceNestedStack'))![1];
+    expect(nested.Properties.Parameters[variables.GITHUB_TOKEN_SECRET_ARN.Ref])
+      .toEqual({ Ref: expect.stringMatching(/^GitHubTokenSecret/) });
+    expect(nested.Properties.Parameters[variables.TASK_TABLE_NAME.Ref])
+      .toEqual({ Ref: expect.stringMatching(/^TaskTable/) });
+    expect(nested.Properties.Parameters[variables.TASK_EVENTS_TABLE_NAME.Ref])
+      .toEqual({ Ref: expect.stringMatching(/^TaskEventsTable/) });
+
+    // The secret its role may read is the one its environment names.
+    const secretStatements = Object.entries(concurrencyMaintenance.findResources('AWS::IAM::Policy'))
+      .filter(([id]) => id.startsWith('PrOutcomeSweep'))
+      .flatMap(([, policy]) => policy.Properties.PolicyDocument.Statement as { Action: unknown; Resource: unknown }[])
+      .filter((statement) => JSON.stringify(statement.Action).includes('secretsmanager:'));
+    expect(secretStatements).toEqual([{
+      Action: ['secretsmanager:GetSecretValue', 'secretsmanager:DescribeSecret'],
+      Effect: 'Allow',
+      Resource: variables.GITHUB_TOKEN_SECRET_ARN,
+    }]);
+
+    const sweepAlarms = Object.entries(concurrencyMaintenance.findResources('AWS::CloudWatch::Alarm'))
+      .filter(([id]) => id.startsWith('PrOutcomeSweep'))
+      .map(([, alarm]) => alarm);
+    expect(sweepAlarms).toHaveLength(1);
+    expect(JSON.stringify((sweepAlarms[0] as { Properties: unknown }).Properties)).toContain('OperationalAlerts');
   });
 
   test('creates exactly 22 DynamoDB tables', () => {
@@ -221,7 +264,7 @@ describe('AgentStack', () => {
   test('creates the Cedar-wasm Lambda layer', () => {
     template.resourceCountIs('AWS::Lambda::LayerVersion', 1);
     template.hasResourceProperties('AWS::Lambda::LayerVersion', {
-      CompatibleRuntimes: ['nodejs20.x', 'nodejs22.x', 'nodejs24.x'],
+      CompatibleRuntimes: ['nodejs22.x', 'nodejs24.x'],
     });
   });
 
@@ -517,8 +560,9 @@ describe('AgentStack', () => {
    *
    * (The full 25k-line template was also diffed pre/post out-of-band and is
    * identical modulo CDK's own local synth non-determinism — asset hashes,
-   * custom-resource timestamps, the InputGuardrail version logical id — which
-   * differ between two synths of the SAME tree and so cannot be asserted here.
+   * custom-resource timestamps and, at the time, the InputGuardrail version
+   * logical id (stable since #1079) — which differ between two synths of the
+   * SAME tree and so cannot be asserted here.
    * The Bedrock resources are the change's entire blast radius.)
    */
   test('default-context Bedrock grants are the exact expected set, nothing wider', () => {
@@ -897,6 +941,31 @@ describe('AgentStack', () => {
     expect(objectStatements).toEqual([]);
   });
 
+  test('only the per-task SessionRole can write the trace bucket, and its access-logging exception says so', () => {
+    // The AwsSolutions-S1 exception on this bucket argues from who can write it. cdk-nag copies the reason into the
+    // template and the NagReport, where a reviewer reads it as evidence. It has to name the role that holds the grant.
+    const [, bucket] = Object.entries(template.findResources('AWS::S3::Bucket'))
+      .find(([id]) => id.startsWith('TraceArtifactsBucket'))!;
+    // In the root template a statement names the bucket by its logical id, in a
+    // nested one by the parameter that passes it in. Both contain the construct id.
+    const reaches = (resource: unknown) => resource === '*' || JSON.stringify(resource).includes('TraceArtifactsBucket');
+    // Nested stacks have roles of their own, and CDK moves the statements of a large role into a managed policy.
+    // The bucket policy admits one more principal, CDK's auto-delete provider (see trace-artifacts-bucket.ts).
+    const writers = ['AWS::IAM::Policy', 'AWS::IAM::ManagedPolicy']
+      .flatMap(type => [template, ...nestedStacks.map(nested => nested.template)].flatMap(t => Object.entries(t.findResources(type))))
+      .filter(([, policy]) => (policy.Properties.PolicyDocument.Statement as Array<{ Effect: string; Action: string | string[]; Resource: unknown }>)
+        .some(stmt => stmt.Effect === 'Allow' && /"s3:(Put|Delete|\*)/.test(JSON.stringify(stmt.Action)) && reaches(stmt.Resource)))
+      .map(([policyId]) => policyId);
+    expect(writers).toEqual([expect.stringMatching(/^AgentSessionRole/)]);
+
+    const s1 = (bucket.Metadata.cdk_nag.rules_to_suppress as Array<{ id: string; reason: string; is_reason_encoded?: boolean }>)
+      .find(rule => rule.id === 'AwsSolutions-S1')!;
+    // cdk-nag stores a reason base64-encoded when it holds a character above
+    // U+00FF (here the em dash).
+    const reason = s1.is_reason_encoded ? Buffer.from(s1.reason, 'base64').toString('utf8') : s1.reason;
+    expect(reason).toContain('SessionRole');
+  });
+
   test('no hard-coded log-delivery logical ids or names anywhere in the stack', () => {
     // The template must not carry values recorded from one account's live stack.
     //
@@ -1143,10 +1212,276 @@ describe('AgentStack', () => {
     }
   });
 
+  test('alarms on the first failed webhook screening call and notifies the alerts topic (#794)', () => {
+    const screeningFailed = { Namespace: 'ABCA/Webhooks', MetricName: 'WebhookScreeningFailed' };
+    // In the maintenance stack, not the root stack: the widest inline deployment
+    // has no root-stack resource to spare under the 490-resource budget.
+    template.resourcePropertiesCountIs('AWS::CloudWatch::Alarm', screeningFailed, 0);
+    concurrencyMaintenance.resourcePropertiesCountIs('AWS::CloudWatch::Alarm', screeningFailed, 1);
+    concurrencyMaintenance.hasResourceProperties('AWS::CloudWatch::Alarm', {
+      ...screeningFailed,
+      // The total is the metric without dimensions; with one, the alarm would read a per-source metric.
+      Dimensions: Match.absent(),
+      Statistic: 'Sum',
+      Period: 300,
+      Threshold: 1,
+      EvaluationPeriods: 1,
+      ComparisonOperator: 'GreaterThanOrEqualToThreshold',
+      TreatMissingData: 'notBreaching',
+    });
+    const [alarm] = Object.values(concurrencyMaintenance.findResources('AWS::CloudWatch::Alarm', { Properties: screeningFailed }));
+    expect(alarm.Properties.AlarmActions).toHaveLength(1);
+    const nested = Object.entries(template.findResources('AWS::CloudFormation::Stack'))
+      .find(([id]) => id.startsWith('ConcurrencyMaintenanceNestedStack'))![1];
+    expect(nested.Properties.Parameters[alarm.Properties.AlarmActions[0].Ref])
+      .toEqual(template.toJSON().Outputs.OperationalAlertsTopicArn.Value);
+  });
+
+  test('notifies the alerts topic from every CloudWatch alarm of the root stack and of each nested stack (#686)', () => {
+    const topicRef = template.toJSON().Outputs.OperationalAlertsTopicArn.Value;
+    const alarms = (t: Template, toRootValue = (action: { Ref: string }): unknown => action) =>
+      Object.entries(t.findResources('AWS::CloudWatch::Alarm'))
+        .map(([id, alarm]) => ({ id, actions: (alarm.Properties.AlarmActions ?? []).map(toRootValue) }));
+    const notifiesTopic = expect.objectContaining({ actions: expect.arrayContaining([topicRef]) });
+    expect({
+      root: alarms(template),
+      // A nested template refers to the topic by a stack parameter, so its actions are read as the values the root passes.
+      ...Object.fromEntries(nestedStacks.map(nested =>
+        [nested.path, alarms(nested.template, action => nested.parameters[action.Ref])])),
+    }).toEqual({
+      'root': Array(9).fill(notifiesTopic),
+      'TestAgentStack/AgentRegistryStack': [],
+      'TestAgentStack/RegistryApi': [],
+      'TestAgentStack/ConcurrencyMaintenance': Array(2).fill(notifiesTopic),
+    });
+  });
+
   test('does NOT subscribe an email when no alertEmail context is set (#629)', () => {
     // The default deploy ships the topic with no confirmed target;
     // operators subscribe Slack / PagerDuty / email themselves.
     template.resourceCountIs('AWS::SNS::Subscription', 0);
+  });
+
+  test('every GUARDRAIL_VERSION is the one published version of the input guardrail, which is retained (#1079)', () => {
+    const versions = template.findResources('AWS::Bedrock::GuardrailVersion');
+    expect(Object.values(versions)).toEqual([expect.objectContaining({ DeletionPolicy: 'Retain', UpdateReplacePolicy: 'Retain' })]);
+    const published = { 'Fn::GetAtt': [Object.keys(versions)[0], 'Version'] };
+    // A nested template would name the version by a stack parameter: read the value the root passes.
+    const pinned = [{ template, parameters: {} as Record<string, unknown> }, ...nestedStacks].flatMap(stack =>
+      Object.values(stack.template.findResources('AWS::Lambda::Function'))
+        .map(fn => fn.Properties.Environment?.Variables?.GUARDRAIL_VERSION)
+        .filter(value => value !== undefined)
+        .map(value => stack.parameters[value.Ref] ?? value));
+    expect(pinned.length).toBeGreaterThan(0);
+    // The guardrail's own Version attribute is DRAFT, which follows every edit instead of pinning one.
+    expect(pinned).toEqual(pinned.map(() => published));
+
+    // The version is named after the guardrail as CloudFormation receives it. The tests of
+    // publishGuardrailVersion() cover a guardrail that is changed after its version was
+    // published; this pins the name itself.
+    const [guardrail] = Object.values(template.findResources('AWS::Bedrock::Guardrail'));
+    const { Tags: _tags, ...properties } = guardrail.Properties;
+    const [[versionId, version]] = Object.entries(versions);
+    const hash = createHash('sha256').update(JSON.stringify([properties, version.Properties.Description])).digest('hex');
+    // The whole id: the guardrail's construct id, the hash, and the eight characters the CDK appends.
+    expect(versionId).toMatch(new RegExp(`^InputGuardrailVersion${hash.slice(0, 16)}[0-9A-F]{8}$`));
+  });
+});
+
+describe('publishGuardrailVersion (#1079)', () => {
+  interface Change { inFront?: boolean; tag?: boolean; inputStrength?: bedrock.ContentFilterStrength; description?: string }
+
+  // TEST-CONVENTION EXEMPTION (cdk/AGENTS.md "synth once in beforeAll"): each case
+  // compares two syntheses, and the stack holds one guardrail.
+  /** Logical id of the version published for a guardrail in a new stack. */
+  function versionId(change: Change = {}): string {
+    const stack = new Stack(new App(), 'Stack');
+    if (change.inFront) new sqs.Queue(stack, 'InFront');
+    const guardrail = new bedrock.Guardrail(stack, 'InputGuardrail', {
+      guardrailName: 'input',
+      contentFilters: [{
+        type: bedrock.ContentFilterType.PROMPT_ATTACK,
+        inputStrength: change.inputStrength ?? bedrock.ContentFilterStrength.MEDIUM,
+        outputStrength: bedrock.ContentFilterStrength.NONE,
+      }],
+    });
+    // Tags.of() would set the tag at synthesis, after the version got its name: set it on the resource now.
+    if (change.tag) guardrail.node.children.find(child => child instanceof CfnGuardrail)!.cdkTagManager.setTag('github:sha', 'abc');
+    publishGuardrailVersion(guardrail, change.description ?? 'Initial version');
+    const ids = Object.keys(Template.fromStack(stack).findResources('AWS::Bedrock::GuardrailVersion'));
+    expect(ids).toHaveLength(1);
+    return ids[0];
+  }
+
+  // Two syntheses in one process differ in their token numbers, as two deploys do.
+  test.each<[string, Change]>([
+    ['in a second synthesis of the same tree', {}],
+    ['with a construct in front of the guardrail', { inFront: true }],
+    ['with a tag on the guardrail', { tag: true }],
+  ])('names the version the same %s', (_case, change) => {
+    expect(versionId(change)).toBe(versionId());
+  });
+
+  test.each<[string, Change]>([
+    ['the configuration of the guardrail', { inputStrength: bedrock.ContentFilterStrength.HIGH }],
+    ['the description of the version', { description: 'Second version' }],
+  ])('names the version anew when %s changes', (_case, change) => {
+    expect(versionId(change)).not.toBe(versionId());
+  });
+
+  test('fails the synthesis when the guardrail changes after its version was published', () => {
+    const stack = new Stack(new App(), 'Stack');
+    const guardrail = new bedrock.Guardrail(stack, 'InputGuardrail', { guardrailName: 'input' });
+    publishGuardrailVersion(guardrail, 'Initial version');
+    guardrail.addContentFilter({
+      type: bedrock.ContentFilterType.PROMPT_ATTACK,
+      inputStrength: bedrock.ContentFilterStrength.MEDIUM,
+      outputStrength: bedrock.ContentFilterStrength.NONE,
+    });
+    expect(() => Template.fromStack(stack)).toThrow('it was changed after publishGuardrailVersion()');
+  });
+
+  const contentFilter = (type: bedrock.ContentFilterType): bedrock.ContentFilter => ({
+    type,
+    inputStrength: bedrock.ContentFilterStrength.MEDIUM,
+    outputStrength: bedrock.ContentFilterStrength.NONE,
+  });
+  const topic = (name: string) => bedrock.Topic.custom({ name, definition: `Advice on ${name}.`, examples: [`What should I do about ${name}?`] });
+  const piiFilter = (type: bedrock.PIIType): bedrock.PIIFilter => ({ type, action: bedrock.GuardrailAction.BLOCK });
+  const regexFilter = (name: string): bedrock.RegexFilter => ({ name, pattern: `${name}-[0-9]+`, action: bedrock.GuardrailAction.BLOCK });
+  const groundingFilter = (type: bedrock.ContextualGroundingFilterType): bedrock.ContextualGroundingFilter => ({ type, threshold: 0.5 });
+  const guardrailProfile = (geography: string) => `arn:aws:bedrock:us-east-1:123456789012:guardrail-profile/${geography}.guardrail.v1:0`;
+
+  // The alpha construct keeps its first rendering of a policy that is not empty, and the
+  // function renders the guardrail at the call. Of the changes below, only the first two
+  // still show in the rendered properties after that: the function finds the others in the
+  // members that the construct renders those properties from.
+  test.each<[string, Omit<bedrock.GuardrailProps, 'guardrailName'>, (guardrail: bedrock.Guardrail) => unknown]>([
+    [
+      'has a property of its resource overridden',
+      {},
+      guardrail => guardrail.node.children.find(child => child instanceof CfnGuardrail)!.addPropertyOverride('BlockedInputMessaging', 'No.'),
+    ],
+    [
+      'gets a second content filter',
+      { contentFilters: [contentFilter(bedrock.ContentFilterType.PROMPT_ATTACK)] },
+      guardrail => guardrail.addContentFilter(contentFilter(bedrock.ContentFilterType.HATE)),
+    ],
+    [
+      'gets a second denied topic',
+      { deniedTopics: [topic('investments')] },
+      guardrail => guardrail.addDeniedTopicFilter(topic('medication')),
+    ],
+    [
+      'gets a second PII filter',
+      { piiFilters: [piiFilter(bedrock.GeneralPIIType.ADDRESS)] },
+      guardrail => guardrail.addPIIFilter(piiFilter(bedrock.GeneralPIIType.EMAIL)),
+    ],
+    [
+      'gets a second regex filter',
+      { regexFilters: [regexFilter('ticket')] },
+      guardrail => guardrail.addRegexFilter(regexFilter('invoice')),
+    ],
+    [
+      'gets a second word filter',
+      { wordFilters: [{ text: 'first' }] },
+      guardrail => guardrail.addWordFilter({ text: 'second' }),
+    ],
+    [
+      // The library has one managed word list, and accepts it twice.
+      'gets a second managed word list',
+      { managedWordListFilters: [{ type: bedrock.ManagedWordFilterType.PROFANITY }] },
+      guardrail => guardrail.addManagedWordListFilter({ type: bedrock.ManagedWordFilterType.PROFANITY }),
+    ],
+    [
+      'gets a second contextual grounding filter',
+      { contextualGroundingFilters: [groundingFilter(bedrock.ContextualGroundingFilterType.GROUNDING)] },
+      guardrail => guardrail.addContextualGroundingFilter(groundingFilter(bedrock.ContextualGroundingFilterType.RELEVANCE)),
+    ],
+    // Words and managed word lists share a policy, as regex and PII filters do. Once the
+    // policy is rendered, the empty list of the pair is kept as well.
+    [
+      'gets its first word filter beside a managed word list',
+      { managedWordListFilters: [{ type: bedrock.ManagedWordFilterType.PROFANITY }] },
+      guardrail => guardrail.addWordFilter({ text: 'first' }),
+    ],
+    [
+      'gets its first managed word list beside a word filter',
+      { wordFilters: [{ text: 'first' }] },
+      guardrail => guardrail.addManagedWordListFilter({ type: bedrock.ManagedWordFilterType.PROFANITY }),
+    ],
+    [
+      'gets its first regex filter beside a PII filter',
+      { piiFilters: [piiFilter(bedrock.GeneralPIIType.ADDRESS)] },
+      guardrail => guardrail.addRegexFilter(regexFilter('ticket')),
+    ],
+    [
+      'gets its first PII filter beside a regex filter',
+      { regexFilters: [regexFilter('ticket')] },
+      guardrail => guardrail.addPIIFilter(piiFilter(bedrock.GeneralPIIType.ADDRESS)),
+    ],
+    // No method of the construct makes the changes below: they are written to the object
+    // that the caller passed in, or to a member that TypeScript declares readonly.
+    [
+      'has one of its filters changed in place',
+      { wordFilters: [{ text: 'first' }] },
+      guardrail => Object.assign(guardrail.wordFilters[0], { text: 'other' }),
+    ],
+    [
+      'has the type of its PII filter changed in place',
+      { piiFilters: [piiFilter(bedrock.GeneralPIIType.ADDRESS)] },
+      guardrail => Object.assign(guardrail.piiFilters[0], { type: bedrock.GeneralPIIType.EMAIL }),
+    ],
+    [
+      'has its cross-Region profile changed in place',
+      { crossRegionConfig: { guardrailProfileArn: guardrailProfile('us') } },
+      guardrail => Object.assign(guardrail.crossRegionConfig!, { guardrailProfileArn: guardrailProfile('eu') }),
+    ],
+    [
+      'has its list of content filters replaced',
+      { contentFilters: [contentFilter(bedrock.ContentFilterType.PROMPT_ATTACK)] },
+      guardrail => Object.assign(guardrail, { contentFilters: [contentFilter(bedrock.ContentFilterType.HATE)] }),
+    ],
+    [
+      'has the tier of its content filters changed',
+      { contentFilters: [contentFilter(bedrock.ContentFilterType.PROMPT_ATTACK)] },
+      guardrail => Object.assign(guardrail, { contentFiltersTierConfig: bedrock.TierConfig.STANDARD }),
+    ],
+    [
+      'has the tier of its denied topics changed',
+      { deniedTopics: [topic('investments')] },
+      guardrail => Object.assign(guardrail, { topicsTierConfig: bedrock.TierConfig.STANDARD }),
+    ],
+  ])('fails the synthesis when the guardrail %s after its version was published', (_case, configured, change) => {
+    const stack = new Stack(new App(), 'Stack');
+    const guardrail = new bedrock.Guardrail(stack, 'InputGuardrail', { guardrailName: 'input', ...configured });
+    publishGuardrailVersion(guardrail, 'Initial version');
+    change(guardrail);
+    expect(() => Template.fromStack(stack)).toThrow('it was changed after publishGuardrailVersion()');
+  });
+
+  // The function compares the ten members that the alpha library renders the guardrail's
+  // properties from. A later version of the library that renders from one more can keep its
+  // first rendering of that one as well, and no test above would fail. This one fails when
+  // the new member is a list, or is read by a `generateCfn...` method as these ten are: name
+  // it in `sources` of the function, give it a row in the table above, and add it here.
+  test('knows the members that the alpha construct renders the properties from', () => {
+    const guardrail = new bedrock.Guardrail(new Stack(new App(), 'Stack'), 'InputGuardrail', { guardrailName: 'input' });
+    const members = new Set<string>();
+    // What its `generateCfn...` methods read. The exported class is the one that its decorator
+    // returns, so the methods are further up. In their text, `this.generateCfn...` is a call
+    // of another of them, and no member.
+    for (let proto = Object.getPrototypeOf(guardrail); proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
+      for (const method of Object.getOwnPropertyNames(proto).filter(name => name.startsWith('generateCfn'))) {
+        for (const [, member] of String(proto[method]).matchAll(/\bthis\.(?!generateCfn)(\w+)/g)) members.add(member);
+      }
+    }
+    // And every list that the construct holds, whichever way a later version renders it.
+    for (const [member, value] of Object.entries(guardrail)) if (Array.isArray(value)) members.add(member);
+    expect([...members].sort()).toEqual([
+      'contentFilters', 'contentFiltersTierConfig', 'contextualGroundingFilters', 'crossRegionConfig', 'deniedTopics',
+      'managedWordListFilters', 'piiFilters', 'regexFilters', 'topicsTierConfig', 'wordFilters',
+    ]);
   });
 });
 
@@ -1373,6 +1708,11 @@ describe('AgentStack with the Lambda MicroVMs substrate gate (--context compute_
     // Runtime (443) + build-time (443 + 80, for apt-get) — see ADR-021's
     // build-time-egress security-table row.
     childTemplate.resourceCountIs('AWS::Lambda::NetworkConnector', 2);
+  });
+
+  test('creates no CloudWatch alarm in the child stack, which the test of the alerts topic does not read (#686)', () => {
+    // An alarm added there has to be passed to operationalAlerts.addAlarmActions in stacks/agent.ts, and its action checked here.
+    childTemplate.resourceCountIs('AWS::CloudWatch::Alarm', 0);
   });
 
   test('does NOT provision the ECS substrate (the gates are mutually exclusive)', () => {
@@ -1811,9 +2151,9 @@ describe('AgentStack solution attribution (#319): AWS_SDK_UA_APP_ID via stack-le
     // A loose `toBeGreaterThan` let a whole integration construct disappear
     // unnoticed; the exact count fails if a Lambda is dropped OR if a new one
     // is added without being attributed below.
-    // 47 existing handlers (4 scheduled maintenance jobs nested) + 2 registry
+    // 48 existing handlers (5 scheduled maintenance jobs nested) + 2 registry
     // provisioning handlers + 4 registry API handlers in nested stacks.
-    expect(abcaLambdas.length).toBe(53);
+    expect(abcaLambdas.length).toBe(54);
     // Every ABCA-authored Lambda must carry the canonical `#` app-id. Collect
     // any offenders so a failure names the exact logical id(s) that are naked.
     const unattributed = abcaLambdas
@@ -1961,11 +2301,10 @@ describe('AgentStack Linear identity vault gate (#809)', () => {
 
   test('flag on: agent runtime role gets the token data-plane grant + the agent env is set', () => {
     const app = new App({ context: { enableLinearIdentityVault: true } });
-    const template = Template.fromStack(
-      new AgentStack(app, 'LinearVaultOnStack', {
-        env: { account: '123456789012', region: 'us-east-1' },
-      }),
-    );
+    const stack = new AgentStack(app, 'LinearVaultOnStack', {
+      env: { account: '123456789012', region: 'us-east-1' },
+    });
+    const template = Template.fromStack(stack);
     // The workload identity is provisioned.
     template.resourceCountIs('Custom::LinearWorkloadIdentity', 1);
     // Some role is granted the two token data-plane actions. Asserted on the
@@ -1998,6 +2337,9 @@ describe('AgentStack Linear identity vault gate (#809)', () => {
     // single AWS::CloudFormation::Stack for it.
     expect(rendered).not.toContain('Custom::CDKBucketDeployment');
     expect(rendered).toContain('LinearVaultConsentPageStack');
+    // The test of the alerts topic (#686) does not read this nested stack. An alarm added there has to be passed to
+    // operationalAlerts.addAlarmActions in stacks/agent.ts, and its action checked here.
+    Template.fromStack(stack.node.findChild('LinearVaultConsentPageStack') as NestedStack).resourceCountIs('AWS::CloudWatch::Alarm', 0);
   });
 
   test('the workload identity name is STACK-scoped, so two stacks cannot share one', () => {

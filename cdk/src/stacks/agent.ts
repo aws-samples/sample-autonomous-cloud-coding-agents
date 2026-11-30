@@ -17,10 +17,13 @@
  *  SOFTWARE.
  */
 
+import { createHash } from 'node:crypto';
 import * as path from 'path';
 import * as bedrock from '@aws-cdk/aws-bedrock-alpha';
 import { ArnFormat, AspectPriority, Aspects, Stack, StackProps, NestedStack, RemovalPolicy, CfnOutput, CfnResource, Duration, Fn, Lazy } from 'aws-cdk-lib';
+import { CfnGuardrail, CfnGuardrailVersion } from 'aws-cdk-lib/aws-bedrock';
 import * as agentcore from 'aws-cdk-lib/aws-bedrockagentcore';
+import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as ecr_assets from 'aws-cdk-lib/aws-ecr-assets';
 import * as iam from 'aws-cdk-lib/aws-iam';
@@ -70,6 +73,7 @@ import { OperationalAlerts } from '../constructs/operational-alerts';
 import { OrchestrationReconciler } from '../constructs/orchestration-reconciler';
 import { OrchestrationTable } from '../constructs/orchestration-table';
 import { PendingUploadCleanup } from '../constructs/pending-upload-cleanup';
+import { PrOutcomeSweep } from '../constructs/pr-outcome-sweep';
 import { AgentRegistryStack } from '../constructs/registry';
 import { RegistryApi } from '../constructs/registry-api';
 import { RepoTable } from '../constructs/repo-table';
@@ -91,9 +95,71 @@ import { WebhookTable } from '../constructs/webhook-table';
 import { assertCapabilitiesAvailable } from '../deployment/capabilities';
 import { channelOauthSecretPatterns, DeploymentFeatures, enabledFeatures, resolveDeploymentFeatures } from '../deployment/features';
 import { resolveComputeBackends } from '../handlers/shared/compute-backend';
+import { WEBHOOK_METRIC_NAMESPACE, WEBHOOK_SCREENING_FAILED_METRIC } from '../handlers/shared/webhook-screening-metric';
 
 /** Max length of the Bedrock Guardrail name (CloudFormation constraint). */
 const GUARDRAIL_NAME_MAX_LENGTH = 50;
+
+/** Hex digits of the configuration hash that end the construct id of a guardrail version. */
+const GUARDRAIL_VERSION_HASH_LENGTH = 16;
+
+/**
+ * Publishes a version of the guardrail and returns its number.
+ *
+ * The construct id ends in a hash of the guardrail's CloudFormation properties and of
+ * the description, so a deploy publishes a version when the guardrail changed and only
+ * then. `createVersion()` of the alpha library names the version after an unresolved
+ * token (aws/aws-cdk#38674), whose text differs from one synthesis to the next: nearly
+ * every deploy published a version, until the guardrail reached its version quota (#1079).
+ *
+ * The properties are rendered here, not at synthesis, and the alpha construct keeps what
+ * it rendered: a filter added after this call can be missing from the template. A cached
+ * `Lazy` value in a property keeps what it produces here. Call this once the guardrail is
+ * fully configured. A validation that this call adds to the guardrail fails the synthesis
+ * when the rendered properties, or the JSON text of the filters, tiers and cross-Region
+ * configuration that the construct renders them from, are no longer what they were at this
+ * call. Tags are left out, because a deploy tag does not change the guardrail.
+ */
+export function publishGuardrailVersion(guardrail: bedrock.Guardrail, description: string): string {
+  const resource = guardrail.node.children.find(child => child instanceof CfnGuardrail)!;
+  // What CloudFormation will receive, the defaults of the alpha library included.
+  // The CDK names a Lambda version after the same rendering of its function.
+  const configuration = (): string => {
+    const rendered: { Resources: Record<string, { Properties: Record<string, unknown> }> }
+      = Stack.of(guardrail).resolve(resource._toCloudFormation());
+    const { Tags: _tags, ...properties } = Object.values(rendered.Resources)[0].Properties;
+    return JSON.stringify([properties, description]);
+  };
+  // What the alpha construct renders the policies and the cross-Region configuration from.
+  // It keeps the first rendering of each that is not empty, so once `configuration()` has
+  // run, a change of these members can be missing from every later rendering, the template
+  // included.
+  const sources = (): string => JSON.stringify([
+    guardrail.contentFilters, guardrail.deniedTopics, guardrail.piiFilters, guardrail.regexFilters, guardrail.wordFilters,
+    guardrail.managedWordListFilters, guardrail.contextualGroundingFilters,
+    guardrail.contentFiltersTierConfig, guardrail.topicsTierConfig, guardrail.crossRegionConfig,
+  ]);
+  const published = configuration();
+  const publishedSources = sources();
+  const hash = createHash('sha256').update(published).digest('hex');
+  const version = new CfnGuardrailVersion(guardrail, `Version${hash.slice(0, GUARDRAIL_VERSION_HASH_LENGTH)}`, {
+    guardrailIdentifier: guardrail.guardrailId,
+    description,
+  });
+  // The name is fixed now: a later change of the guardrail would reach the draft at most, and
+  // no version. A property that takes a value from another stack renders differently by then,
+  // and fails too.
+  guardrail.node.addValidation({
+    validate: () => configuration() === published && sources() === publishedSources ? [] : [
+      'The guardrail does not have the properties its version was named after: it was changed after '
+      + 'publishGuardrailVersion(), or one of its properties takes a value from another stack.',
+    ],
+  });
+  // A retained durable Lambda version also pins GUARDRAIL_VERSION. Preserve that
+  // immutable dependency when a change of the guardrail publishes a new version.
+  version.applyRemovalPolicy(RemovalPolicy.RETAIN);
+  return version.attrVersion;
+}
 
 /** AgentCore Runtime session lifecycle ceiling (hours) — the AgentCore maximum. */
 const RUNTIME_SESSION_TIMEOUT_HOURS = 8;
@@ -138,6 +204,34 @@ function linearVaultWorkloadName(stack: Stack): string {
   return suffix
     ? `${LINEAR_VAULT_WORKLOAD_PREFIX}_${suffix.slice(0, room)}`
     : LINEAR_VAULT_WORKLOAD_PREFIX;
+}
+
+const WEBHOOK_SCREENING_ALARM_PERIOD_MINUTES = 5;
+
+/**
+ * One drop alarms (#794). The metric gets a datapoint only when a webhook event meets a
+ * failing guardrail call, so a rule that waits for several datapoints can miss an outage.
+ */
+function webhookScreeningAlarms(scope: Construct, trackerDeployed: boolean): cloudwatch.Alarm[] {
+  if (!trackerDeployed) return [];
+  return [new cloudwatch.Alarm(scope, 'WebhookScreeningFailedAlarm', {
+    // No dimensions: the total that every source adds to.
+    metric: new cloudwatch.Metric({
+      namespace: WEBHOOK_METRIC_NAMESPACE,
+      metricName: WEBHOOK_SCREENING_FAILED_METRIC,
+      statistic: 'Sum',
+      period: Duration.minutes(WEBHOOK_SCREENING_ALARM_PERIOD_MINUTES),
+    }),
+    threshold: 1,
+    evaluationPeriods: 1,
+    comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+    treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    alarmDescription:
+      'Guardrail screening of Jira or Linear comments, Linear project documents or the session context of a '
+      + 'Linear agent session failed, so that content was dropped. '
+      + 'A task created from the event runs without it. '
+      + 'Search the Jira and Linear webhook processor logs for "screening unavailable" (#794).',
+  })];
 }
 
 /** Properties for {@link AgentStack}. */
@@ -217,7 +311,7 @@ export class AgentStack extends Stack {
   /** Set when deployed with the Linear identity vault; the console then mints tokens through it. */
   public readonly linearIdentityVault?: LinearIdentityVault;
 
-  // eslint-disable-next-line complexity -- predates the ceiling (123; 108 when it landed); must not grow
+  // eslint-disable-next-line complexity -- predates the ceiling (120; 108 when it landed); must not grow
   constructor(scope: Construct, id: string, props: AgentStackProps = {}) {
     super(scope, id, props);
 
@@ -309,7 +403,9 @@ export class AgentStack extends Stack {
     ]);
 
     // Server access logging intentionally disabled. Rationale:
-    //  - writes: only the agent runtime IAM role (``grantPut`` below).
+    //  - uploads: only the per-task SessionRole (``AgentSessionRole``
+    //    below), tag-scoped to its own user and task prefixes. No
+    //    compute role holds a grant on this bucket.
     //  - reads: only via short-lived presigned URL issued by
     //    ``get-trace-url`` after a Cognito auth check + ownership
     //    check against the TaskRecord.
@@ -327,7 +423,7 @@ export class AgentStack extends Stack {
     NagSuppressions.addResourceSuppressions(traceArtifactsBucket.bucket, [
       {
         id: 'AwsSolutions-S1',
-        reason: 'Debug-only artifacts (design §10.1) with 7-day TTL; writes confined to runtime IAM role by grantPut; reads only via short-lived presigned URLs from an authn\'d handler. Object-level audit intentionally omitted — cost/complexity of CloudTrail data events or a log bucket is not justified for opt-in --trace usage.',
+        reason: 'Debug-only artifacts (design §10.1) with 7-day TTL; uploads confined to the per-task SessionRole, tag-scoped to its own user and task prefixes; reads only via short-lived presigned URLs from an authn\'d handler. Object-level audit intentionally omitted — cost/complexity of CloudTrail data events or a log bucket is not justified for opt-in --trace usage.',
       },
     ]);
 
@@ -506,14 +602,11 @@ export class AgentStack extends Stack {
       ],
     });
 
-    inputGuardrail.createVersion('Initial version');
-    // A retained durable Lambda version also pins GUARDRAIL_VERSION. Preserve
-    // that immutable dependency across updates, even when CDK creates a new one.
-    for (const child of inputGuardrail.node.findAll()) {
-      if (child instanceof CfnResource && child.cfnResourceType === 'AWS::Bedrock::GuardrailVersion') {
-        child.applyRemovalPolicy(RemovalPolicy.RETAIN);
-      }
-    }
+    // The version every consumer pins: `inputGuardrail.guardrailVersion` is the working
+    // draft. The guardrail gets its whole configuration in the constructor above: a
+    // change made to it after this line would reach no published version. The comment
+    // of publishGuardrailVersion() says which changes fail the synthesis.
+    const inputGuardrailVersion = publishGuardrailVersion(inputGuardrail, 'Initial version');
 
     // --- TaskApi is constructed before the orchestrator (which it needs the
     // ARN of) and before the Runtime (which it needs the ARN of, for the
@@ -585,7 +678,7 @@ export class AgentStack extends Stack {
       apiKeyTable: apiKeyTable.table,
       orchestratorFunctionArn: lazyOrchestratorArn,
       guardrailId: inputGuardrail.guardrailId,
-      guardrailVersion: inputGuardrail.guardrailVersion,
+      guardrailVersion: inputGuardrailVersion,
       ...(agentCoreEnabled && { agentCoreStopSessionRuntimeArn: lazyRuntimeArn }),
       ...(ecsEnabled && { ecsClusterArn: lazyEcsClusterArn }),
       traceArtifactsBucket: traceArtifactsBucket.bucket,
@@ -1383,7 +1476,7 @@ export class AgentStack extends Stack {
       githubTokenSecretArn: githubTokenSecret.secretArn,
       memoryId: agentMemory.memory.memoryId,
       guardrailId: inputGuardrail.guardrailId,
-      guardrailVersion: inputGuardrail.guardrailVersion,
+      guardrailVersion: inputGuardrailVersion,
       attachmentsBucket: attachmentsBucket.bucket,
       ...(agentRegistry && { agentRegistryId: agentRegistry.registryId }),
       // ADR-021 P2: non-secret platform identifiers the orchestrator forwards to
@@ -1524,6 +1617,15 @@ export class AgentStack extends Stack {
       attachmentsBucket: attachmentsBucket.bucket,
     });
 
+    // --- Pull-request outcomes ---
+    // Reads from GitHub, once an hour, what became of each new pull request that
+    // ABCA follows, and records it on the task for the factory scoreboard.
+    const prOutcomeSweep = new PrOutcomeSweep(concurrencyMaintenance, 'PrOutcomeSweep', {
+      taskTable: taskTable.table,
+      taskEventsTable: taskEventsTable.table,
+      githubTokenSecret,
+    });
+
     // FanOutConsumer is constructed below LinearIntegration so the
     // Linear dispatcher can receive ``linearIntegration.workspaceRegistryTable``.
 
@@ -1555,7 +1657,7 @@ export class AgentStack extends Stack {
         repoTable: repoTable.table,
         orchestratorFunctionArn: orchestrator.alias.functionArn,
         guardrailId: inputGuardrail.guardrailId,
-        guardrailVersion: inputGuardrail.guardrailVersion,
+        guardrailVersion: inputGuardrailVersion,
       });
 
       // --- Slack App setup outputs ---
@@ -1652,7 +1754,7 @@ export class AgentStack extends Stack {
       orchestrationTable: orchestrationTable.table,
       orchestratorFunctionArn: orchestrator.alias.functionArn,
       guardrailId: inputGuardrail.guardrailId,
-      guardrailVersion: inputGuardrail.guardrailVersion,
+      guardrailVersion: inputGuardrailVersion,
       // Throttle the seed-time root release to the free concurrency
       // budget so a wide-root epic doesn't over-release roots admission then
       // hard-fails (an unrecoverable failure — a root has no predecessor for
@@ -1695,7 +1797,7 @@ export class AgentStack extends Stack {
     repoTable.table.grantReadData(orchestrationReconciler.fn);
     orchestrationReconciler.fn.addEnvironment('REPO_TABLE_NAME', repoTable.table.tableName);
     orchestrationReconciler.fn.addEnvironment('GUARDRAIL_ID', inputGuardrail.guardrailId);
-    orchestrationReconciler.fn.addEnvironment('GUARDRAIL_VERSION', inputGuardrail.guardrailVersion);
+    orchestrationReconciler.fn.addEnvironment('GUARDRAIL_VERSION', inputGuardrailVersion);
     orchestrationReconciler.fn.addEnvironment(
       'ORCHESTRATOR_FUNCTION_ARN',
       orchestrator.alias.functionArn,
@@ -1765,7 +1867,7 @@ export class AgentStack extends Stack {
       repoTable.table.grantReadData(strandedOrchestrationReconciler.fn);
       strandedOrchestrationReconciler.fn.addEnvironment('REPO_TABLE_NAME', repoTable.table.tableName);
       strandedOrchestrationReconciler.fn.addEnvironment('GUARDRAIL_ID', inputGuardrail.guardrailId);
-      strandedOrchestrationReconciler.fn.addEnvironment('GUARDRAIL_VERSION', inputGuardrail.guardrailVersion);
+      strandedOrchestrationReconciler.fn.addEnvironment('GUARDRAIL_VERSION', inputGuardrailVersion);
       strandedOrchestrationReconciler.fn.addToRolePolicy(new iam.PolicyStatement({
         actions: ['lambda:InvokeFunction'],
         resources: [orchestrator.alias.functionArn],
@@ -1915,7 +2017,7 @@ export class AgentStack extends Stack {
       repoTable: repoTable.table,
       orchestratorFunctionArn: orchestrator.alias.functionArn,
       guardrailId: inputGuardrail.guardrailId,
-      guardrailVersion: inputGuardrail.guardrailVersion,
+      guardrailVersion: inputGuardrailVersion,
       // Lets the processor fetch, screen, and store Jira media attachments at
       // task-admission time. Same bucket the orchestrator hydrates from.
       attachmentsBucket: attachmentsBucket.bucket,
@@ -2119,8 +2221,8 @@ export class AgentStack extends Stack {
     // is no RestackProcessor Lambda to wire here.
 
     // --- Operational alerts channel (§11.5 follow-up, issue #629) ---
-    // A single stack-wide SNS topic that the DLQ-depth alarms publish to
-    // on state change, so poison-pill accumulation pushes a notification
+    // A single stack-wide SNS topic that every alarm of this stack publishes
+    // to when it goes into ALARM, so a failure pushes a notification
     // instead of sitting silently in the Alarms console. Delivery target
     // is configurable: pass an email via `-c alertEmail=ops@example.com`
     // (AWS sends a confirmation link that must be clicked), or leave it
@@ -2129,18 +2231,24 @@ export class AgentStack extends Stack {
     const operationalAlerts = new OperationalAlerts(this, 'OperationalAlerts', {
       alertEmail: this.node.tryGetContext('alertEmail') as string | undefined,
     });
-    // Wire the DLQ-depth alarms shipped in #117 (FanOut + approval-metrics
-    // publisher) plus the screenshot processor's async-invoke DLQ alarm —
-    // all three share the threshold-1 "records landed in a DLQ" shape.
+    // Every alarm of the stack is listed here (#686). A test in
+    // test/stacks/agent.test.ts fails on an alarm that is left out.
     operationalAlerts.addAlarmActions(
+      orchestrator.errorAlarm,
       fanOutConsumer.dlqDepthAlarm,
       approvalMetricsPublisher.dlqAlarm,
-      ...(githubScreenshot ? [githubScreenshot.processorDlqDepthAlarm] : []),
+      ...(githubScreenshot
+        ? [githubScreenshot.processorDlqDepthAlarm, githubScreenshot.processorErrorAlarm]
+        : []),
       budgetAlerts.warningAlarm,
       budgetAlerts.exceededAlarm,
       budgetAlerts.teamMembershipUnresolvedAlarm,
       // #1063: XSS-shaped bodies counted (not blocked) on the signed webhook routes.
       ...[taskApi.webhookXssCountedAlarm].filter(alarm => alarm !== undefined),
+      // Only with Linear or Jira, which emit the metric (#794). In the maintenance stack
+      // because the widest inline deployment fills the root stack's resource budget.
+      ...webhookScreeningAlarms(concurrencyMaintenance, issueOrchestrationEnabled),
+      prOutcomeSweep.errorAlarm,
     );
 
     // #812: the Linear webhook processor announces a revoked authorization here.
@@ -2165,7 +2273,7 @@ export class AgentStack extends Stack {
 
     new CfnOutput(this, 'OperationalAlertsTopicArn', {
       value: operationalAlerts.topic.topicArn,
-      description: 'SNS topic for DLQ-depth CloudWatch alarms — subscribe Slack / PagerDuty / email here (#629)',
+      description: 'SNS topic that every CloudWatch alarm of this stack notifies — subscribe Slack / PagerDuty / email here (#629)',
     });
 
     if (githubScreenshot) {

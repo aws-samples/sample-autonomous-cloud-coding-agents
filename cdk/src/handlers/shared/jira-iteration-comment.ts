@@ -26,7 +26,7 @@ import {
 import type { JiraPreviewBudget } from './jira-preview-budget';
 import { jiraIterationFrame, renderJiraFinalStatusComment } from './jira-status-comment';
 import { logger } from './logger';
-import { coerceNumericOrNull } from './numeric';
+import { coerceNumericOrNull, completedTurnsOrNull } from './numeric';
 import { isAllowedScreenshotUrl } from './screenshot-url';
 import type { TaskRecord } from './types';
 
@@ -45,19 +45,19 @@ export function jiraPreviewDocument(screenshotUrl: unknown, previewUrl: unknown)
   ]);
 }
 
-function render(task: TaskRecord): Record<string, unknown> {
+function renderIterationComment(task: TaskRecord): Record<string, unknown> {
   const terminal = TERMINAL_STATUSES.includes(task.status);
   const saved = task.jira_iteration_status;
   // Only build a fallback when no usable status was persisted. Runtime result
   // metrics may be numeric strings, just as in the fan-out notification path.
-  const metric = (field: 'cost_usd' | 'turns_attempted' | 'max_turns' | 'duration_s') =>
+  const metric = (field: 'cost_usd' | 'turns_completed' | 'max_turns' | 'duration_s') =>
     coerceNumericOrNull(task[field], { field, task_id: task.task_id }, logger);
   const body = saved && (!terminal || saved.terminal) ? saved.body : terminal
     ? buildAdfDocument(renderJiraFinalStatusComment({
       ...jiraIterationFrame(`task_${String(task.status).toLowerCase()}`, task.build_passed, null),
       prUrl: task.pr_url ?? null,
       costUsd: metric('cost_usd'),
-      turns: metric('turns_attempted'),
+      turns: completedTurnsOrNull(metric('turns_completed')),
       maxTurns: metric('max_turns'),
       durationS: metric('duration_s'),
       taskId: task.task_id,
@@ -115,12 +115,12 @@ export async function updateJiraIterationComment(
       return { ok: false, retryable: false };
     }
     for (let attempt = 0; task && attempt < MAX_CONVERGENCE_ATTEMPTS; attempt += 1) {
-      const body = render(task);
+      const body = renderIterationComment(task);
       const result = await run(() => updateIssueCommentAdf(ctx, issueId, commentId, body));
       if (!result.ok) return result;
       wrote = true;
       task = await load();
-      if (!task || JSON.stringify(render(task)) === JSON.stringify(body)) return { ok: true };
+      if (!task || JSON.stringify(renderIterationComment(task)) === JSON.stringify(body)) return { ok: true };
     }
     logger.warn('Jira iteration comment did not converge', { event: 'jira.preview.convergence_failed', task_id: taskId });
     return { ok: true };

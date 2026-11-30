@@ -17,7 +17,7 @@
  *  SOFTWARE.
  */
 
-import { coerceNumericOrNull, type CoerceLogger } from '../../../src/handlers/shared/numeric';
+import { coerceNumericOrNull, completedTurnsOrNull, type CoerceLogger } from '../../../src/handlers/shared/numeric';
 
 function mkLogger(): { logger: CoerceLogger; warnCalls: Array<{ message: string; meta?: Record<string, unknown> }> } {
   const warnCalls: Array<{ message: string; meta?: Record<string, unknown> }> = [];
@@ -82,5 +82,27 @@ describe('coerceNumericOrNull', () => {
     coerceNumericOrNull('oops', { field: 'cost_usd', task_id: 't-1', event_id: 'e-1' }, logger);
     expect(warnCalls[0].meta?.raw).toBe('oops');
     expect(warnCalls[0].meta?.event_id).toBe('e-1');
+  });
+
+  // A stored value can be as long as its record, and the warning repeats at every read.
+  test.each([
+    ['a value of 100 characters whole', 'x'.repeat(100), 100],
+    ['the first 100 characters of a longer value', 'x'.repeat(101), 100],
+    ['the first 100 characters of a value as long as a record', `${'x'.repeat(100)}${'y'.repeat(400_000)}`, 100],
+  ])('warn payload carries %s', (_what, value, length) => {
+    const { logger, warnCalls } = mkLogger();
+
+    expect(coerceNumericOrNull(value, { field: 'cost_usd' }, logger)).toBeNull();
+    expect(warnCalls[0].meta?.raw).toBe('x'.repeat(length));
+  });
+});
+
+describe('completedTurnsOrNull', () => {
+  test.each([1, 27, 100])('keeps a count of %p', (turns) => {
+    expect(completedTurnsOrNull(turns)).toBe(turns);
+  });
+
+  test.each([undefined, null, 0, -0, -3, NaN, Infinity, -Infinity])('treats %p as no count', (turns) => {
+    expect(completedTurnsOrNull(turns)).toBeNull();
   });
 });

@@ -163,8 +163,8 @@ afterEach(() => {
   }
   mockIterationStatus.mockClear();
 });
-// Delivery convergence is exercised with real interleavings in jira-preview.test.ts.
-jest.mock('../../src/handlers/shared/jira-preview', () => ({
+// Delivery convergence is exercised with real interleavings in jira-iteration-comment.test.ts.
+jest.mock('../../src/handlers/shared/jira-iteration-comment', () => ({
   updateJiraIterationComment: (_ddb: unknown, _table: string, _task: string,
     ctx: unknown, issue: string, comment: string, status: { body: unknown; terminal: boolean }) => {
     mockIterationStatus(status);
@@ -403,7 +403,7 @@ describe('fanout-task-events: per-channel filter contract (design §6.2)', () =>
     expect(f.has('task_stranded')).toBe(false);
   });
 
-  test('GitHub subscribes to pr_created + terminal (edit-in-place surface)', () => {
+  test('GitHub subscribes to pr_created + terminal events + task_timed_out (edit-in-place surface)', () => {
     const f = CHANNEL_DEFAULTS.github;
     expect([...f].sort()).toEqual([
       'pr_created',
@@ -411,6 +411,7 @@ describe('fanout-task-events: per-channel filter contract (design §6.2)', () =>
       'task_completed',
       'task_failed',
       'task_stranded',
+      'task_timed_out',
     ]);
   });
 
@@ -551,12 +552,10 @@ describe('fanout-task-events: routeEvent (per-channel dispatch)', () => {
     expect([...outcome.dispatched].sort()).toEqual(['github', 'jira', 'linear', 'slack']);
   });
 
-  test('task_timed_out routes to Slack + Jira + Linear (all three now subscribe)', async () => {
+  test('task_timed_out routes to Slack + GitHub + Jira + Linear', async () => {
     // ``task_timed_out`` is a distinct terminal event the orchestrator emits.
-    // Slack + Jira always had it; Linear does too, so a timed-out standalone
-    // iteration settles. Email excludes it.
     const outcome = await routeEvent(mk('task_timed_out'));
-    expect([...outcome.dispatched].sort()).toEqual(['jira', 'linear', 'slack']);
+    expect([...outcome.dispatched].sort()).toEqual(['github', 'jira', 'linear', 'slack']);
   });
 
   test('agent_error routes only to Slack', async () => {
@@ -1345,6 +1344,29 @@ describe('fanout-task-events: GitHub dispatcher (Chunk J)', () => {
     expect(mockRenderCommentBody.mock.calls[0][0].prUrl).toBeNull();
   });
 
+  // ---- Timeout (#583) ----
+
+  test('a timed-out task gets its comment updated', async () => {
+    mockDdbSend.mockReset().mockImplementation((cmd: { _type?: string }) => {
+      if (cmd?._type === 'Get') {
+        return Promise.resolve({
+          Item: { ...TASK_RECORD_BASE, status: 'TIMED_OUT', github_comment_id: 555 },
+        });
+      }
+      return Promise.resolve({});
+    });
+    mockUpsertTaskComment.mockResolvedValueOnce({ commentId: 555, created: false });
+
+    await handler({ Records: [mkEvent('task_timed_out', 't-gh')] });
+
+    expect(mockUpsertTaskComment).toHaveBeenCalledTimes(1);
+    expect(mockUpsertTaskComment.mock.calls[0][0].existingCommentId).toBe(555);
+    expect(mockRenderCommentBody.mock.calls[0][0]).toMatchObject({
+      status: 'TIMED_OUT',
+      latestEventType: 'task_timed_out',
+    });
+  });
+
   // ---- Number-coercion regression (found in deploy validation) ----
 
   test('TaskRecord with string-typed cost_usd/duration_s renders without throwing (DDB Number coercion)', async () => {
@@ -1582,7 +1604,8 @@ describe('fanout-task-events: Linear dispatcher', () => {
     created_at: '2026-04-30T11:50:00Z',
     updated_at: '2026-04-30T12:00:00Z',
     cost_usd: 0.55,
-    turns_attempted: 27,
+    turns_attempted: 41,
+    turns_completed: '27',
     max_turns: 100,
     duration_s: 221,
     pr_url: 'https://github.com/owner/repo/pull/13',
@@ -1634,6 +1657,7 @@ describe('fanout-task-events: Linear dispatcher', () => {
     expect(body).toContain('Task completed');
     expect(body).toContain('$0.55');
     expect(body).toContain('27 / 100');
+    expect(body).not.toContain('41 / 100');
     expect(body).toContain('3m 41s');
     // The PR URL IS rendered on the ✅ success path. The old
     // behavior omitted it, assuming the agent's own step-2 "PR opened" comment
@@ -1644,6 +1668,15 @@ describe('fanout-task-events: Linear dispatcher', () => {
     // cheaper than a missing PR.
     expect(body).toContain('https://github.com/owner/repo/pull/13');
     expect(body).toContain('t-lin');
+  });
+
+  test.each([undefined, 0, '0'])('turns_completed %p is no count, so turns_attempted is not shown', async (turnsCompleted) => {
+    mockGet({ ...TASK_RECORD_LINEAR, turns_completed: turnsCompleted });
+
+    await handler({ Records: [mkEvent('task_completed', 't-lin')] });
+
+    const [, , body] = mockPostIssueComment.mock.calls[0];
+    expect(body).toContain('turns: —');
   });
 
   test('task_failed without PR renders ❌ frame', async () => {
@@ -1674,6 +1707,7 @@ describe('fanout-task-events: Linear dispatcher', () => {
       // classifier reads the error_message text to derive the title.
       error_message: 'Task did not succeed: agent_status="error_max_turns"',
       turns_attempted: 101,
+      turns_completed: 100,
       cost_usd: 3.44,
       duration_s: 1272,
     });
@@ -1686,7 +1720,7 @@ describe('fanout-task-events: Linear dispatcher', () => {
     expect(body).toContain('Shipped a PR but stopped early');
     expect(body).toContain('https://github.com/owner/repo/pull/13');
     expect(body).toContain('$3.44');
-    expect(body).toContain('101 / 100');
+    expect(body).toContain('100 / 100');
     expect(body).toContain('21m 12s');
   });
 
@@ -2470,7 +2504,8 @@ describe('fanout-task-events: Jira dispatcher', () => {
     created_at: '2026-06-30T11:50:00Z',
     updated_at: '2026-06-30T12:00:00Z',
     cost_usd: 0.55,
-    turns_attempted: 27,
+    turns_attempted: 41,
+    turns_completed: '27',
     max_turns: 100,
     duration_s: 221,
     pr_url: 'https://github.com/owner/repo/pull/13',
@@ -2512,12 +2547,22 @@ describe('fanout-task-events: Jira dispatcher', () => {
     expect(text).toContain('Task completed');
     expect(text).toContain('$0.55');
     expect(text).toContain('27 / 100');
+    expect(text).not.toContain('41 / 100');
     expect(text).toContain('3m 41s');
     // Unlike Linear, the PR URL IS rendered on the ✅ success path — the
     // agent-side terminal comment (which carried it) was demoted to this
     // dispatcher, so this is Jira's only surviving PR-link surface.
     expect(text).toContain('https://github.com/owner/repo/pull/13');
     expect(text).toContain('t-jira');
+  });
+
+  test.each([undefined, 0, '0'])('turns_completed %p is no count, so turns_attempted is not shown', async (turnsCompleted) => {
+    mockGet({ ...TASK_RECORD_JIRA, turns_completed: turnsCompleted });
+
+    await handler({ Records: [mkEvent('task_completed', 't-jira')] });
+
+    const [, , body] = mockPostIssueCommentAdf.mock.calls[0];
+    expect(adfText(body)).toContain('turns: —');
   });
 
   test('task_failed without PR renders ❌ frame', async () => {
@@ -2537,6 +2582,7 @@ describe('fanout-task-events: Jira dispatcher', () => {
       ...TASK_RECORD_JIRA,
       error_message: 'Task did not succeed: agent_status="error_max_turns"',
       turns_attempted: 101,
+      turns_completed: 100,
       cost_usd: 3.44,
       duration_s: 1272,
     });
@@ -2550,7 +2596,7 @@ describe('fanout-task-events: Jira dispatcher', () => {
     expect(text).toContain('Shipped a PR but stopped early');
     expect(text).toContain('https://github.com/owner/repo/pull/13');
     expect(text).toContain('$3.44');
-    expect(text).toContain('101 / 100');
+    expect(text).toContain('100 / 100');
     expect(text).toContain('21m 12s');
   });
 
@@ -2668,7 +2714,8 @@ describe('fanout-task-events: Jira dispatcher', () => {
     // A build that was already red before the iteration does not fail the task
     // (the gate counts regressions only), so it ends COMPLETED with
     // build_passed=false. That is not a clean success: Linear, the reconciler
-    // and the re-render in jira-preview.ts all give it the failure rendering.
+    // and the re-render in jira-iteration-comment.ts all give it the failure
+    // rendering.
     mockGet({
       ...TASK_RECORD_JIRA,
       build_passed: false,

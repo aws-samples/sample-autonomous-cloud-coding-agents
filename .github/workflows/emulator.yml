@@ -8,8 +8,8 @@ name: emulator
 # job name ("Emulator integration tests") to the ruleset; it already runs on merge_group,
 # which a required check must do or the merge queue deadlocks (#327).
 #
-# Kept out of build.yml on purpose: deploy.yml and integ.yml start from `workflow_run` on
-# build and need its conclusion to be `success`.
+# A workflow of its own and not a step of the build job, on purpose: that job is the required
+# check `build (agentcore)`, and a red run of this advisory tier must not turn it red.
 on:
   pull_request: {}
   merge_group: {}
@@ -31,7 +31,6 @@ jobs:
       contents: read
     env:
       CI: "true"
-      MISE_EXPERIMENTAL: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,7 +38,7 @@ jobs:
           persist-credentials: false
 
       - name: Install mise
-        uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+        uses: jdx/mise-action@d5574b52816a478f9d4e6529a3f6ff17a8a36785 # v5.2.8
         with:
           version: 2026.10.25 # exact mise release for every workflow (#890); bump by PR
           cache: true
