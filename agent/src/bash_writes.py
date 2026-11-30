@@ -16,15 +16,18 @@ This is a heuristic over the command text, not a sandbox:
   parentheses; quoted paths; ``sudo`` / ``env`` / ``command`` / ``nohup`` /
   ``time`` / ``timeout`` prefixes, leading ``VAR=value`` assignments and the
   words ``if`` / ``then`` / ``else`` / ``do`` / ``{`` / ``!``; ``bash -c`` /
-  ``sh -lc`` scripts and heredocs a shell reads; ``cd DIR`` / ``pushd DIR``
+  ``sh -lc`` scripts, ``eval`` arguments (joined with spaces) and heredocs a
+  shell reads, nested up to three levels; ``cd DIR`` / ``pushd DIR``
   before a relative path, undone by ``popd`` and at the end of a subshell;
   ``..`` segments; ``#`` comments and lines continued with a backslash. Any
   other heredoc body is input, not commands.
 - Not covered: a target built at run time (``> "$F"``, ``$(...)``, backticks)
-  is not guessed at, and neither are writes by other programs (an editor, a
-  script, ``git``, a package manager) or the directory a ``cd`` in an earlier
-  Bash call left the shell in. A command with unbalanced quotes is read
-  as writing to each of its words.
+  is not guessed at, and neither are writes by other programs: an editor, a
+  script or an interpreter's inline code (``python -c``, ``node -e``),
+  ``rsync``, a command run by ``xargs`` or ``find -exec``, ``git`` (``git
+  config``, ``git checkout -- FILE``), a package manager. Nor is the directory
+  a ``cd`` in an earlier Bash call, or inside an ``eval``, left the shell in.
+  A command with unbalanced quotes is read as writing to each of its words.
 """
 
 from __future__ import annotations
@@ -342,6 +345,9 @@ def _command_targets(argv: list[str], depth: int) -> list[str]:
     name = os.path.basename(argv[0])
     args = argv[1:]
     script = _shell_script(args) if name in _SHELLS else None
+    if name == "eval":
+        # eval joins its arguments with spaces and runs the result, as bash -c would.
+        script = " ".join(args[1:] if args[:1] == ["--"] else args)
     if script is not None:
         return _written(script, depth + 1) if depth < _MAX_SHELL_DEPTH else []
     if name == "tee":

@@ -4,6 +4,8 @@ Found in live testing: a Bash redirect wrote a ``.env`` file with no approval,
 because every file rule saw only the Write and Edit tools.
 """
 
+import shlex
+
 import pytest
 
 from bash_writes import bash_written_paths
@@ -199,6 +201,36 @@ def test_a_heredoc_fed_to_a_shell_is_a_script(engine):
     assert decision.outcome == Outcome.DENY
     assert bash_written_paths("sudo sh -s <<EOF\necho x > .env\nEOF") == [".env"]
     assert bash_written_paths("cat > a.md <<EOF\nx\nEOF\necho > .env") == ["a.md", ".env"]
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("eval 'echo A=1 > .env'", [".env"]),
+        # eval joins its arguments with spaces and runs the result.
+        ("eval echo A=1 '>' .env", [".env"]),
+        ("eval -- 'cp a .git/config'", [".git/config", ".git/config/a"]),
+        ("if true; then eval 'tee .env'; fi", [".env"]),
+        ("eval \"bash -c 'echo x > .env'\"", [".env"]),
+        ("eval 'echo hi'", []),
+    ],
+)
+def test_an_eval_script_is_read_like_bash_c(command, expected):
+    assert bash_written_paths(command) == expected
+
+
+def test_an_eval_write_to_an_env_file_needs_approval(engine):
+    d = engine.evaluate_tool_use("Bash", {"command": "eval 'echo A=1 > .env'"})
+    assert d.outcome == Outcome.REQUIRE_APPROVAL
+    assert d.matching_rule_ids == ("write_env_files",)
+
+
+def test_eval_nesting_stops_at_the_shell_depth_limit():
+    # The same limit as bash -c: a script nested deeper than that is not read.
+    deep = "echo x > .env"
+    for _ in range(5):
+        deep = f"eval {shlex.quote(deep)}"
+    assert bash_written_paths(deep) == []
 
 
 def test_a_command_rule_and_a_file_rule_both_count(engine):
