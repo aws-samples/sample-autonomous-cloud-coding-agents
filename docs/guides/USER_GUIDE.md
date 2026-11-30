@@ -950,8 +950,8 @@ The `--scope` flag controls how long the approval carries forward within the run
 | `tool_type_session` | Approves every call to the same tool type (e.g. `Bash`) for the rest of this task. |
 | `tool_type:<name>` | Same as `tool_type_session`, but pinned to a specific tool (`tool_type:Bash`). |
 | `tool_group_session` / `tool_group:<name>` | Same pattern by tool group (`tool_group:file_write` covers `Edit` and `Write`). For a tool that is in no group, `tool_group_session` covers that call only. |
-| `bash_pattern:<glob>` | Approves Bash commands matching a glob (e.g. `bash_pattern:pytest*`). |
-| `write_path:<glob>` | Approves Write/Edit calls whose target path matches the glob (e.g. `write_path:tests/**`). A Bash command that writes such a path is not covered: approve its rule with `rule:<rule_id>`. |
+| `bash_pattern:<glob>` | Approves Bash commands matching a glob (e.g. `bash_pattern:pytest*`). It covers the command's own rules, not a file rule raised by a path the command writes (`git diff > .env` still asks about `write_env_files`). The same holds for `tool_type:Bash`. |
+| `write_path:<glob>` | Approves writing a path that matches the glob (e.g. `write_path:tests/**`): Write/Edit calls, and the file rules of a Bash command that writes it. The command's own rules still apply. `tool_group:file_write` does the same for every path. |
 | `rule:<rule_id>` | Approves every future gate fired by a specific rule. A call that also matches a rule nobody approved still asks, about that rule only. |
 | `all_session` | Nuclear option — approves every subsequent gate in the task. Requires `--yes`. |
 

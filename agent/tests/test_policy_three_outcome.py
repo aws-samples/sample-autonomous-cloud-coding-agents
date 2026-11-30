@@ -554,6 +554,61 @@ class TestThreeOutcomePipeline:
         d = engine.evaluate_tool_use("Bash", {"command": "git status --short"})
         assert d.outcome == Outcome.ALLOW
 
+    @pytest.mark.parametrize(
+        ("approved", "command"),
+        [
+            ("bash_pattern:git *", "git diff > .env"),
+            ("tool_type:Bash", "cp a .env"),
+        ],
+    )
+    def test_a_command_approval_does_not_cover_a_file_the_command_writes(self, approved, command):
+        # The approval was for the command. The file it writes raises its own
+        # rule, which only an approval of that path or of that rule covers.
+        engine = PolicyEngine(task_type="new_task", repo="owner/repo", initial_approvals=[approved])
+        d = engine.evaluate_tool_use("Bash", {"command": command})
+        assert d.outcome == Outcome.REQUIRE_APPROVAL
+        assert d.matching_rule_ids == ("write_env_files",)
+
+    def test_a_command_approval_still_covers_a_command_that_writes_no_gated_file(self):
+        engine = PolicyEngine(
+            task_type="new_task", repo="owner/repo", initial_approvals=["tool_type:Bash"]
+        )
+        d = engine.evaluate_tool_use("Bash", {"command": "npm test"})
+        assert d.outcome == Outcome.ALLOW
+        assert d.reason == "Pre-approved by allowlist"
+
+    @pytest.mark.parametrize(
+        "approvals",
+        [
+            ["write_path:.env"],
+            ["tool_group:file_write"],
+            ["rule:write_env_files"],
+            ["tool_type:Bash", "write_path:*.env"],
+        ],
+    )
+    def test_an_approval_of_the_written_path_or_its_rule_covers_a_bash_write(self, approvals):
+        engine = PolicyEngine(task_type="new_task", repo="owner/repo", initial_approvals=approvals)
+        d = engine.evaluate_tool_use("Bash", {"command": "cp a .env"})
+        assert d.outcome == Outcome.ALLOW
+
+    def test_a_path_approval_does_not_cover_the_command_rules(self):
+        engine = PolicyEngine(
+            task_type="new_task", repo="owner/repo", initial_approvals=["write_path:.env"]
+        )
+        d = engine.evaluate_tool_use("Bash", {"command": "git push --force origin x > .env"})
+        assert d.outcome == Outcome.REQUIRE_APPROVAL
+        assert d.matching_rule_ids == ("force_push_any",)
+
+    @pytest.mark.parametrize(
+        "approvals",
+        [["all_session"], ["tool_type:Bash"], ["bash_pattern:*"], ["tool_group:file_write"]],
+    )
+    def test_no_approval_skips_a_hard_file_rule_of_a_bash_write(self, approvals):
+        engine = PolicyEngine(task_type="new_task", repo="owner/repo", initial_approvals=approvals)
+        d = engine.evaluate_tool_use("Bash", {"command": "echo x > .git/config"})
+        assert d.outcome == Outcome.DENY
+        assert "write_git_internals" in d.reason
+
     def test_write_path_scope_pre_approves_docs(self):
         engine = PolicyEngine(
             task_type="new_task",

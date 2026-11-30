@@ -11,7 +11,9 @@ two Cedar evaluations interleaved with in-process caches:
        Absolute; no --pre-approve scope or blueprint disable can bypass.
     2. Approval allowlist fast-path (tool_type, tool_group, bash_pattern,
        write_path, all_session scopes). Skips human prompt for pre-approved
-       patterns.
+       patterns. For Bash, a command approval covers the command's own rules;
+       the paths it writes still meet the file rules in step 3 unless a
+       write_path / tool_group:file_write scope approves them.
     2.5 Recent-decision cache: same (tool_name, input_sha256) within 60s of a
         DENIED/TIMED_OUT outcome auto-denies. Session-scoped, cleared on
         container restart (§12.8).
@@ -358,8 +360,24 @@ class ApprovalAllowlist:
         """Snapshot of rule-ID scopes, checked post-soft-deny in the engine."""
         return frozenset(self._rule_ids)
 
+    @property
+    def all_session(self) -> bool:
+        """True when every call of the session is approved."""
+        return self._all_session
+
+    def approves_write(self, file_path: str) -> bool:
+        """True when a ``write_path:`` or ``tool_group:file_write`` scope approves
+        writing ``file_path`` (by a file tool or by a Bash command)."""
+        return "file_write" in self._tool_groups or any(
+            fnmatch(file_path, pat) for pat in self._write_path_patterns
+        )
+
     def matches(self, tool_name: str, tool_input: dict) -> bool:
-        """Return True if a non-rule scope pre-approves this tool call."""
+        """Return True if a non-rule scope pre-approves this tool call.
+
+        For ``Bash`` a ``tool_type:``/``bash_pattern:`` match approves the command
+        only: the engine still gates the files the command writes.
+        """
         if self._all_session:
             return True
         if tool_name in self._tool_types:
@@ -1203,8 +1221,18 @@ class PolicyEngine:
                     reason=reason, duration_ms=(time.monotonic() - start) * 1000
                 )
 
-            # STEP 2 — Allowlist fast-path (tool-scope).
-            if self._allowlist.matches(tool_name, tool_input):
+            # STEP 2 — Allowlist fast-path (tool-scope). An approval of a Bash
+            # command covers the command's own rules (invoke_tool, execute_bash),
+            # not the file rules of the paths it writes: those go on to the
+            # soft-deny eval below, where only an approval of the path
+            # (``approves_write``) or of the file rule skips them. Hard rules ran
+            # in step 1 and are never skipped.
+            command_approved = self._allowlist.matches(tool_name, tool_input)
+            if command_approved and (
+                tool_name != "Bash"
+                or self._allowlist.all_session
+                or not self._gated_written_paths(tool_input.get("command", ""))
+            ):
                 return PolicyDecision.allow(
                     reason="Pre-approved by allowlist",
                     duration_ms=(time.monotonic() - start) * 1000,
@@ -1238,6 +1266,8 @@ class PolicyEngine:
                 tool_input,
                 base_context,
                 tier_name="soft",
+                command_approved=command_approved,
+                path_approved=self._allowlist.approves_write,
             )
             if soft_decision and soft_decision[0] == "deny":
                 all_matching_ids = _matching_rule_ids(
@@ -1328,6 +1358,10 @@ class PolicyEngine:
 
     # ---- Per-action routing ------------------------------------------------
 
+    def _gated_written_paths(self, command: str) -> list[str]:
+        """The paths ``command`` writes that no path approval covers."""
+        return [p for p in bash_written_paths(command) if not self._allowlist.approves_write(p)]
+
     def _eval_for_tool(
         self,
         policies_text: str,
@@ -1336,6 +1370,8 @@ class PolicyEngine:
         base_context: dict,
         *,
         tier_name: str,
+        command_approved: bool = False,
+        path_approved: Callable[[str], bool] | None = None,
     ) -> tuple[str, list[str]] | None:
         """Run the appropriate Cedar eval(s) for a given tool + input.
 
@@ -1350,6 +1386,10 @@ class PolicyEngine:
         #9 from Chunk 2 review). Fall-through to subsequent action evals
         continues either way; the log gives operators signal without
         changing behavior.
+
+        ``command_approved`` (a Bash call only) leaves out the command's own
+        rules, ``path_approved`` the paths it writes that a path approval
+        covers. The hard tier passes neither: nothing skips a hard rule.
         """
 
         def _run(action: str, resource_type: str, resource_id: str, ctx: dict):
@@ -1365,12 +1405,14 @@ class PolicyEngine:
                 )
             return decision, reasons
 
+        bash_command_approved = command_approved and tool_name == "Bash"
         # Check tool-type eval first (invoke_tool on the real tool sentinel).
-        invoke_decision, invoke_reasons = _run(
-            "invoke_tool", "Agent::Tool", tool_name, base_context
-        )
-        if invoke_decision == "deny":
-            return ("deny", invoke_reasons)
+        if not bash_command_approved:
+            invoke_decision, invoke_reasons = _run(
+                "invoke_tool", "Agent::Tool", tool_name, base_context
+            )
+            if invoke_decision == "deny":
+                return ("deny", invoke_reasons)
 
         # Write/Edit: evaluate write_file with file_path in context.
         if tool_name in ("Write", "Edit"):
@@ -1389,22 +1431,38 @@ class PolicyEngine:
         if tool_name == "Bash":
             command = tool_input.get("command", "")
             if command:
-                return self._eval_bash(_run, command, base_context)
+                return self._eval_bash(
+                    _run,
+                    command,
+                    base_context,
+                    command_approved=bash_command_approved,
+                    path_approved=path_approved,
+                )
 
         return None
 
     @staticmethod
-    def _eval_bash(run, command: str, base_context: dict) -> tuple[str, list[str]] | None:
+    def _eval_bash(
+        run,
+        command: str,
+        base_context: dict,
+        *,
+        command_approved: bool,
+        path_approved: Callable[[str], bool] | None,
+    ) -> tuple[str, list[str]] | None:
         reasons: list[str] = []
-        bash_decision, bash_reasons = run(
-            "execute_bash",
-            "Agent::BashCommand",
-            "command",
-            {**base_context, "command": command},
-        )
-        if bash_decision == "deny":
-            reasons.extend(bash_reasons)
+        if not command_approved:
+            bash_decision, bash_reasons = run(
+                "execute_bash",
+                "Agent::BashCommand",
+                "command",
+                {**base_context, "command": command},
+            )
+            if bash_decision == "deny":
+                reasons.extend(bash_reasons)
         for path in bash_written_paths(command):
+            if path_approved is not None and path_approved(path):
+                continue
             write_decision, write_reasons = run(
                 "write_file", "Agent::File", "file", {**base_context, "file_path": path}
             )

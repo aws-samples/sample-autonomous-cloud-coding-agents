@@ -629,8 +629,11 @@ def evaluate_tool_use(self, tool_name: str, tool_input: dict) -> PolicyDecision:
                               reason=f"Hard-deny: {hard.rule_ids}",
                               duration_ms=_elapsed(start))
 
-    # STEP 2 — Allowlist fast-path (covers tool_type, bash_pattern, write_path, all_session)
-    if self._allowlist.matches(tool_name, tool_input):
+    # STEP 2 — Allowlist fast-path (covers tool_type, bash_pattern, write_path, all_session).
+    # For Bash, a tool_type/bash_pattern match covers the command's own rules only:
+    # a path the command writes still meets the file rules in STEP 3 unless a
+    # write_path / tool_group:file_write scope approves that path.
+    if self._allowlist.matches(tool_name, tool_input) and not gated_bash_writes(tool_input):
         return PolicyDecision(outcome=Outcome.ALLOW,
                               reason="Pre-approved by allowlist",
                               duration_ms=_elapsed(start))
