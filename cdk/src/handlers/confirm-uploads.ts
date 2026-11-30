@@ -147,10 +147,10 @@ export async function handler(event: APIGatewayProxyEvent, context: Context): Pr
       });
     }
 
-    // 6b. Pre-check concurrency before expensive screening (fail-fast).
-    // The orchestrator reserves capacity atomically after successful submission.
-    // passes. This read-only check avoids wasting Bedrock calls when the user is
-    // already at their concurrency limit.
+    // 6b. Read-only concurrency pre-check before the Bedrock screening: a user already
+    // at the limit gets 429 here instead of paying for screening. It reserves
+    // nothing; the orchestrator takes the seat at admission and queues the task if
+    // the user filled up in the meantime.
     const preCheckAdmitted = await preCheckConcurrency(task.user_id);
     if (!preCheckAdmitted) {
       return errorResponse(429, ErrorCode.RATE_LIMIT_EXCEEDED,
