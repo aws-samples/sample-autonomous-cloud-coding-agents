@@ -185,6 +185,7 @@ function createSimulatedTask(
     pr_url: null,
     error_message: null,
     error_classification: null,
+    no_change_reason: null,
     channel_source: channel,
     created_at: now.toISOString(),
     updated_at: now.toISOString(),

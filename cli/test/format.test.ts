@@ -36,6 +36,7 @@ describe('format', () => {
     pr_url: 'https://github.com/owner/repo/pull/1',
     error_message: null,
     error_classification: null,
+    no_change_reason: null,
     prompt_version: null,
     channel_source: 'api',
     created_at: '2026-01-01T00:00:00Z',
@@ -79,6 +80,16 @@ describe('format', () => {
       expect(output).toContain('Cost:        $0.1234');
       expect(output).toContain('Build:       PASSED');
       expect(output).toContain('Max Turns:   100');
+    });
+
+    test('says why a completed task changed nothing', () => {
+      const output = formatTaskDetail({
+        ...task,
+        pr_url: null,
+        no_change_reason: 'No change made: Bash `rm x` was denied (keep it).',
+      });
+      expect(output).toContain('Result:      No change made: Bash `rm x` was denied (keep it).');
+      expect(formatTaskDetail(task)).not.toContain('Result:');
     });
 
     test('renders queue position + ETA for a QUEUED task (#441)', () => {

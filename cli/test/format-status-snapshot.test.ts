@@ -42,6 +42,7 @@ function buildTask(overrides: Partial<TaskDetail> = {}): TaskDetail {
     pr_url: null,
     error_message: null,
     error_classification: null,
+    no_change_reason: null,
     prompt_version: null,
     channel_source: 'api',
     created_at: '2026-04-29T15:27:00Z',
@@ -522,6 +523,7 @@ describe('formatStatusSnapshot', () => {
       status: 'FAILED',
       error_message: '  Guardrail blocked: task_description rejected\n',
       error_classification: null,
+      no_change_reason: null,
     });
     const rendered = formatStatusSnapshot(task, [], NOW);
     expect(rendered).toContain('Reason:        Guardrail blocked: task_description rejected');
@@ -532,6 +534,7 @@ describe('formatStatusSnapshot', () => {
       status: 'FAILED',
       error_message: null,
       error_classification: null,
+      no_change_reason: null,
     });
     const rendered = formatStatusSnapshot(task, [], NOW);
     expect(rendered).not.toContain('Reason:');
@@ -589,6 +592,7 @@ describe('formatStatusSnapshot', () => {
       status: 'RUNNING',
       error_message: 'transient',
       error_classification: null,
+      no_change_reason: null,
     });
     const rendered = formatStatusSnapshot(task, [], NOW);
     expect(rendered).not.toContain('Reason:');

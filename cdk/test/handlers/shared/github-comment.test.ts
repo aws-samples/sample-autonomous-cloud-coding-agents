@@ -401,6 +401,24 @@ describe('github-comment: renderCommentBody', () => {
     expect(body).toContain('| Cost | $0.2500 |');
   });
 
+  test('a completed task that changed nothing says why', () => {
+    const body = renderCommentBody({
+      taskId: 'abc',
+      status: 'COMPLETED',
+      repo: 'o/r',
+      latestEventType: 'task_completed',
+      latestEventAt: '2026-04-30T12:00:00Z',
+      prUrl: null,
+      durationS: null,
+      costUsd: null,
+      noChangeReason: 'No change made: Bash `cat a | tee .env` was denied (ask @alice\nfirst).',
+    });
+    // The pipe and the line break would end the table row; the mention would notify.
+    expect(body).toContain(
+      '| Result | No change made: Bash `cat a \\| tee .env` was denied (ask @\u200balice first). |',
+    );
+  });
+
   test('sanitizes event types that contain Markdown-breaking characters', () => {
     // Defensive against future writers emitting freer-form event
     // strings — today all event types are snake_case enum values.

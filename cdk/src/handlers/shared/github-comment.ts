@@ -289,6 +289,15 @@ function sanitizeEventType(eventType: string): string {
 }
 
 /**
+ * Free text as one table cell: line breaks become spaces and a ``|`` is
+ * escaped, so the row stays one row, and a zero-width space after each ``@``
+ * keeps a quoted ``@name`` from notifying anyone. The text quotes the agent.
+ */
+function tableCellText(text: string): string {
+  return text.replace(/\s+/g, ' ').replace(/\|/g, '\\|').replace(/@/g, '@\u200b');
+}
+
+/**
  * Sanitize a ``prUrl`` before interpolating it into a Markdown link
  * target (``[link](<here>)``). Without this guard a crafted URL could
  * break the table layout or inject trailing Markdown: ``)`` closes the
@@ -357,6 +366,8 @@ export interface CommentBodyInput {
   readonly prUrl: string | null;
   readonly durationS: number | string | null;
   readonly costUsd: number | string | null;
+  /** Why a completed task changed nothing (``TaskRecord.no_change_reason``). */
+  readonly noChangeReason?: string | null;
 }
 
 /**
@@ -422,6 +433,10 @@ export function renderCommentBody(input: CommentBodyInput): string {
   }
   if (costUsd !== null) {
     lines.push(`| Cost | $${costUsd.toFixed(COST_USD_DECIMAL_PLACES)} |`);
+  }
+  const noChange = input.noChangeReason?.trim();
+  if (noChange) {
+    lines.push(`| Result | ${tableCellText(noChange)} |`);
   }
   const rendered = lines.join('\n');
   if (rendered.length <= MAX_COMMENT_BODY_CHARS) return rendered;

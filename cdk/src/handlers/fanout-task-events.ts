@@ -902,6 +902,7 @@ async function dispatchToGitHubComment(event: FanOutEvent): Promise<void> {
       { field: 'cost_usd', task_id: task.task_id, event_id: event.event_id },
       logger,
     ),
+    noChangeReason: typeof task.no_change_reason === 'string' ? task.no_change_reason : null,
   });
 
   const upsertParams = {

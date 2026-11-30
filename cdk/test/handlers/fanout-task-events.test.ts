@@ -1313,6 +1313,18 @@ describe('fanout-task-events: GitHub dispatcher (Chunk J)', () => {
     expect(renderArg.prUrl).toBe('https://github.com/owner/repo/pull/42');
   });
 
+  test('the comment of a completed task that changed nothing gets the reason', async () => {
+    const reason = 'No change made: Bash `rm x` was denied (keep it).';
+    mockDdbSend
+      .mockResolvedValueOnce({ Item: { ...TASK_RECORD_BASE, status: 'COMPLETED', no_change_reason: reason } })
+      .mockResolvedValueOnce({});
+    mockUpsertTaskComment.mockResolvedValueOnce({ commentId: 1, created: true });
+
+    await handler({ Records: [mkEvent('task_completed', 't-gh')] });
+
+    expect(mockRenderCommentBody.mock.calls[0][0].noChangeReason).toBe(reason);
+  });
+
   test('the pr_url of the task record wins over the milestone text', async () => {
     mockDdbSend
       .mockResolvedValueOnce({ Item: { ...TASK_RECORD_BASE, pr_url: 'https://github.com/owner/repo/pull/42' } })
