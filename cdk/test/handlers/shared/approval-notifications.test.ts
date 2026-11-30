@@ -297,6 +297,20 @@ describe('a request the scan changed cannot be approved in Linear', () => {
     expect(message.linearRefusal).toMatch(/^Part of this action looks like a credential/);
   });
 
+  test.each(['linear', 'linear_session'] as const)('a URL with a port and an @ in its path is hidden whole, so the %s notice offers only deny', async (channel) => {
+    // http://host:8080/...@ cannot be told from a password that begins with
+    // digits and a slash, so the scan replaces the whole URL.
+    const command = 'curl -X DELETE http://billing.internal:8080/api/customers/alice@example.com';
+    send.mockResolvedValue({ Item: { ...row, severity: 'medium', tool_input_preview: JSON.stringify({ command }) } });
+    const message = (await loadApprovalNotification(ddb, task, 'approval_requested', { request_id: 'gate' }, channel))!;
+    expect(message.text).toContain('Command: "curl -X DELETE [REDACTED-CONNECTION_STRING]"');
+    expect(message.text).not.toContain('billing.internal');
+    expect(message.text).toContain('Part of this action looks like a credential, so it is hidden here');
+    expect(message.text).toContain('Run bgagent pending to see it');
+    expect(message.text).not.toMatch(/Reply approve|Choose Approve/);
+    expect(message.linearRefusal).toMatch(/^Part of this action looks like a credential/);
+  });
+
   test('a request the scan left alone can be approved in Linear', async () => {
     send.mockResolvedValue({ Item: { ...row, severity: 'medium' } });
     const message = (await loadApprovalNotification(ddb, task, 'approval_requested', { request_id: 'gate' }, 'linear'))!;

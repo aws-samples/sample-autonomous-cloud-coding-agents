@@ -135,12 +135,13 @@ const PATTERNS: readonly SecretPattern[] = [
     //   is user:password all the same, the password holds such a character
     //   (base64 text holds "/"), and the whole URL is replaced, up to a
     //   whitespace, a quote or a shell control character, so that a command
-    //   behind the URL stays readable. When 1 to 5 digits and a "/", "?" or
-    //   "#" follow the ":" (also behind the rest of an IPv6 address, "]:"),
-    //   the ":" stands between a host and its port, and the URL is left as it
-    //   is: http://host:8080/users/alice@example.com holds no credential.
-    //   Such a password ("12/25/2020") stays readable: the scanner cannot
-    //   tell it from a port and a path.
+    //   behind the URL stays readable. That holds as well when 1 to 5 digits
+    //   and a "/", "?" or "#" follow the ":":
+    //   http://host:8080/users/alice@example.com may be a host, a port and a
+    //   path, but postgres://admin:12/25/2020@db/app has the same shape and a
+    //   password, and the scanner cannot tell them apart. A password left
+    //   readable is worse than a URL hidden for nothing, so the whole URL is
+    //   replaced, and no false host is shown.
     //   The password of this form has two alternatives: text without ":"
     //   (base64 text holds "/" and no ":"), and any other text of up to 256
     //   characters: without that bound, a text that repeats "x://" is
@@ -151,9 +152,8 @@ const PATTERNS: readonly SecretPattern[] = [
     // while it holds no further ":" and no "["; any other text counts up to
     // 256 characters. Without it the rest of such a URL, with any secret in
     // it, would stay readable. The limit, and the stop at "[" (where the
-    // next marker would begin), keep the scan linear. A key id is no host,
-    // so no port is read behind it. The u flag makes the limits count
-    // characters, as the agent's scanner does.
+    // next marker would begin), keep the scan linear. The u flag makes the
+    // limits count characters, as the agent's scanner does.
     // contracts/secret-scan-vectors.json holds the cases that the tests of
     // this scanner and of the agent's run.
     regex: new RegExp(
@@ -162,7 +162,7 @@ const PATTERNS: readonly SecretPattern[] = [
       + String.raw`(?:[^\s:/?#"']*:${NOT_ONLY_A_PLACEHOLDER}[^\s/?#"']+|[^\s:/?#"']*\[REDACTED-AWS_KEY\][^\s/?#"']*)`
       + String.raw`@(?=[^\s"'])(?<host>[^\s"'?#]*)(?<query>[?#][^\s"']*)?`
       // the "@" behind a "/", "?" or "#"
-      + String.raw`|(?:[^\s:/?#"']*:(?!(?:[^\s@/?#"']*\]:)?[0-9]{1,5}[/?#])${NOT_ONLY_A_PLACEHOLDER}(?:[^\s@:"']+|[^\s@"']{1,256})`
+      + String.raw`|(?:[^\s:/?#"']*:${NOT_ONLY_A_PLACEHOLDER}(?:[^\s@:"']+|[^\s@"']{1,256})`
       + String.raw`|[^\s:/?#"']*\[REDACTED-AWS_KEY\](?::?[^\s@:"'[]*|[^\s@"']{0,256}))`
       + String.raw`@(?=[^\s"'])(?<rest>[^\s"'\x60;|&<>(){}$\\]*))`,
       'gu',

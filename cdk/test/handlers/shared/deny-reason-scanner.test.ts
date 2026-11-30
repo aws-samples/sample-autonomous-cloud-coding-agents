@@ -284,11 +284,10 @@ describe('scanDenyReason', () => {
   });
 
   test.each(['x://', 'x://y:1/', 'x://y:z/', 'x://y:z@'])('scans a text that repeats %s in a time that grows with its length only', (unit) => {
-    // Every "x://" is a start of the pattern, and behind "y:1/" the port rule
-    // looks ahead as well. "y:z/" starts the form for an "@" behind a "/", and
-    // "y:z@" the form for an "@" inside the authority. The bound on a password
-    // with "/" and ":" and the stop of that look-ahead at a ":" keep the scan
-    // linear: about 30 ms for these 200,000 characters, against several
+    // Every "x://" is a start of the pattern, and "y:1/" is the shape of a port
+    // that is replaced as a password. "y:z/" starts the form for an "@" behind
+    // a "/", and "y:z@" the form for an "@" inside the authority. The bound on
+    // a password with "/" and ":" keeps the scan linear: about 30 ms for these 200,000 characters, against several
     // seconds without either.
     const started = Date.now();
     scanDenyReason(unit.repeat(200_000 / unit.length));
