@@ -110,12 +110,12 @@ class TestScanToolOutput:
                 "smtp://AKIAIOSFODNN7EXAMPLE:"
                 + "aB3/" * 11
                 + "@email-smtp.us-east-1.amazonaws.com:587",
-                "smtp://[REDACTED-CONNECTION_STRING]@email-smtp.us-east-1.amazonaws.com:587",
-                id="SES SMTP password: 44 characters, with slashes",
+                "[REDACTED-CONNECTION_STRING]",
+                id="SES SMTP password: 44 characters, with slashes, so the whole URL",
             ),
             pytest.param(
                 f"https://{_KEY_PAIR}:" + "aB3/" * 150 + "@s3.amazonaws.com",
-                "https://[REDACTED-CONNECTION_STRING]@s3.amazonaws.com",
+                "[REDACTED-CONNECTION_STRING]",
                 id="session token after the secret key (MC_HOST of the MinIO client)",
             ),
         ],
@@ -124,7 +124,8 @@ class TestScanToolOutput:
         # AWS_KEY runs first and leaves scheme://[REDACTED-AWS_KEY]...@host, which
         # is no user:password@host any more. The rest of the user part (the rest
         # of a password) and the query (a secret in it) must not stay readable
-        # for that; the host and the path stay.
+        # for that. The host and the path stay where the "@" is inside the
+        # authority; behind a "/" the whole URL goes.
         assert scan_tool_output(url).redacted_content == redacted
 
     def test_longer_run_after_an_aws_key_id_is_not_its_secret(self):
@@ -405,11 +406,9 @@ class TestScanToolOutput:
         # The entry for the rest of a bearer token runs last. Directly behind
         # the Bearer pattern it would take the marker of the key id, and the
         # pattern for connection strings needs that marker to replace this URL
-        # up to the "@": the password would stay.
+        # (all of it: the "@" stands behind a "/"): the password would stay.
         content = "s3://Bearer " + "x" * 24 + "-AKIAIOSFODNN7EXAMPLE:pa/ss@host"
-        assert (
-            scan_tool_output(content).redacted_content == "s3://[REDACTED-CONNECTION_STRING]@host"
-        )
+        assert scan_tool_output(content).redacted_content == "[REDACTED-CONNECTION_STRING]"
 
     # ---- Connection strings ----
 
@@ -436,14 +435,13 @@ class TestScanToolOutput:
         )
 
     def test_detects_connection_string_with_a_slash_in_the_password(self):
-        # Base64 text holds "/", and so does many a generated password.
+        # Base64 text holds "/", and so does many a generated password. The "@"
+        # then stands behind the first "/", outside the authority, so the text
+        # behind it is no host, and the whole URL is replaced.
         content = "postgres://admin:abc/def+ghiJKL@db.internal:5432/app"
         result = scan_tool_output(content)
         assert result.findings == ["CONNECTION_STRING detected"]
-        assert (
-            result.redacted_content
-            == "postgres://[REDACTED-CONNECTION_STRING]@db.internal:5432/app"
-        )
+        assert result.redacted_content == "[REDACTED-CONNECTION_STRING]"
 
     @pytest.mark.parametrize("vector", _VECTORS, ids=lambda vector: vector["note"])
     def test_url_vectors_shared_with_the_scanner_of_deny_reasons(self, vector):
@@ -577,13 +575,14 @@ class TestScanToolOutput:
         elapsed_ms = (time.monotonic() - start) * 1000
         assert elapsed_ms < 1000
 
-    @pytest.mark.parametrize("unit", ["x://", "x://y:1/"])
+    @pytest.mark.parametrize("unit", ["x://", "x://y:1/", "x://y:z/", "x://y:z@"])
     def test_connection_string_scan_time_grows_with_the_length_only(self, unit):
         # Every "x://" is a start of the pattern, and behind "y:1/" the port
-        # rule looks ahead as well. The bound on a password with "/" and ":"
-        # and the stop of that look-ahead at a ":" keep the scan linear: under
-        # 0.1 s for these 100,000 characters, against 5 s and more without
-        # either.
+        # rule looks ahead as well. "y:z/" starts the form for an "@" behind a
+        # "/", and "y:z@" the form for an "@" inside the authority. The bound
+        # on a password with "/" and ":" and the stop of that look-ahead at a
+        # ":" keep the scan linear: under 0.1 s for these 100,000 characters,
+        # against 5 s and more without either.
         import time
 
         content = unit * (100_000 // len(unit))

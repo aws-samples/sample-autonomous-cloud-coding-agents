@@ -127,7 +127,8 @@ describe('scanDenyReason', () => {
     ['an AWS secret key that ends in "/"', `aws_secret_access_key = ${FIX_AWS_SECRET_ENDING_IN_SLASH}`, '[REDACTED-AWS_SECRET]'],
     ['an AWS secret key in the JSON form', `"SecretAccessKey": "${FIX_AWS_SECRET}"`, '"[REDACTED-AWS_SECRET]"'],
     ['a connection string with a password', `${FIX_CONNECTION_STRING} is down`, 'postgres://[REDACTED-CONNECTION_STRING]@db.internal:5432/app is down'],
-    ['a connection string whose password holds a slash', `${FIX_CONNECTION_STRING_WITH_SLASH} is down`, 'postgres://[REDACTED-CONNECTION_STRING]@db.internal:5432/app is down'],
+    // The "@" stands behind the first "/", outside the authority: the whole URL goes.
+    ['a connection string whose password holds a slash', `${FIX_CONNECTION_STRING_WITH_SLASH} is down`, '[REDACTED-CONNECTION_STRING] is down'],
     ['a connection string whose user is an e-mail address', `EMAIL_URL=${FIX_SMTP_URL}`, 'EMAIL_URL=smtp://[REDACTED-CONNECTION_STRING]@smtp.example.com:587'],
     ['an AWS key pair in a URL, with slashes in the secret', FIX_AWS_KEY_PAIR_URL, 's3a://[REDACTED-CONNECTION_STRING]@bucket/path'],
     ['a token in a git remote URL', FIX_GIT_URL, 'https://[REDACTED-GITHUB_URL_TOKEN]github.com/o/r.git'],
@@ -138,8 +139,9 @@ describe('scanDenyReason', () => {
 
   // AWS_KEY runs first and leaves scheme://[REDACTED-AWS_KEY]...@host, which is
   // no user:password@host any more. The rest of the user part (the rest of a
-  // password) and the query (a secret in it) must not stay readable for that;
-  // the host and the path stay.
+  // password) and the query (a secret in it) must not stay readable for that.
+  // The host and the path stay where the "@" is inside the authority; behind a
+  // "/" the whole URL goes.
   test.each([
     [
       'a session token in the query',
@@ -151,9 +153,9 @@ describe('scanDenyReason', () => {
     [
       'an SES SMTP password of 44 characters with slashes',
       `smtp://${FIX_AWS_KEY}:${'aB3/'.repeat(11)}@email-smtp.us-east-1.amazonaws.com:587`,
-      `smtp://${R}@email-smtp.us-east-1.amazonaws.com:587`,
+      R,
     ],
-    ['a session token after the secret key (MC_HOST of the MinIO client)', `https://${FIX_AWS_KEY_PAIR}:${'aB3/'.repeat(150)}@s3.amazonaws.com`, `https://${R}@s3.amazonaws.com`],
+    ['a session token after the secret key (MC_HOST of the MinIO client)', `https://${FIX_AWS_KEY_PAIR}:${'aB3/'.repeat(150)}@s3.amazonaws.com`, R],
   ])('replaces the user part and the query of a URL whose user is an AWS key id, with %s', (_what, url, expected) => {
     expect(scanDenyReason(url)).toBe(expected);
   });
@@ -250,10 +252,10 @@ describe('scanDenyReason', () => {
   test('leaves the other patterns their match of the rest of a bearer token', () => {
     // The entry for the rest of a bearer token runs last. Directly behind the
     // Bearer pattern it would take the marker of the key id, and the pattern
-    // for connection strings needs that marker to replace the user part of
-    // this URL: the password would stay.
+    // for connection strings needs that marker to replace this URL (all of
+    // it: the "@" stands behind a "/"): the password would stay.
     const input = `s3://Bearer ${'x'.repeat(24)}-${FIX_AWS_KEY}:pa/ss@host`;
-    expect(scanDenyReason(input)).toBe(`s3://${R}@host`);
+    expect(scanDenyReason(input)).toBe(R);
   });
 
   test('takes text with a colon for a git remote URL token up to 512 characters', () => {
@@ -281,11 +283,13 @@ describe('scanDenyReason', () => {
     expect(scanDenyReason(input)).toBe(expected);
   });
 
-  test.each(['x://', 'x://y:1/'])('scans a text that repeats %s in a time that grows with its length only', (unit) => {
+  test.each(['x://', 'x://y:1/', 'x://y:z/', 'x://y:z@'])('scans a text that repeats %s in a time that grows with its length only', (unit) => {
     // Every "x://" is a start of the pattern, and behind "y:1/" the port rule
-    // looks ahead as well. The bound on a password with "/" and ":" and the
-    // stop of that look-ahead at a ":" keep the scan linear: about 30 ms for
-    // these 200,000 characters, against several seconds without either.
+    // looks ahead as well. "y:z/" starts the form for an "@" behind a "/", and
+    // "y:z@" the form for an "@" inside the authority. The bound on a password
+    // with "/" and ":" and the stop of that look-ahead at a ":" keep the scan
+    // linear: about 30 ms for these 200,000 characters, against several
+    // seconds without either.
     const started = Date.now();
     scanDenyReason(unit.repeat(200_000 / unit.length));
     expect(Date.now() - started).toBeLessThan(1000);
