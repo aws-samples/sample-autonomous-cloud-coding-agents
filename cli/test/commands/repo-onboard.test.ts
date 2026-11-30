@@ -17,6 +17,8 @@
  *  SOFTWARE.
  */
 
+import * as fs from 'fs';
+import * as path from 'path';
 import { PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { CliError } from '../../src/errors';
 import { RepoNotOnboardedError } from '../../src/repo-lookup';
@@ -233,6 +235,55 @@ describe('repo onboard/offboard', () => {
       'mcp_servers', 'skills', 'cedar_policy_modules']) {
       expect(put.input.Item).not.toHaveProperty(key);
     }
+  });
+
+  test('every setting the Blueprint writes survives a re-onboard, with or without a flag', async () => {
+    // Guard against the next Blueprint field: read the keys from the CDK source, so a new
+    // `item.<key> = ...` line that onboard does not carry fails here instead of in production.
+    const blueprint = fs.readFileSync(
+      path.resolve(__dirname, '../../../cdk/src/constructs/blueprint.ts'), 'utf8',
+    );
+    const keys = [...blueprint.matchAll(/\bitem\.(\w+) = /g)].map((m) => m[1]);
+    expect(keys.length).toBeGreaterThan(10);
+
+    const { loadRepoConfig } = jest.requireMock('../../src/repo-lookup') as {
+      loadRepoConfig: jest.Mock;
+    };
+    const stored = Object.fromEntries(keys.map((key) => [key, `stored-${key}`]));
+    loadRepoConfig.mockResolvedValueOnce({ repo: 'acme/a', status: 'active', onboarded_at: '2025-01-01T00:00:00Z', ...stored });
+
+    await onboardRepo('us-east-1', 'RepoTable', 'acme/a');
+    let put = ddbSend.mock.calls[0][0] as PutCommand;
+    for (const key of keys) {
+      expect(put.input.Item?.[key]).toBe(`stored-${key}`);
+    }
+
+    // The same re-onboard with --model: the flag wins, and every stored setting still survives.
+    loadRepoConfig.mockResolvedValueOnce({ repo: 'acme/a', status: 'active', onboarded_at: '2025-01-01T00:00:00Z', ...stored });
+    await onboardRepo('us-east-1', 'RepoTable', 'acme/a', { modelId: 'new-model' });
+    put = ddbSend.mock.calls[1][0] as PutCommand;
+    expect(put.input.Item?.model_id).toBe('new-model');
+    for (const key of keys.filter((k) => k !== 'model_id')) {
+      expect(put.input.Item?.[key]).toBe(`stored-${key}`);
+    }
+  });
+
+  test('onboardRepo over a removed row does not carry its ttl back, so the reactivated row is not deleted', async () => {
+    const { loadRepoConfig } = jest.requireMock('../../src/repo-lookup') as {
+      loadRepoConfig: jest.Mock;
+    };
+    loadRepoConfig.mockResolvedValueOnce({
+      repo: 'acme/a',
+      status: 'removed',
+      onboarded_at: '2025-01-01T00:00:00Z',
+      ttl: 123,
+    });
+
+    await onboardRepo('us-east-1', 'RepoTable', 'acme/a');
+
+    const put = ddbSend.mock.calls[0][0] as PutCommand;
+    expect(put.input.Item?.status).toBe('active');
+    expect(put.input.Item).not.toHaveProperty('ttl');
   });
 
   test('onboardRepo persists --poll-interval override', async () => {

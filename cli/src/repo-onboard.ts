@@ -116,12 +116,13 @@ export async function onboardRepo(
     item.poll_interval_ms = existing.poll_interval_ms;
   }
 
+  // Blueprint writes these settings (cdk/src/constructs/blueprint.ts) and onboard has no flag for them:
+  // carry each one forward. The three ifs below and the loop after them cover the whole list.
   if (existing?.system_prompt_overrides) {
     item.system_prompt_overrides = existing.system_prompt_overrides;
   }
   if (existing?.egress_allowlist?.length) item.egress_allowlist = existing.egress_allowlist;
   if (existing?.cedar_policies?.length) item.cedar_policies = existing.cedar_policies;
-  // Blueprint-only settings have no flag here: carry every one of them forward.
   for (const key of [
     'approval_gate_cap', 'max_budget_usd', 'memory_token_budget',
     'build_command', 'lint_command', 'mcp_servers', 'skills', 'cedar_policy_modules',
