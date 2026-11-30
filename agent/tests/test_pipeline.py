@@ -3059,7 +3059,7 @@ class TestDeliveryGateReadsThePushedBranch:
     def _git(cwd, *args):
         subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
 
-    def _clone_with_unpushed_commit(self, tmp_path) -> RepoSetup:
+    def _clone_with_unpushed_commit(self, tmp_path, *, agent_commit: bool = True) -> RepoSetup:
         origin = tmp_path / "origin.git"
         repo = tmp_path / "repo"
         self._git(tmp_path, "init", "-q", "--bare", str(origin))
@@ -3073,8 +3073,9 @@ class TestDeliveryGateReadsThePushedBranch:
         self._git(repo, "push", "-q", "origin", "main")
         # The task branch, with the agent's commit on it. Not pushed.
         self._git(repo, "checkout", "-qb", self.BRANCH)
-        (repo / "f.txt").write_text("base\nagent change\n")
-        self._git(repo, "commit", "-qam", "agent work")
+        if agent_commit:
+            (repo / "f.txt").write_text("base\nagent change\n")
+            self._git(repo, "commit", "-qam", "agent work")
         return RepoSetup(repo_dir=str(repo), branch=self.BRANCH, default_branch="main")
 
     def test_commit_that_was_never_pushed_is_reported_as_lost(self, tmp_path):
@@ -3087,9 +3088,9 @@ class TestDeliveryGateReadsThePushedBranch:
         assert "deliverable=lost" in run.result["error"]
 
     def _clean_clone(self, tmp_path) -> RepoSetup:
-        setup = self._clone_with_unpushed_commit(tmp_path)
-        self._git(setup.repo_dir, "reset", "-q", "--hard", "main")
-        return setup
+        # No commit at all: one made and reset away is still in the reflog, and
+        # counts as work left in the clone.
+        return self._clone_with_unpushed_commit(tmp_path, agent_commit=False)
 
     def test_a_stop_at_a_denied_call_completes_as_no_change_made(self, tmp_path):
         agent = _agent_succeeded(

@@ -195,6 +195,40 @@ def test_a_commit_behind_a_detached_head_is_a_change(tmp_path):
     assert _workspace_changed(str(repo))
 
 
+def test_a_detached_commit_left_behind_by_switching_back_is_a_change(tmp_path):
+    # The commit is on no branch and not on HEAD: only the reflog still has it.
+    repo = _clone_on_task_branch(tmp_path)
+    _git(repo, "checkout", "-q", "--detach")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "work")
+    _git(repo, "checkout", "-q", "bgagent/t")
+    assert _workspace_changed(str(repo))
+
+
+def test_a_change_in_a_linked_worktree_is_a_change(tmp_path):
+    repo = _clone_on_task_branch(tmp_path)
+    linked = tmp_path / "linked"
+    _git(repo, "worktree", "add", "-q", "--detach", str(linked), "origin/main")
+    assert not _workspace_changed(str(repo))
+    (linked / "new.py").write_text("x")
+    assert _workspace_changed(str(repo))
+
+
+def test_a_commit_in_a_linked_worktree_is_a_change(tmp_path):
+    repo = _clone_on_task_branch(tmp_path)
+    linked = tmp_path / "linked"
+    _git(repo, "worktree", "add", "-q", "--detach", str(linked), "origin/main")
+    _git(linked, "commit", "-q", "--allow-empty", "-m", "work")
+    assert _workspace_changed(str(repo))
+
+
+def test_a_linked_worktree_git_cannot_read_is_a_change(tmp_path):
+    repo = _clone_on_task_branch(tmp_path)
+    linked = tmp_path / "linked"
+    _git(repo, "worktree", "add", "-q", "--detach", str(linked), "origin/main")
+    (linked / ".git").write_text("gitdir: /nonexistent\n")
+    assert _workspace_changed(str(repo))
+
+
 def test_a_stash_is_a_change(tmp_path):
     repo = _clone_on_task_branch(tmp_path)
     (repo / "new.py").write_text("x")

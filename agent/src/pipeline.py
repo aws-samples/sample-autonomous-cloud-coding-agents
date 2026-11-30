@@ -897,40 +897,50 @@ def blocked_no_change_reason(blocks: list[dict], result_text: str) -> str:
     return f"{head}. {first}" if first else f"{head}."
 
 
+def _git_out(repo_dir: str, *args: str) -> str | None:
+    """stdout of ``git <args>`` in ``repo_dir``, or None when git exited non-zero.
+    Raises when git could not be run."""
+    proc = subprocess.run(["git", *args], cwd=repo_dir, capture_output=True, text=True, timeout=60)
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def _tree_changed(tree_dir: str) -> bool:
+    """True when this working tree has a tracked or untracked change, or a commit
+    on its HEAD that no origin branch has. A git failure counts as a change."""
+    ahead = _git_out(tree_dir, "rev-list", "--count", "HEAD", "--not", "--remotes=origin")
+    status = _git_out(tree_dir, "status", "--porcelain")
+    return ahead is None or ahead.strip() != "0" or status is None or bool(status.strip())
+
+
 def _workspace_changed(repo_dir: str) -> bool:
-    """True when the clone holds work that is not on origin: a commit on HEAD or on
-    any local branch that no origin branch has, a stash, or a tracked or untracked
-    change. A git failure counts as a change."""
+    """True when the clone holds work that is not on origin, in any of its working
+    trees: a commit that no origin branch has, a stash, or a tracked or untracked
+    change. A git failure counts as a change.
+
+    The commits counted are those of HEAD, of every local branch and of every
+    reflog entry (``--reflog`` reads the reflogs of all worktrees): a commit made
+    on a detached HEAD and left behind by switching back is on no branch, and only
+    the reflog still has it. Each linked worktree (``git worktree add``) is checked
+    for a change and an unpushed HEAD of its own as well.
+    """
     try:
-        ahead = subprocess.run(
-            ["git", "rev-list", "--count", "HEAD", "--branches", "--not", "--remotes=origin"],
-            cwd=repo_dir,
-            capture_output=True,
-            text=True,
-            timeout=60,
+        ahead = _git_out(
+            repo_dir,
+            *("rev-list", "--count", "--reflog", "--branches", "HEAD"),
+            *("--not", "--remotes=origin"),
         )
-        stash = subprocess.run(
-            ["git", "stash", "list"],
-            cwd=repo_dir,
-            capture_output=True,
-            timeout=60,
-        )
-        status = subprocess.run(
-            ["git", "status", "--porcelain"],
-            cwd=repo_dir,
-            capture_output=True,
-            timeout=60,
-        )
+        stash = _git_out(repo_dir, "stash", "list")
+        worktrees = _git_out(repo_dir, "worktree", "list", "--porcelain")
+        if ahead is None or ahead.strip() != "0" or stash is None or stash.strip():
+            return True
+        if worktrees is None:
+            return True
+        # The first entry is the main worktree, which is repo_dir itself.
+        prefix = "worktree "
+        trees = [line[len(prefix) :] for line in worktrees.splitlines() if line.startswith(prefix)]
+        return _tree_changed(repo_dir) or any(_tree_changed(tree) for tree in trees[1:])
     except (OSError, subprocess.SubprocessError):
         return True
-    return (
-        ahead.returncode != 0
-        or ahead.stdout.strip() != "0"
-        or stash.returncode != 0
-        or bool(stash.stdout.strip())
-        or status.returncode != 0
-        or bool(status.stdout.strip())
-    )
 
 
 def controlled_no_change_reason(
