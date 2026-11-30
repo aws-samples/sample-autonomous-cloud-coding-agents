@@ -111,6 +111,54 @@ test.each([
   expect(message.text).not.toContain('incomplete');
 });
 
+// A shell command that writes a file carries the file's content, as Write does.
+describe('a shell command that writes a file does not show the data it writes', () => {
+  const hiddenData = /hunter2|DB_PASSWORD|KEY=%s|secret|DB_PASSWORD=x/;
+
+  test.each([
+    ['a heredoc into .env', "cat > .env <<'EOF'\nDB_PASSWORD=hunter2\nEOF", 'cat', '".env"'],
+    ['printf into .env', "printf 'KEY=%s' secret > .env", 'printf', '".env"'],
+    ['echo appended to credentials.json', 'echo DB_PASSWORD=x >> credentials.json', 'echo', '"credentials.json"'],
+  ])('%s shows the program and the protected file only', async (_what, command, program, target) => {
+    send.mockResolvedValue({ Item: { ...row, tool_input_preview: JSON.stringify({ command }) } });
+    const message = (await loadApprovalNotification(ddb, task, 'approval_requested', { request_id: 'gate' }, 'linear'))!;
+    expect(message.text).toContain(`Command: "${program}", with the protected file ${target}.`);
+    expect(message.text).toContain('The rest of the command is not shown here, as it can hold what is written to that file. Run bgagent pending to see it.');
+    expect(message.text).not.toMatch(hiddenData);
+    expect(message.text).toContain('Saved arguments: not shown here. Run bgagent pending to see them.');
+    expect(message.linearRefusal).toMatch(/^Part of this command is not shown here/);
+    expect(message.text).not.toMatch(/Reply approve|Choose Approve/);
+  });
+
+  test('a heredoc into another file shows the command without the heredoc body', async () => {
+    const command = "cat > notes/plan.md <<'EOF'\nstep one: rotate the key hunter2\nEOF\ngit add notes";
+    send.mockResolvedValue({ Item: { ...row, tool_input_preview: JSON.stringify({ command }) } });
+    const message = (await loadApprovalNotification(ddb, task, 'approval_requested', { request_id: 'gate' }, 'linear_session'))!;
+    expect(message.text).toContain(String.raw`Command: "cat > notes/plan.md <<'EOF'\n(input text not shown; run bgagent pending)\nEOF\ngit add notes"`);
+    expect(message.text).not.toMatch(/hunter2|step one/);
+    expect(message.linearRefusal).toMatch(/^Part of this command is not shown here/);
+  });
+
+  test('saved arguments cut short inside a heredoc are not shown', async () => {
+    const preview = `${JSON.stringify({ command: "cat > notes.md <<'EOF'\nDB_PASSWORD=hunter2" }).slice(0, 52)}...`;
+    send.mockResolvedValue({ Item: { ...row, tool_input_preview: preview } });
+    const message = (await loadApprovalNotification(ddb, task, 'approval_requested', { request_id: 'gate' }, 'linear'))!;
+    expect(message.text).not.toMatch(/hunter2|DB_PASSWORD/);
+    expect(message.text).toContain('Saved arguments: not shown here. Run bgagent pending to see them.');
+    expect(message.linearRefusal).toMatch(/^Part of this command is not shown here/);
+  });
+
+  test('an ordinary command is still shown in full', async () => {
+    const preview = JSON.stringify({ command: 'npm test 2>&1 | tail -5' });
+    send.mockResolvedValue({ Item: { ...row, tool_input_preview: preview } });
+    const message = (await loadApprovalNotification(ddb, task, 'approval_requested', { request_id: 'gate' }, 'linear'))!;
+    expect(message.text).toContain('Command: "npm test 2>&1 | tail -5"');
+    expect(message.text).toContain(`Saved arguments: ${preview}`);
+    expect(message.linearRefusal).toBeUndefined();
+    expect(message.text).toContain('Reply approve');
+  });
+});
+
 test.each([
   ['a line feed', '\n'],
   ['a next-line character', '\u0085'],

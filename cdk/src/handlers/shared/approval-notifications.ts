@@ -70,6 +70,10 @@ export function linearApprovalRefusal(row: Record<string, unknown>): string | nu
     return 'Part of this action looks like a credential, so it is hidden here, and a request you cannot read in full '
       + 'cannot be approved in Linear. Run bgagent pending to see it, then approve it with bgagent approve.';
   }
+  if (row.tool_name === 'Bash' && bashInputHidden(preview)) {
+    return 'Part of this command is not shown here, and a request you cannot read in full cannot be approved in Linear. '
+      + 'Run bgagent pending to see it, then approve it with bgagent approve.';
+  }
   return null;
 }
 
@@ -100,17 +104,94 @@ const FILE_CONTENT_TOOLS: Readonly<Record<string, string>> = {
   Write: 'file_path', Edit: 'file_path', MultiEdit: 'file_path', NotebookEdit: 'notebook_path',
 };
 
+/** The saved arguments as an object, or undefined: the guest stores a bounded preview, which may end partway through JSON. */
+function parsePreview(preview: string): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(preview);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+  } catch {
+    // Not JSON, or cut short.
+  }
+  return undefined;
+}
+
+/**
+ * A shell command carries the content it writes, as Write does: in a heredoc
+ * body, or as the arguments of echo or printf in front of a redirection. This is
+ * no shell parser. It hides more than it must rather than less: a heredoc body
+ * runs to its delimiter line, or to the end of the command when that line is
+ * missing, and a command is taken to write a protected file when any of its
+ * words names one.
+ */
+const HEREDOC = /<<(?!<)(-?)[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|\\?([A-Za-z0-9_.-]+))/g;
+const HEREDOC_HIDDEN = '(input text not shown; run bgagent pending)';
+
+/**
+ * The files the built-in soft rules write_env_files and write_credentials protect
+ * (agent/policies/soft_deny.cedar, builtin-policies.ts): a path like "*.env" or
+ * "*credentials*". A word's text after its last "=" is the path, as in of=<path>.
+ */
+function protectedFiles(command: string): string[] {
+  return command.split(/[\s;|&<>()'"`]+/)
+    .map((word) => word.slice(word.lastIndexOf('=') + 1))
+    .filter((path) => path.endsWith('.env') || path.includes('credentials'));
+}
+
+/** The command with each heredoc body replaced by {@link HEREDOC_HIDDEN}. */
+function withoutHeredocBodies(command: string): string {
+  const lines = command.split('\n');
+  const shown: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    shown.push(lines[i]);
+    for (const match of lines[i].matchAll(HEREDOC)) {
+      const delimiter = match[2] ?? match[3] ?? match[4];
+      let end = i + 1;
+      while (end < lines.length && (match[1] ? lines[end].replace(/^\t+/, '') : lines[end]) !== delimiter) end++;
+      if (end > i + 1) shown.push(HEREDOC_HIDDEN);
+      if (end < lines.length) shown.push(lines[end]);
+      i = end;
+    }
+  }
+  return shown.join('\n');
+}
+
+/**
+ * What a notice shows of a shell command: the command without its heredoc bodies,
+ * or, when it names a protected file, only its program and that file.
+ */
+function bashCommandView(command: string): { readonly lines: string[]; readonly hidden: boolean } {
+  const shown = withoutHeredocBodies(command);
+  const files = protectedFiles(shown);
+  if (files.length) {
+    // Skip leading VAR=value words: they can be the data.
+    const program = shown.trim().split(/\s+/).find((word) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) ?? '';
+    const names = [...new Set(files)].map((file) => JSON.stringify(text(file, 200))).join(', ');
+    return {
+      lines: [
+        `Command: ${JSON.stringify(text(program.split(/[;|&<>()]/)[0], 100))}, with the protected file ${names}.`,
+        'The rest of the command is not shown here, as it can hold what is written to that file. Run bgagent pending to see it.',
+      ],
+      hidden: true,
+    };
+  }
+  return { lines: [`Command: ${JSON.stringify(text(shown))}`], hidden: shown !== command };
+}
+
+/**
+ * Whether a notice hides part of a shell command's saved arguments. Saved
+ * arguments cut short cannot be read as JSON; their raw text is checked instead.
+ */
+function bashInputHidden(preview: string): boolean {
+  const command = parsePreview(preview)?.command;
+  if (typeof command === 'string') return bashCommandView(command).hidden;
+  return /<<(?!<)/.test(preview) || protectedFiles(preview.replace(/\\[nt"]/g, ' ')).length > 0;
+}
+
 /** Describe only recorded arguments; tool names cannot establish intent or safety. */
 function describeAction(row: Record<string, unknown>, task: TaskRecord): string[] {
   const tool = text(row.tool_name, 100);
   const preview = typeof row.tool_input_preview === 'string' ? row.tool_input_preview : '';
-  let input: Record<string, unknown> | undefined;
-  try {
-    const parsed: unknown = JSON.parse(preview);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) input = parsed as Record<string, unknown>;
-  } catch {
-    // The guest stores a bounded preview, which may end partway through JSON.
-  }
+  const input = parsePreview(preview);
   const quote = (value: unknown) => JSON.stringify(text(value));
   const pathKey = FILE_CONTENT_TOOLS[tool] ?? 'file_path';
   const path = typeof input?.[pathKey] === 'string' ? input[pathKey] : '';
@@ -142,10 +223,13 @@ function describeAction(row: Record<string, unknown>, task: TaskRecord): string[
     lines.push(`Agent's explanation: ${quote(input.description)}`);
   }
   if (tool === 'Bash' && typeof input?.command === 'string') {
-    lines.push(`Command: ${quote(input.command)}`);
+    lines.push(...bashCommandView(input.command).lines);
   }
-  // Always retain the preview: summaries must not hide flags, ranges or edits.
-  lines.push(`Saved arguments: ${text(preview) || '(not available)'}`);
+  // Retain the preview, so summaries do not hide flags, ranges or edits, unless it
+  // holds the data a shell command writes.
+  lines.push(tool === 'Bash' && bashInputHidden(preview)
+    ? 'Saved arguments: not shown here. Run bgagent pending to see them.'
+    : `Saved arguments: ${text(preview) || '(not available)'}`);
   if (!input || preview.endsWith('...') || preview.length > 500) {
     lines.push('The saved arguments are incomplete or could not be interpreted. They may not show the full action.');
   }

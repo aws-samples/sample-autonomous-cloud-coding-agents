@@ -170,12 +170,13 @@ To decide from Linear, **reply to the notice comment** while signed in as the ta
 - `approve` — approves this one action (the same as `bgagent approve <task-id> <request-id>` with the default `this_call` scope).
 - `deny` or `deny <reason>` — denies it, and passes the reason to the agent. `deny: <reason>` and `deny - <reason>` also work.
 
-Two kinds of request can be denied from Linear but approved only with `bgagent approve`, and their notice says so:
+Three kinds of request can be denied from Linear but approved only with `bgagent approve`, and their notice says so:
 
 - A request with high severity (`force_push_main`, `write_env_files` and `write_credentials` among the built-in rules), as the [approval gates design](../design/CEDAR_HITL_GATES.md#112-fan-out-plane-interaction--slack-button--cognito-mapping) has it for chat channels.
 - A request whose saved arguments hold something that looks like a credential. The notice hides it, so it would ask you to approve what you can't read. `bgagent pending` shows the whole request.
+- A shell command whose notice hides part of it, as described below.
 
-A notice for a file change (`Write`, `Edit`) names the file but not the new content, since everyone who can open the issue can read the notice. `bgagent pending` shows the content.
+A notice for a file change (`Write`, `Edit`) names the file but not the new content, since everyone who can open the issue can read the notice. `bgagent pending` shows the content. The same holds for a shell command: the notice replaces the body of a heredoc with `(input text not shown; run bgagent pending)`, and when the command names a `.env` file or a path with `credentials` in it, the notice shows only the program and that file.
 
 ABCA acknowledges the decision in the same thread. Only the Linear user linked to the task's owner (through [inviting teammates](#inviting-teammates)) can decide. A reply from anyone else, or to a request that has already been decided or has expired, gets a short explanation in the thread and changes nothing. Replies from bots and apps, replies whose text no longer matches what Linear holds (for example, edited before ABCA read them), and any other comments in the thread are ignored. Broader scopes (`--scope`) are available only through the CLI and API.
 
