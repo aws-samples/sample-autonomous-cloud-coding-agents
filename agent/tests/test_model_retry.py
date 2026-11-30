@@ -4,6 +4,8 @@ import asyncio
 from typing import Any
 from unittest.mock import patch
 
+import pytest
+
 import model_retry
 from models import AgentResult, TaskConfig
 
@@ -217,6 +219,25 @@ def test_the_delays_come_from_the_environment(monkeypatch):
     assert model_retry.retry_delays_s() == (5, 10)
     monkeypatch.delenv("MODEL_RETRY_DELAYS_S")
     assert model_retry.retry_delays_s() == (15, 60, 120)
+
+
+@pytest.mark.parametrize(
+    ("first", "then", "expected"),
+    [
+        # The resumed call crashed at start-up and reported a zeroed cost: the
+        # spend the session already had is not lost.
+        (2.6, 0.0, 2.6),
+        # The earlier call's result was the zeroed one; the resumed call's
+        # running total is the larger and is kept.
+        (0.0, 3.0, 3.0),
+        (2.6, 3.0, 3.0),
+    ],
+)
+def test_a_resumed_cost_is_the_larger_of_the_two_reports(first, then, expected):
+    merged = model_retry.merge_agent_results(
+        _res("error", BEDROCK_5XX, cost=first), _res(cost=then), resumed=True
+    )
+    assert merged.cost_usd == expected
 
 
 def test_a_resumed_run_keeps_the_approval_gates_already_opened():

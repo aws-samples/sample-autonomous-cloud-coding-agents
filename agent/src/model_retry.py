@@ -99,12 +99,16 @@ def merge_agent_results(first: AgentResult, then: AgentResult, *, resumed: bool)
 
     Turns add up; status, error and text are the last call's. The CLI reports a
     resumed session's cost as the running total, which already holds the earlier
-    calls, so a resumed call's cost replaces the earlier one. A call that started
-    a new session reports only its own spend, which is added.
+    calls, so the two are not added. The larger of the two is kept, not the
+    resumed call's: the CLI says a result of a crash or a failed start "may carry
+    zeroed values", and it reports the transcript's total only "when it has one",
+    so a resumed call can report less than the session had already spent. A
+    running total does not go down, so the larger report is the true one. A call
+    that started a new session reports only its own spend, which is added.
     """
     merged = then.model_copy(deep=True)
     if resumed and then.cost_usd is not None:
-        merged.cost_usd = then.cost_usd
+        merged.cost_usd = max(first.cost_usd or 0.0, then.cost_usd)
     else:
         merged.cost_usd = (first.cost_usd or 0.0) + (then.cost_usd or 0.0)
     merged.turns = first.turns + then.turns
