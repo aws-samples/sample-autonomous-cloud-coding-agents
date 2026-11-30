@@ -130,6 +130,24 @@ RUN npm install -g npm@latest && \
 # bump this line by hand, to the `uv` version of mise.toml and agent/mise.toml.
 COPY --from=ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 /uv /usr/local/bin/uv
 
+# Every binary installed above must be built for the image's own architecture. A build
+# without `--platform` on a host of another architecture installs the host's gh (chosen by
+# TARGETARCH) and uv (copied from the host's variant of its image). Running them here proves
+# nothing: such a host executes them natively. So compare the ELF machine field (bytes 18-19)
+# of each with that of the image's own shell.
+RUN set -eu; \
+    want="$(od -An -tx1 -j18 -N2 "$(readlink -f /bin/sh)" | tr -d ' \n')"; \
+    for f in /usr/local/bin/*; do \
+        f="$(readlink -f "$f")"; \
+        [ -f "$f" ] || continue; \
+        [ "$(od -An -tx1 -N4 "$f" | tr -d ' \n')" = "7f454c46" ] || continue; \
+        got="$(od -An -tx1 -j18 -N2 "$f" | tr -d ' \n')"; \
+        if [ "$got" != "$want" ]; then \
+            echo "$f is built for another architecture (ELF machine $got, image $want); build with --platform" >&2; \
+            exit 1; \
+        fi; \
+    done
+
 # Install Python dependencies via uv. Build context is repo root (set in
 # ``cdk/src/stacks/agent.ts``) so source paths are prefixed with ``agent/``.
 COPY agent/pyproject.toml agent/uv.lock /app/

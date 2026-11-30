@@ -756,7 +756,15 @@ export class AgentStack extends Stack {
     let runtime: agentcore.Runtime | undefined;
     let agentLogGroup: logs.ILogGroup | undefined;
     if (agentCoreEnabled) {
-      const artifact = agentcore.AgentRuntimeArtifact.fromAsset(repoRoot, { file: 'agent/Dockerfile' });
+      // The platform is passed, as for the ECS image below: without it the build takes the
+      // build host's architecture for whatever the Dockerfile selects by TARGETARCH or copies
+      // from another image, and an x86-64 host puts x86-64 binaries (gh, uv) into the arm64
+      // image. They pass the build's own checks there and fail in the runtime with
+      // "Exec format error".
+      const artifact = agentcore.AgentRuntimeArtifact.fromAsset(repoRoot, {
+        file: 'agent/Dockerfile',
+        platform: ecr_assets.Platform.LINUX_ARM64,
+      });
       const runtimeEnvironmentVariables = {
         GITHUB_TOKEN_SECRET_ARN: githubTokenSecret.secretArn,
         AWS_REGION: process.env.AWS_REGION ?? 'us-east-1',
