@@ -861,6 +861,34 @@ describe('handleAgentSessionEvent — approval requests in the session (#1066)',
     expect(lastEmit()[2]).toEqual({ type: 'thought', body: 'Approved. The agent continues with this action.' });
   });
 
+  // A live test reads this line to see whether Linear sends a select option's value
+  // or its label as the prompt.
+  test.each([
+    ['approve', 'approve', true],
+    [`deny ${'x'.repeat(80)}`, `deny ${'x'.repeat(55)}`, true],
+    ['Approve once', 'Approve once', false],
+  ])('logs the first 60 characters of the reply %s and whether it parsed as an answer', async (body, prompt, parsed) => {
+    waiting();
+    const stdout = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      await answer(body);
+      const lines = stdout.mock.calls.map(([chunk]) => JSON.parse(String(chunk)) as Record<string, unknown>)
+        .filter((line) => line.message === 'Agent-session approval answer received');
+      expect(lines).toEqual([{
+        level: 'INFO',
+        message: 'Agent-session approval answer received',
+        linear_agent_session_id: 'session-1',
+        task_id: 't-1',
+        request_id: OPEN,
+        prompt_start: prompt,
+        prompt_length: body.length,
+        parsed,
+      }]);
+    } finally {
+      stdout.mockRestore();
+    }
+  });
+
   test('a deny with a reason passes the reason on', async () => {
     waiting();
     await answer('deny use the staging config');

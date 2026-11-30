@@ -25,6 +25,7 @@ import { cancelTask, stopTaskCompute, type CancelTaskTables } from './cancel-tas
 import { buildClarifyResumeDescription, isClarifyHold, type ClarifyHoldRow } from './clarify-resume';
 import { screenWithGuardrail } from './context-hydration';
 import { createTaskCore } from './create-task-core';
+import { scanDenyReason } from './deny-reason-scanner';
 import {
   agentSessionIdempotencyKey,
   buildAgentSessionTaskDescription,
@@ -523,6 +524,17 @@ async function decideSessionApproval(
     await emit(activity.content, false, activity);
   };
   const answer = parseSessionApprovalAnswer(request.directive);
+  // Whether Linear sends a select option's value or its label as the prompt shows
+  // only in a live session: the start of the prompt says which. Redacted before it
+  // is cut, so a cut cannot hide a credential's shape.
+  logger.info('Agent-session approval answer received', {
+    linear_agent_session_id: request.sessionId,
+    task_id: task.task_id,
+    request_id: requestId,
+    prompt_start: scanDenyReason(request.directive).slice(0, 60),
+    prompt_length: request.directive.length,
+    parsed: answer !== null,
+  });
   if (!answer) {
     await again('That isn\'t an answer to the open approval request, so I haven\'t passed it to the agent.');
     return;
