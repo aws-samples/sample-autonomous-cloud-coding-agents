@@ -42,7 +42,7 @@ new Blueprint(this, 'PaymentsBlueprint', {
 });
 ```
 
-- The hard rule blocks Write and Edit for files under any directory named `prod`, including nested directories. It matches both relative and absolute paths as supplied by the tool.
+- The hard rule blocks Write and Edit for files under any directory named `prod`, including nested directories, and a Bash command that writes there. It matches both relative and absolute paths as supplied by the tool or written in the command.
 - Keep hard and soft rules in **separate entries**. An entry that declares both tiers, or `@rule_id` without a tier, fails task start rather than being guessed.
 - An entry with no annotations at all is treated as a legacy soft rule with a generated rule ID (`legacy_extra_<n>`).
 - The soft rule asks for approval with a 900-second limit. The task's approval window can shorten it. The default gives 300 seconds, `--approval-timeout 600` gives 600, and `--approval-timeout 3600` gives 900. The remaining task lifetime can shorten the window further.
@@ -56,9 +56,9 @@ Every tool call the agent makes is evaluated as a Cedar `(principal, action, res
 
 | Element | Values you'll see in rules |
 |---|---|
-| **action** | `Agent::Action::"execute_bash"` — any Bash command<br>`Agent::Action::"write_file"` — Write + Edit tool calls<br>`Agent::Action::"invoke_tool"` — catch-all for other tools |
+| **action** | `Agent::Action::"execute_bash"` — any Bash command<br>`Agent::Action::"write_file"` — Write + Edit tool calls, and each path a Bash command writes ([what is recognised](../design/CEDAR_HITL_GATES.md))<br>`Agent::Action::"invoke_tool"` — catch-all for other tools |
 | **context.command** | For `execute_bash`: the command string |
-| **context.file_path** | For `write_file`: the target path (repo-relative or absolute) |
+| **context.file_path** | For `write_file`: the target path (repo-relative or absolute). For a Bash command, the path as the command writes it, joined to the directory of a `cd` before it in the same command. |
 
 `principal` and `resource` are present for future vocabulary extension; today's rules use them only as positional placeholders.
 
