@@ -577,11 +577,11 @@ class TestScanToolOutput:
 
     @pytest.mark.parametrize("unit", ["x://", "x://y:1/", "x://y:z/", "x://y:z@"])
     def test_connection_string_scan_time_grows_with_the_length_only(self, unit):
-        # Every "x://" is a start of the pattern, and "y:1/" is the shape of a
-        # port that is replaced as a password. "y:z/" starts the form for an
-        # "@" behind a "/", and "y:z@" the form for an "@" inside the
-        # authority. The bound on a password with "/" and ":" keeps the scan
-        # linear: under 0.1 s for these 100,000 characters,
+        # Every "x://" is a start of the pattern, and behind "y:1/" the port
+        # rule looks ahead as well. "y:z/" starts the form for an "@" behind a
+        # "/", and "y:z@" the form for an "@" inside the authority. The bound
+        # on a password with "/" and ":" and the stop of that look-ahead at a
+        # ":" keep the scan linear: under 0.1 s for these 100,000 characters,
         # against 5 s and more without either.
         import time
 
@@ -648,13 +648,11 @@ class TestScanToolOutput:
         assert result.has_sensitive_content is False
         assert result.redacted_content == content
 
-    def test_url_with_port_and_scoped_package_is_replaced_whole(self):
-        # host:8443/@acme cannot be told from a password that begins with
-        # digits and a slash, so the whole URL goes and the text around stays.
+    def test_clean_url_with_port_and_scoped_package(self):
         content = "GET https://registry.example.com:8443/@acme/pkg 200"
         result = scan_tool_output(content)
-        assert result.has_sensitive_content is True
-        assert result.redacted_content == "GET [REDACTED-CONNECTION_STRING] 200"
+        assert result.has_sensitive_content is False
+        assert result.redacted_content == content
 
     # ---- Edge cases ----
 

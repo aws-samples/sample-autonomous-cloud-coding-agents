@@ -135,13 +135,19 @@ const PATTERNS: readonly SecretPattern[] = [
     //   is user:password all the same, the password holds such a character
     //   (base64 text holds "/"), and the whole URL is replaced, up to a
     //   whitespace, a quote or a shell control character, so that a command
-    //   behind the URL stays readable. That holds as well when 1 to 5 digits
-    //   and a "/", "?" or "#" follow the ":":
-    //   http://host:8080/users/alice@example.com may be a host, a port and a
-    //   path, but postgres://admin:12/25/2020@db/app has the same shape and a
-    //   password, and the scanner cannot tell them apart. A password left
-    //   readable is worse than a URL hidden for nothing, so the whole URL is
-    //   replaced, and no false host is shown.
+    //   behind the URL stays readable.
+    //   A URL with an ambiguous host:port behaves as on upstream main: the
+    //   whole URL is replaced except for main's "/@" path exemption, and the
+    //   host is kept only when the user part is unambiguous (the "@" inside
+    //   the authority). http://host:8080/users/alice@example.com may be a
+    //   host, a port and a path, but postgres://admin:12/25/2020@db/app has
+    //   the same shape and a password, so it is replaced whole and no false
+    //   host is shown. The exemption is the look-ahead of upstream main: 1 to
+    //   5 digits (also behind the rest of an IPv6 address, "]:"), a "/", at
+    //   most one more run of path without ":" and "@" that ends in "/", and
+    //   the "@" directly behind that "/" (https://host:8443/@scope/package)
+    //   make a path, and the URL stays. It reads from the port to that "@"
+    //   only while no further ":" comes, which keeps the scan linear.
     //   The password of this form has two alternatives: text without ":"
     //   (base64 text holds "/" and no ":"), and any other text of up to 256
     //   characters: without that bound, a text that repeats "x://" is
@@ -162,7 +168,9 @@ const PATTERNS: readonly SecretPattern[] = [
       + String.raw`(?:[^\s:/?#"']*:${NOT_ONLY_A_PLACEHOLDER}[^\s/?#"']+|[^\s:/?#"']*\[REDACTED-AWS_KEY\][^\s/?#"']*)`
       + String.raw`@(?=[^\s"'])(?<host>[^\s"'?#]*)(?<query>[?#][^\s"']*)?`
       // the "@" behind a "/", "?" or "#"
-      + String.raw`|(?:[^\s:/?#"']*:${NOT_ONLY_A_PLACEHOLDER}(?:[^\s@:"']+|[^\s@"']{1,256})`
+      // upstream main's path exemption: host:port/@segment stays
+      + String.raw`|(?:[^\s:/?#"']*:${NOT_ONLY_A_PLACEHOLDER}(?!(?:[^\s@/"']*\]:)?[0-9]{1,5}/(?:[^\s@:"']*/)?@)`
+      + String.raw`(?:[^\s@:"']+|[^\s@"']{1,256})`
       + String.raw`|[^\s:/?#"']*\[REDACTED-AWS_KEY\](?::?[^\s@:"'[]*|[^\s@"']{0,256}))`
       + String.raw`@(?=[^\s"'])(?<rest>[^\s"'\x60;|&<>(){}$\\]*))`,
       'gu',
