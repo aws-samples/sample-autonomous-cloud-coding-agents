@@ -529,6 +529,9 @@ describe('the dashboard and the publisher agree on metric dimensions', () => {
     // CloudWatch does not aggregate a custom metric across dimensions: a widget
     // gets data only for a combination of dimensions that was published.
     const times = { created_at: '2026-05-08T12:00:00.000Z', decided_at: '2026-05-08T12:00:05.000Z' };
+    // As deployed: the stack names the deployment on every Lambda, and the dashboard reads that series (#1085).
+    const previousDeployment = process.env.ABCA_DEPLOYMENT_ID;
+    process.env.ABCA_DEPLOYMENT_ID = 'TestStack';
     const capture = captureEmfLines();
     try {
       await handler(streamEvent([
@@ -544,11 +547,20 @@ describe('the dashboard and the publisher agree on metric dimensions', () => {
       ]));
     } finally {
       capture.restore();
+      if (previousDeployment === undefined) delete process.env.ABCA_DEPLOYMENT_ID;
+      else process.env.ABCA_DEPLOYMENT_ID = previousDeployment;
     }
-    const written = new Set(capture.lines.map(metricOf).map((m) => key(m!.name, m!.dimensions)));
+    // Every dimension set a line declares is a series of its own: the old ones and their Deployment twins.
+    const written = new Set(capture.lines.flatMap((line) => {
+      const directive = (line._aws as any)?.CloudWatchMetrics?.[0];
+      if (!directive?.Metrics?.[0]) return [];
+      const name = directive.Metrics[0].Name as string;
+      return (directive.Dimensions as string[][]).map((set) =>
+        key(name, Object.fromEntries(set.map((dimension) => [dimension, String(line[dimension])]))));
+    }));
 
     const read = dashboardMetrics();
-    expect(read).toContain(key('ApprovalRequestCount', {}));
+    expect(read).toContain(key('ApprovalRequestCount', { Deployment: 'TestStack' }));
     expect(read.filter((metric) => !written.has(metric))).toEqual([]);
   });
 });

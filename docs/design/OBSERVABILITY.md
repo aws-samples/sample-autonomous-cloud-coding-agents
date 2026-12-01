@@ -142,9 +142,15 @@ All events carry `task_id` for filtering; the events the orchestrator and the ag
 
 Emitted as custom CloudWatch metrics and used in dashboards and alarms.
 
+### The Deployment dimension
+
+Two deployments in one AWS account and Region write to the same `ABCA/*` namespaces, so a series without a deployment name adds both deployments together. Every embedded-metric line therefore declares each of its dimension sets twice: once as before, and once more with a `Deployment` dimension whose value is the stack name (RFC [#1085](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/1085), Phase 1). `DeploymentIdAspect` sets `ABCA_DEPLOYMENT_ID` on every Lambda function of the stack, and `cdk/src/handlers/shared/deployment-id.ts` adds the sets.
+
+The dashboard and the alarms of a deployment read only the `Deployment` series of that deployment. The old series stay in every line for at least 60 days so charts and alarms that adopters built on them keep working. Before the old format is removed, the cutoff is announced, and charts, alarms and log subscriptions on the old series must move to the `Deployment` series.
+
 ## Dashboard
 
-A CloudWatch dashboard (`BackgroundAgent-Tasks-${stackName}`, i.e. the base name suffixed with the stack name) is deployed via the `TaskDashboard` CDK construct. It provides widgets for:
+A CloudWatch dashboard (`BackgroundAgent-Tasks-${stackName}-${region}`) is deployed via the `TaskDashboard` CDK construct. The Region is part of the name because dashboard names are global to an AWS account, so two stacks with the same name in different Regions would otherwise write to one dashboard. A deploy of this change replaces the dashboard: bookmarks to the old name stop working. It provides widgets for:
 
 - Task success rate and count by status
 - Cost per task and turns per task
