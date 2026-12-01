@@ -36,8 +36,6 @@ import { AgentStack, publishGuardrailVersion } from '../../src/stacks/agent';
 
 describe('AgentStack', () => {
   let template: Template;
-  /** What the asset manifest tells `docker build` for each image built from agent/Dockerfile. */
-  let agentImageSources: { dockerFile?: string; platform?: string }[];
   let concurrencyMaintenance: Template;
   /** The nested stacks, each with the values the root template passes for its parameters (none below a nested stack). */
   let nestedStacks: { path: string; template: Template; parameters: Record<string, unknown> }[];
@@ -48,11 +46,6 @@ describe('AgentStack', () => {
       env: { account: '123456789012', region: 'us-east-1' },
     });
     template = Template.fromStack(stack);
-    agentImageSources = Object.values(
-      (JSON.parse(fs.readFileSync(path.join(app.synth().directory, `${stack.artifactId}.assets.json`), 'utf-8')) as {
-        dockerImages?: Record<string, { source: { dockerFile?: string; platform?: string } }>;
-      }).dockerImages ?? {},
-    ).map(image => image.source).filter(source => source.dockerFile === 'agent/Dockerfile');
     concurrencyMaintenance = Template.fromStack(stack.node.findChild('ConcurrencyMaintenance') as NestedStack);
     nestedStacks = stack.node.findAll().filter((child): child is NestedStack => NestedStack.isNestedStack(child)).map(child => ({
       path: child.node.path,
@@ -63,12 +56,6 @@ describe('AgentStack', () => {
 
   test('synthesizes without errors', () => {
     expect(template).toBeDefined();
-  });
-
-  test('every image built from agent/Dockerfile is built for linux/arm64', () => {
-    // Without a platform, an x86-64 build host installs x86-64 gh and uv into the arm64 image.
-    expect(agentImageSources.length).toBeGreaterThan(0);
-    for (const source of agentImageSources) expect(source.platform).toBe('linux/arm64');
   });
 
   test('nests scheduled maintenance while retaining its data in the parent', () => {

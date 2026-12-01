@@ -17,7 +17,7 @@
  *  SOFTWARE.
  */
 
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { Template } from 'aws-cdk-lib/assertions';
@@ -188,6 +188,19 @@ describe.each(synthesisProfiles())('$name deployment', profile => {
     expect(census.stackDependencies).toEqual(profile.context.networkTopology === 'split'
       ? { [application]: [network], [network]: [] }
       : { [application]: [] });
+  });
+
+  test('builds every image of agent/Dockerfile for linux/arm64 (#1112)', () => {
+    // A second layer: the Dockerfile selects its own binaries by the image's architecture.
+    if (profile.expectedError) return;
+    const sources = readdirSync(directory).filter(file => file.endsWith('.assets.json')).flatMap(file => Object.values(
+      (JSON.parse(readFileSync(path.join(directory, file), 'utf8')) as {
+        dockerImages?: Record<string, { source: { dockerFile?: string; platform?: string } }>;
+      }).dockerImages ?? {},
+    )).map(image => image.source).filter(source => source.dockerFile === 'agent/Dockerfile');
+    const backends = resolveComputeBackends(profile.context.compute_types, profile.context.compute_type);
+    expect(sources.length > 0).toBe(backends.includes('agentcore') || backends.includes('ecs'));
+    for (const source of sources) expect(source.platform).toBe('linux/arm64');
   });
 
   test('provisions only the selected compute backends across the assembly', () => {

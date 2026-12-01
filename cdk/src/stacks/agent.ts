@@ -756,11 +756,10 @@ export class AgentStack extends Stack {
     let runtime: agentcore.Runtime | undefined;
     let agentLogGroup: logs.ILogGroup | undefined;
     if (agentCoreEnabled) {
-      // The platform is passed, as for the ECS image below: without it the build takes the
-      // build host's architecture for whatever the Dockerfile selects by TARGETARCH or copies
-      // from another image, and an x86-64 host puts x86-64 binaries (gh, uv) into the arm64
-      // image. They pass the build's own checks there and fail in the runtime with
-      // "Exec format error".
+      // The platform is passed, as for the ECS image below. agent/Dockerfile selects its own
+      // binaries by the image's architecture and checks them, so an image built without it is
+      // correct too; passing it keeps what BuildKit derives from the build platform
+      // (TARGETARCH, a `COPY --from` of a registry image) in line with the image (#1112).
       const artifact = agentcore.AgentRuntimeArtifact.fromAsset(repoRoot, {
         file: 'agent/Dockerfile',
         platform: ecr_assets.Platform.LINUX_ARM64,
