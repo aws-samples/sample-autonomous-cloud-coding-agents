@@ -26,9 +26,10 @@ ARG GH_SHA256_ARM64=ee32df2323c8847f5fac6cb6b4b69ca75828e9329a8f22f677021f7b3306
 # To bump: `docker buildx imagetools inspect <image>:<tag>` and copy the Digest.
 # Keep the tag alongside the digest; it documents what the digest is meant to be.
 FROM --platform=$TARGETPLATFORM jdxcode/mise:2026.11.6@sha256:d4de1845114f6d73e90e15f7642885f74f3ca93074491038a2b9c43e4b897f21 AS mise
-# uv, as a stage: a `COPY --from=<registry image>` takes the image of the BUILD platform,
-# which on an x86-64 host without `--platform` is not this image's (#1112). Bump it to the
-# `uv` version of mise.toml and agent/mise.toml.
+# uv, as a stage: a `COPY --from=<registry image>` takes the image for the platform the
+# build targets, which without `--platform` is the host's and on an x86-64 host is not this
+# image's (#1112). As a FROM line Dependabot bumps it; agent-image-pins.test.ts requires its
+# tag to equal the `uv` version of mise.toml and agent/mise.toml, so bump the three together.
 FROM --platform=$TARGETPLATFORM ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 AS uv
 
 FROM --platform=$TARGETPLATFORM python:3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90
@@ -135,14 +136,17 @@ RUN npm install -g npm@latest && \
 # dependency sync, so a silent move of that pin invalidates it.
 COPY --from=uv /uv /usr/local/bin/uv
 
-# Safety net for the two installs above and for whatever is added later: every binary in
-# /usr/local/bin must be built for the image's own architecture. Running a binary here
+# Safety net for the two installs above and for whatever is added later: gh and uv must be
+# in /usr/local/bin, and every binary there must be built for the image's own architecture. Running a binary here
 # proves nothing, since a host of the other architecture executes it natively (that is how
 # an x86-64 gh passed `gh --version` in an arm64 image, #1112). So compare the ELF machine
 # field (bytes 18-19) of each with that of the image's own shell.
 RUN set -eu; \
     want="$(od -An -tx1 -j18 -N2 "$(readlink -f /bin/sh)" | tr -d ' \n')"; \
     [ -n "$want" ] || { echo "cannot read the ELF header of /bin/sh (is od installed?)" >&2; exit 1; }; \
+    for f in /usr/local/bin/gh /usr/local/bin/uv; do \
+        [ -f "$f" ] || { echo "$f is not there: point this check at where it is installed" >&2; exit 1; }; \
+    done; \
     checked=0; \
     for f in /usr/local/bin/*; do \
         f="$(readlink -f "$f")"; \

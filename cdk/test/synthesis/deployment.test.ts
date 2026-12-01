@@ -192,7 +192,6 @@ describe.each(synthesisProfiles())('$name deployment', profile => {
 
   test('builds every image of agent/Dockerfile for linux/arm64 (#1112)', () => {
     // A second layer: the Dockerfile selects its own binaries by the image's architecture.
-    if (profile.expectedError) return;
     const sources = readdirSync(directory).filter(file => file.endsWith('.assets.json')).flatMap(file => Object.values(
       (JSON.parse(readFileSync(path.join(directory, file), 'utf8')) as {
         dockerImages?: Record<string, { source: { dockerFile?: string; platform?: string } }>;
