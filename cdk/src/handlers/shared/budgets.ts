@@ -23,6 +23,7 @@ import {
 } from '@aws-sdk/client-cognito-identity-provider';
 import { BatchGetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import sharedConstants from '../../../../contracts/constants.json';
+import { deploymentField, withDeploymentDimension } from './deployment-id';
 import { logger } from './logger';
 import { coerceNumericOrNull } from './numeric';
 import type { PersonalBudgetStatus } from './types';
@@ -191,12 +192,13 @@ function emitMissingTeamMembershipMetric(userId: string): void {
       CloudWatchMetrics: [{
         Namespace: BUDGET_METRIC_NAMESPACE,
         // One empty DimensionSet: a metric without dimensions. `[]` would declare no metric.
-        Dimensions: [[]],
+        Dimensions: withDeploymentDimension([[]]),
         Metrics: [{ Name: 'BudgetTeamMembershipUnresolved', Unit: 'Count' }],
       }],
     },
     BudgetTeamMembershipUnresolved: 1,
     user_id: userId,
+    ...deploymentField(),
   }) + '\n');
 }
 

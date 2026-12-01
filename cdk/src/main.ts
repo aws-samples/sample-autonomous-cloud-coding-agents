@@ -27,7 +27,7 @@ import {
   ResolveCallerAccountFn,
   resolveAgentCoreAzs,
 } from './constructs/agentcore-azs';
-import { buildAppId, SolutionUaAspect } from './constructs/solution-ua-aspect';
+import { buildAppId, DeploymentIdAspect, SolutionUaAspect } from './constructs/solution-ua-aspect';
 import { assertCapabilitiesAvailable } from './deployment/capabilities';
 import { readDeploymentProfile, resolveDeploymentFeatures } from './deployment/features';
 import { resolveComputeBackends } from './handlers/shared/compute-backend';
@@ -240,6 +240,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<App> {
     Aspects.of(deploymentStack).add(new SolutionUaAspect(buildAppId(stackName, sdkUaAppIdOverride)), {
       priority: AspectPriority.MUTATING,
     });
+    // Name the deployment on every Lambda so its metric lines carry the Deployment dimension.
+    Aspects.of(deploymentStack).add(new DeploymentIdAspect(stackName), { priority: AspectPriority.MUTATING });
     Tags.of(deploymentStack).add('compute_type', computeType, { excludeResourceTypes });
     for (const key of githubTagKeys) {
       const value = app.node.tryGetContext(`github:${key}`);

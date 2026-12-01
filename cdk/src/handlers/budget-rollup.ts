@@ -36,6 +36,7 @@ import {
   teamBudgetScopeKey,
   userBudgetScopeKey,
 } from './shared/budgets';
+import { deploymentField, withDeploymentDimension } from './shared/deployment-id';
 import { logger } from './shared/logger';
 import { makeDocClient } from './shared/ua';
 
@@ -196,7 +197,7 @@ function emitThresholdMetric(
       Timestamp: Date.now(),
       CloudWatchMetrics: [{
         Namespace: BUDGET_METRIC_NAMESPACE,
-        Dimensions: [['Threshold']],
+        Dimensions: withDeploymentDimension([['Threshold']]),
         Metrics: [{ Name: 'BudgetThresholdCrossed', Unit: 'Count' }],
       }],
     },
@@ -209,6 +210,7 @@ function emitThresholdMetric(
     monthly_limit_usd: state.monthlyLimitUsd,
     utilization_percent: state.utilizationPercent,
     hard_stop: state.hardStop,
+    ...deploymentField(),
   }) + '\n');
 }
 

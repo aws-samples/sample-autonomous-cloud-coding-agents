@@ -20,7 +20,7 @@
 import { App, Aspects, CfnResource, Stack } from 'aws-cdk-lib';
 import { Template } from 'aws-cdk-lib/assertions';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
-import { buildAppId, ComponentUaAspect, SolutionUaAspect } from '../../src/constructs/solution-ua-aspect';
+import { buildAppId, ComponentUaAspect, DeploymentIdAspect, SolutionUaAspect } from '../../src/constructs/solution-ua-aspect';
 
 describe('buildAppId', () => {
   test('defaults to uksb-wt64nei4u6#{stackName}', () => {
@@ -136,5 +136,19 @@ describe('ComponentUaAspect', () => {
   test('sets ABCA_COMPONENT on every Lambda in scope', () => {
     const vars = envVarsOfFirstFunction((s) => Aspects.of(s).add(new ComponentUaAspect('webhook')));
     expect(vars.ABCA_COMPONENT).toBe('webhook');
+  });
+});
+
+describe('DeploymentIdAspect', () => {
+  test('sets ABCA_DEPLOYMENT_ID on every Lambda function in scope', () => {
+    const stack = new Stack(new App(), 'S');
+    new lambda.Function(stack, 'A', { runtime: lambda.Runtime.NODEJS_22_X, handler: 'i.h', code: lambda.Code.fromInline('x') });
+    new lambda.Function(stack, 'B', { runtime: lambda.Runtime.NODEJS_22_X, handler: 'i.h', code: lambda.Code.fromInline('x') });
+    Aspects.of(stack).add(new DeploymentIdAspect('backgroundagent-dev-b'));
+    const functions = Template.fromStack(stack).findResources('AWS::Lambda::Function');
+    expect(Object.keys(functions)).toHaveLength(2);
+    for (const fn of Object.values(functions)) {
+      expect((fn as any).Properties.Environment.Variables.ABCA_DEPLOYMENT_ID).toBe('backgroundagent-dev-b');
+    }
   });
 });

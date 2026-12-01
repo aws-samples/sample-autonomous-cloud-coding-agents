@@ -17,6 +17,8 @@
  *  SOFTWARE.
  */
 
+import { deploymentField, withDeploymentDimension } from './deployment-id';
+
 /** Namespace of the webhook intake metrics. The alarm in stacks/agent.ts reads it. */
 export const WEBHOOK_METRIC_NAMESPACE = 'ABCA/Webhooks';
 
@@ -43,11 +45,12 @@ export function emitWebhookScreeningFailedMetric(source: WebhookScreeningSource)
         Namespace: WEBHOOK_METRIC_NAMESPACE,
         // The set without dimensions is for the alarm, because CloudWatch does not add a
         // custom metric up over the values of a dimension.
-        Dimensions: [['source'], []],
+        Dimensions: withDeploymentDimension([['source'], []]),
         Metrics: [{ Name: WEBHOOK_SCREENING_FAILED_METRIC, Unit: 'Count' }],
       }],
     },
     [WEBHOOK_SCREENING_FAILED_METRIC]: 1,
     source,
+    ...deploymentField(),
   }) + '\n');
 }

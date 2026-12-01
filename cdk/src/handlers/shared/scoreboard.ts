@@ -47,6 +47,7 @@
 
 import { TaskStatus, TERMINAL_STATUSES } from '../../constructs/task-status';
 import { isClarifyHold, isNewTaskWorkflow } from './clarify-resume';
+import { deploymentField, withDeploymentDimension } from './deployment-id';
 import { classifyError, ErrorCategory } from './error-classifier';
 import { logger } from './logger';
 import { coerceNumericOrNull } from './numeric';
@@ -612,13 +613,14 @@ function metricLine(timestampMs: number, groups: readonly MetricGroup[], plainFi
       CloudWatchMetrics: declared.map(({ dimensions, metrics }) => ({
         Namespace: FACTORY_METRIC_NAMESPACE,
         // One DimensionSet each, the empty one for the metrics without dimensions: `[]` would declare no metric.
-        Dimensions: [Object.keys(dimensions)],
+        Dimensions: withDeploymentDimension([Object.keys(dimensions)]),
         Metrics: metrics.map(({ name, unit }) => ({ Name: name, Unit: unit })),
       })),
     },
     ...Object.fromEntries(declared.flatMap(({ dimensions }) => Object.entries(dimensions))),
     ...Object.fromEntries(declared.flatMap(({ metrics }) => metrics.map(({ name, value }) => [name, value]))),
     ...plainFields,
+    ...deploymentField(),
   });
 }
 

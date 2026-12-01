@@ -42,6 +42,8 @@
  *     EMF-emitting Lambda joins the stack.
  */
 
+import { deploymentField, withDeploymentDimension } from './deployment-id';
+
 export const METRIC_NAMESPACE = 'ABCA/Cedar-HITL';
 
 /**
@@ -192,13 +194,14 @@ export function buildEmfLine(spec: MetricSpec, timestampMs: number): string {
           Namespace: METRIC_NAMESPACE,
           // Always one DimensionSet, the empty one for a metric without
           // dimensions: `[]` would declare no metric.
-          Dimensions: [dimensionNames],
+          Dimensions: withDeploymentDimension([dimensionNames]),
           Metrics: [{ Name: spec.name, Unit: spec.unit }],
         },
       ],
     },
     [spec.name]: spec.value,
     ...spec.dimensions,
+    ...deploymentField(),
   };
   return JSON.stringify(emf);
 }

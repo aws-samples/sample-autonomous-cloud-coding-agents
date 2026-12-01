@@ -20,6 +20,7 @@
 import { CfnResource, IAspect } from 'aws-cdk-lib';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import { IConstruct } from 'constructs';
+import { DEPLOYMENT_ID_ENV } from '../handlers/shared/deployment-id';
 
 /** ABCA solution-attribution id (#319). Mirrors the deploy-time token in
  *  `main.ts` and the per-surface `ua` helpers. */
@@ -127,6 +128,22 @@ export class ComponentUaAspect implements IAspect {
   public visit(node: IConstruct): void {
     if (node instanceof lambda.Function) {
       node.addEnvironment('ABCA_COMPONENT', this.component);
+    }
+  }
+}
+
+/**
+ * Aspect that sets `ABCA_DEPLOYMENT_ID` (the stack name) on every Lambda
+ * function in scope, so each embedded-metric line can carry the `Deployment`
+ * dimension (RFC #1085, Phase 1). Covers future functions without per-function
+ * wiring, like `SolutionUaAspect`.
+ */
+export class DeploymentIdAspect implements IAspect {
+  public constructor(private readonly deploymentId: string) {}
+
+  public visit(node: IConstruct): void {
+    if (node instanceof lambda.Function) {
+      node.addEnvironment(DEPLOYMENT_ID_ENV, this.deploymentId);
     }
   }
 }
