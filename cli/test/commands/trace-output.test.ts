@@ -17,6 +17,7 @@
  *  SOFTWARE.
  */
 
+import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -46,7 +47,7 @@ describe('trace download --output', () => {
           else controller.enqueue(next);
         },
       });
-      return { ok: true, status: 200, statusText: 'OK', body } as unknown as Response;
+      return new Response(body);
     });
     global.fetch = fetchMock as typeof global.fetch;
     return fetchMock;
@@ -73,9 +74,14 @@ describe('trace download --output', () => {
   });
 
   test('creates a new file owner-only', async () => {
+    const umask = process.umask(0o022);
     respondWith(PAYLOAD);
 
-    await download();
+    try {
+      await download();
+    } finally {
+      process.umask(umask);
+    }
 
     expect(fs.readFileSync(outFile)).toEqual(PAYLOAD);
     expect(fs.statSync(outFile).mode % 0o1000).toBe(0o600);
@@ -148,13 +154,95 @@ describe('trace download --output', () => {
     expect(fs.statSync('/dev/null').mode).toBe(mode);
   });
 
-  test('leaves the old file whole and no temporary file when the download fails midway', async () => {
+  test('writes /dev/stdout in place when it is a FIFO, named /dev/fd/N', async () => {
+    const fifo = path.join(tmpDir, 'fifo');
+    execFileSync('mkfifo', [fifo]);
+    // eslint-disable-next-line no-bitwise
+    const reader = fs.openSync(fifo, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    const writer = fs.openSync(fifo, 'w');
+    try {
+      outFile = `/dev/fd/${writer}`;
+      respondWith(PAYLOAD);
+
+      await download('--force');
+
+      const received = Buffer.alloc(PAYLOAD.length + 1);
+      expect(received.subarray(0, fs.readSync(reader, received))).toEqual(PAYLOAD);
+      expect(fs.readdirSync(tmpDir)).toEqual(['fifo']);
+    } finally {
+      fs.closeSync(writer);
+      fs.closeSync(reader);
+    }
+  });
+
+  test('refuses a directory at the path before the download starts', async () => {
+    fs.mkdirSync(outFile);
+    const fetchMock = respondWith(PAYLOAD);
+
+    await expect(download('--force')).rejects.toThrow(`Refusing to write to ${outFile}: it is a directory`);
+
+    expect(getTraceUrl).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('leaves the old file whole when the download fails midway', async () => {
     fs.writeFileSync(outFile, 'old');
     respondWith(PAYLOAD, new Error('connection reset'));
 
     await expect(download('--force')).rejects.toThrow('connection reset');
 
     expect(fs.readFileSync(outFile, 'utf-8')).toBe('old');
+  });
+
+  test('leaves the old file whole and no temporary file when the write fails, and names the path', async () => {
+    fs.writeFileSync(outFile, 'old');
+    const real = nodeFs.writeFileSync;
+    jest.spyOn(nodeFs, 'writeFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+      if (typeof file === 'number') throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+      return (real as (...args: unknown[]) => void)(file, ...rest);
+    }) as typeof fs.writeFileSync);
+    respondWith(PAYLOAD);
+
+    await expect(download('--force')).rejects.toThrow(`Could not write trace to ${outFile}: ENOSPC`);
+
+    expect(fs.readFileSync(outFile, 'utf-8')).toBe('old');
     expect(fs.readdirSync(tmpDir)).toEqual(['trace.jsonl.gz']);
+  });
+
+  test('stops the timer and lets Ctrl-C through before it writes', async () => {
+    const listeners = process.listenerCount('SIGINT');
+    const clear = jest.spyOn(global, 'clearTimeout');
+    const real = nodeFs.openSync;
+    let atWrite: number | undefined;
+    const open = jest.spyOn(nodeFs, 'openSync').mockImplementation(((...args: Parameters<typeof fs.openSync>) => {
+      atWrite ??= process.listenerCount('SIGINT');
+      return real(...args);
+    }) as typeof fs.openSync);
+    respondWith(PAYLOAD);
+
+    await download();
+
+    expect(atWrite).toBe(listeners);
+    expect(clear.mock.invocationCallOrder[0]).toBeLessThan(open.mock.invocationCallOrder[0]);
+  });
+
+  test('refuses a Content-Length over the limit before reading the body', async () => {
+    fs.writeFileSync(outFile, 'old');
+    global.fetch = jest.fn().mockResolvedValue(
+      new Response(PAYLOAD, { headers: { 'content-length': String(64 * 1024 * 1024 + 1) } }),
+    ) as typeof global.fetch;
+
+    await expect(download('--force')).rejects.toThrow(/over the 64 MiB limit/);
+
+    expect(fs.readFileSync(outFile, 'utf-8')).toBe('old');
+  });
+
+  test('stops reading once a body with no Content-Length passes the limit', async () => {
+    const half = Buffer.alloc(32 * 1024 * 1024);
+    respondWith(half, half, Buffer.alloc(1));
+
+    await expect(download()).rejects.toThrow(/over the 64 MiB limit/);
+
+    expect(fs.readdirSync(tmpDir)).toEqual([]);
   });
 });

@@ -57,7 +57,7 @@ function makeFetchResponse(ok: boolean, status: number, statusText: string, byte
       },
     })
     : null;
-  return { ok, status, statusText, body } as unknown as Response;
+  return { ok, status, statusText, body, headers: new Headers() } as unknown as Response;
 }
 
 describe('trace download command', () => {
@@ -324,10 +324,6 @@ describe('trace download command', () => {
 
     // Existing file untouched.
     expect(readFileSync(outFile).toString()).toBe('keep-me');
-    // No S3 fetch should have happened — the refusal is pre-fetch so
-    // we also skip minting a presigned URL for a doomed operation…
-    // actually ``getTraceUrl`` runs after the existsSync check; assert
-    // neither the S3 fetch nor the API call ran.
     expect(global.fetch).not.toHaveBeenCalled();
     expect(getTraceUrl).not.toHaveBeenCalled();
   });

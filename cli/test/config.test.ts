@@ -592,13 +592,11 @@ describe('config', () => {
     });
 
     test('does not take the link count of a directory for a second name', () => {
-      // Most file systems report more than one for every directory. A directory at the path
-      // fails as it always did.
       fs.mkdirSync(credentials());
       runAs(1000);
       report('lstatSync', credentials(), { uid: 1000, nlink: 2 });
 
-      expect(() => saveCredentials(NEW)).toThrow('EISDIR');
+      expect(() => saveCredentials(NEW)).toThrow(`Refusing to write to ${credentials()}: it is a directory`);
     });
   });
 });
