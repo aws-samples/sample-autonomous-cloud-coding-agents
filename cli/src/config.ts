@@ -174,11 +174,7 @@ export function writeSecretFile(file: string, content: string | Uint8Array): voi
   prepareSecretFile(file)(content);
 }
 
-/**
- * Check `file` now, by the rules of writeSecretFile, and return the function that writes it.
- * The checks are not run again when it writes, so the gap between looking and writing that
- * writeSecretFile describes lasts until then, a whole download for `trace download -o`.
- */
+/** Checks `file` once, now; the writer it returns does not check again, so for `trace download -o` the gap lasts the whole download. */
 export function prepareSecretFile(file: string): (content: string | Uint8Array) => void {
   let destination = file;
   let target = fs.lstatSync(file, { throwIfNoEntry: false });
