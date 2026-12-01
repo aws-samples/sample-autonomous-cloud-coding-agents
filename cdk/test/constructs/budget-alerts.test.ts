@@ -32,18 +32,19 @@ describe('BudgetAlerts', () => {
     template.hasResourceProperties('AWS::CloudWatch::Alarm', {
       Namespace: 'ABCA/Budgets',
       MetricName: 'BudgetThresholdCrossed',
-      Dimensions: [{ Name: 'Threshold', Value: '80' }],
+      Dimensions: [{ Name: 'Deployment', Value: 'TestStack' }, { Name: 'Threshold', Value: '80' }],
       Threshold: 1,
     });
     template.hasResourceProperties('AWS::CloudWatch::Alarm', {
       Namespace: 'ABCA/Budgets',
       MetricName: 'BudgetThresholdCrossed',
-      Dimensions: [{ Name: 'Threshold', Value: '100' }],
+      Dimensions: [{ Name: 'Deployment', Value: 'TestStack' }, { Name: 'Threshold', Value: '100' }],
       Threshold: 1,
     });
     template.hasResourceProperties('AWS::CloudWatch::Alarm', {
       Namespace: 'ABCA/Budgets',
       MetricName: 'BudgetTeamMembershipUnresolved',
+      Dimensions: [{ Name: 'Deployment', Value: 'TestStack' }],
       Threshold: 1,
       TreatMissingData: 'notBreaching',
     });

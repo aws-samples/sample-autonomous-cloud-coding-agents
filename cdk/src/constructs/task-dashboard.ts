@@ -21,8 +21,10 @@ import { Duration, Stack } from 'aws-cdk-lib';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import { Construct } from 'constructs';
+import { DEPLOYMENT_DIMENSION } from '../handlers/shared/deployment-id';
 import { FACTORY_DIMENSIONS, FACTORY_METRIC_NAMESPACE, FACTORY_METRICS, FACTORY_WORK } from '../handlers/shared/scoreboard';
 import type { PullRequestState, TaskOutcome } from '../handlers/shared/types';
+import { deploymentNameOf } from './deployment-name';
 
 /** Metric aggregation period for the Cedar-HITL approval widgets (minutes). */
 const HITL_METRIC_PERIOD_MINUTES = 15;
@@ -62,8 +64,21 @@ const PR_OUTCOME_LABELS: Readonly<Record<Extract<PullRequestState, 'merged' | 'c
 };
 
 /** A metric of the factory scoreboard. The names are those of the module that writes the metric lines. */
-function factoryMetric(metricName: string, statistic: string, dimensionsMap: Record<string, string> = {}, label?: string): cloudwatch.Metric {
-  return new cloudwatch.Metric({ namespace: FACTORY_METRIC_NAMESPACE, metricName, statistic, dimensionsMap, label });
+function factoryMetric(
+  deployment: string,
+  metricName: string,
+  statistic: string,
+  dimensionsMap: Record<string, string> = {},
+  label?: string,
+): cloudwatch.Metric {
+  // The Deployment dimension keeps this deployment's charts from adding up another deployment's series in the same account and Region (#1085).
+  return new cloudwatch.Metric({
+    namespace: FACTORY_METRIC_NAMESPACE,
+    metricName,
+    statistic,
+    dimensionsMap: { ...dimensionsMap, [DEPLOYMENT_DIMENSION]: deployment },
+    label,
+  });
 }
 
 /**
@@ -71,19 +86,19 @@ function factoryMetric(metricName: string, statistic: string, dimensionsMap: Rec
  * became of the pull requests they opened. The widget titles follow the labels of the
  * console's Scoreboard page, which shows these numbers for the tasks of one user.
  */
-function factoryScoreboardWidgets(): cloudwatch.IWidget[] {
+function factoryScoreboardWidgets(deployment: string): cloudwatch.IWidget[] {
   const math = (expression: string, usingMetrics: Record<string, cloudwatch.IMetric>, label: string): cloudwatch.MathExpression =>
     new cloudwatch.MathExpression({ expression, usingMetrics, label });
   // The two values of a time widget. An agent takes minutes and a merge takes days, so each
   // widget has the unit its numbers read well in, and each label names it.
   const medianAndSpread = (metricName: string, unit: keyof typeof SECONDS_PER): cloudwatch.MathExpression[] => [
-    math(`time50 / ${SECONDS_PER[unit]}`, { time50: factoryMetric(metricName, 'p50') }, `Median (${unit})`),
-    math(`time90 / ${SECONDS_PER[unit]}`, { time90: factoryMetric(metricName, 'p90') }, `9 in 10 within (${unit})`),
+    math(`time50 / ${SECONDS_PER[unit]}`, { time50: factoryMetric(deployment, metricName, 'p50') }, `Median (${unit})`),
+    math(`time90 / ${SECONDS_PER[unit]}`, { time90: factoryMetric(deployment, metricName, 'p90') }, `9 in 10 within (${unit})`),
   ];
   const ofCodingTasks = { [FACTORY_DIMENSIONS.work]: FACTORY_WORK.coding };
   // The divisor of the two ratios. They have no zero branch: a window without a verified
   // pull request shows no value, where 0 would read as "no touchpoints" or "no spend".
-  const verified = factoryMetric(FACTORY_METRICS.tasksFinished, 'Sum', { [FACTORY_DIMENSIONS.outcome]: VERIFIED_PR });
+  const verified = factoryMetric(deployment, FACTORY_METRICS.tasksFinished, 'Sum', { [FACTORY_DIMENSIONS.outcome]: VERIFIED_PR });
 
   return [
     new cloudwatch.TextWidget({
@@ -114,7 +129,7 @@ function factoryScoreboardWidgets(): cloudwatch.IWidget[] {
         // The metric is 0 or 1 on each task that asked for a new pull request: its average is the share.
         math(
           '100 * untouched',
-          { untouched: factoryMetric(FACTORY_METRICS.untouchedVerifiedPrs, 'Average') },
+          { untouched: factoryMetric(deployment, FACTORY_METRICS.untouchedVerifiedPrs, 'Average') },
           '% of the tasks that asked for a new pull request',
         ),
       ],
@@ -126,7 +141,7 @@ function factoryScoreboardWidgets(): cloudwatch.IWidget[] {
       metrics: [
         math(
           'touchpoints / verified',
-          { touchpoints: factoryMetric(FACTORY_METRICS.humanTouchpoints, 'Sum', ofCodingTasks), verified },
+          { touchpoints: factoryMetric(deployment, FACTORY_METRICS.humanTouchpoints, 'Sum', ofCodingTasks), verified },
           'On coding tasks, failed ones too',
         ),
       ],
@@ -138,7 +153,7 @@ function factoryScoreboardWidgets(): cloudwatch.IWidget[] {
       metrics: [
         math(
           'spend / verified',
-          { spend: factoryMetric(FACTORY_METRICS.costUsd, 'Sum', ofCodingTasks), verified },
+          { spend: factoryMetric(deployment, FACTORY_METRICS.costUsd, 'Sum', ofCodingTasks), verified },
           'USD on coding tasks, failed ones too',
         ),
       ],
@@ -148,8 +163,8 @@ function factoryScoreboardWidgets(): cloudwatch.IWidget[] {
     new cloudwatch.SingleValueWidget({
       title: 'Guardrail stops and blanket approvals',
       metrics: [
-        factoryMetric(FACTORY_METRICS.guardrailStops, 'Sum', {}, 'Stopped by a guardrail'),
-        factoryMetric(FACTORY_METRICS.blanketApprovals, 'Sum', {}, 'Started with blanket approval'),
+        factoryMetric(deployment, FACTORY_METRICS.guardrailStops, 'Sum', {}, 'Stopped by a guardrail'),
+        factoryMetric(deployment, FACTORY_METRICS.blanketApprovals, 'Sum', {}, 'Started with blanket approval'),
       ],
       width: 8,
       ...OVER_THE_WINDOW,
@@ -157,13 +172,13 @@ function factoryScoreboardWidgets(): cloudwatch.IWidget[] {
     new cloudwatch.GraphWidget({
       title: 'Tasks finished per day, by outcome',
       left: Object.entries(OUTCOME_LABELS).map(([outcome, label]) =>
-        factoryMetric(FACTORY_METRICS.tasksFinished, 'Sum', { [FACTORY_DIMENSIONS.outcome]: outcome }, label)),
+        factoryMetric(deployment, FACTORY_METRICS.tasksFinished, 'Sum', { [FACTORY_DIMENSIONS.outcome]: outcome }, label)),
       ...PER_DAY,
     }),
     new cloudwatch.GraphWidget({
       title: 'Pull requests merged and closed per day',
       left: Object.entries(PR_OUTCOME_LABELS).map(([state, label]) =>
-        factoryMetric(FACTORY_METRICS.pullRequestsResolved, 'Sum', { [FACTORY_DIMENSIONS.prOutcome]: state }, label)),
+        factoryMetric(deployment, FACTORY_METRICS.pullRequestsResolved, 'Sum', { [FACTORY_DIMENSIONS.prOutcome]: state }, label)),
       ...PER_DAY,
     }),
   ];
@@ -214,12 +229,13 @@ export class TaskDashboard extends Construct {
     const logGroup = props.applicationLogGroup;
 
     this.dashboard = new cloudwatch.Dashboard(this, 'Dashboard', {
-      dashboardName: `BackgroundAgent-Tasks-${Stack.of(this).stackName}`,
+      // Dashboard names are global to an AWS account, so the Region is part of the name (#1085).
+      dashboardName: `BackgroundAgent-Tasks-${deploymentNameOf(this)}-${Stack.of(this).region}`,
       defaultInterval: Duration.hours(24),
     });
 
     // --- Factory scoreboard: first, as the summary; the rows below are diagnostics ---
-    this.dashboard.addWidgets(...factoryScoreboardWidgets());
+    this.dashboard.addWidgets(...factoryScoreboardWidgets(deploymentNameOf(this)));
 
     // --- Row 1: Task outcomes ---
     this.dashboard.addWidgets(
@@ -505,6 +521,11 @@ export class TaskDashboard extends Construct {
     // widget never shipped in this codebase; the language is
     // historical framing for the design-doc reader. Nothing to remove.
     const HITL_NAMESPACE = 'ABCA/Cedar-HITL';
+    const deployment = deploymentNameOf(this);
+    const hitlMetric = (metric: cloudwatch.MetricProps): cloudwatch.Metric => new cloudwatch.Metric({
+      ...metric,
+      dimensionsMap: { ...metric.dimensionsMap, [DEPLOYMENT_DIMENSION]: deployment },
+    });
 
     this.dashboard.addWidgets(
       // ApprovalTimeoutClipRate — percentage of approvals whose
@@ -520,14 +541,14 @@ export class TaskDashboard extends Construct {
             label: 'rule_annotation',
             expression: 'IF(requested > 0, 100 * clipped_rule / requested, 0)',
             usingMetrics: {
-              clipped_rule: new cloudwatch.Metric({
+              clipped_rule: hitlMetric({
                 namespace: HITL_NAMESPACE,
                 metricName: 'ClippedApprovalCount',
                 dimensionsMap: { reason: 'rule_annotation' },
                 statistic: 'Sum',
                 period: Duration.minutes(HITL_METRIC_PERIOD_MINUTES),
               }),
-              requested: new cloudwatch.Metric({
+              requested: hitlMetric({
                 namespace: HITL_NAMESPACE,
                 metricName: 'ApprovalRequestCount',
                 statistic: 'Sum',
@@ -540,14 +561,14 @@ export class TaskDashboard extends Construct {
             label: 'maxLifetime_ceiling',
             expression: 'IF(requested > 0, 100 * clipped_ml / requested, 0)',
             usingMetrics: {
-              clipped_ml: new cloudwatch.Metric({
+              clipped_ml: hitlMetric({
                 namespace: HITL_NAMESPACE,
                 metricName: 'ClippedApprovalCount',
                 dimensionsMap: { reason: 'maxLifetime_ceiling' },
                 statistic: 'Sum',
                 period: Duration.minutes(HITL_METRIC_PERIOD_MINUTES),
               }),
-              requested: new cloudwatch.Metric({
+              requested: hitlMetric({
                 namespace: HITL_NAMESPACE,
                 metricName: 'ApprovalRequestCount',
                 statistic: 'Sum',
@@ -560,14 +581,14 @@ export class TaskDashboard extends Construct {
             label: 'runtime_jwt_ceiling',
             expression: 'IF(requested > 0, 100 * clipped_jwt / requested, 0)',
             usingMetrics: {
-              clipped_jwt: new cloudwatch.Metric({
+              clipped_jwt: hitlMetric({
                 namespace: HITL_NAMESPACE,
                 metricName: 'ClippedApprovalCount',
                 dimensionsMap: { reason: 'runtime_jwt_ceiling' },
                 statistic: 'Sum',
                 period: Duration.minutes(HITL_METRIC_PERIOD_MINUTES),
               }),
-              requested: new cloudwatch.Metric({
+              requested: hitlMetric({
                 namespace: HITL_NAMESPACE,
                 metricName: 'ApprovalRequestCount',
                 statistic: 'Sum',
@@ -591,14 +612,14 @@ export class TaskDashboard extends Construct {
             label: 'unknown',
             expression: 'IF(requested > 0, 100 * clipped_unknown / requested, 0)',
             usingMetrics: {
-              clipped_unknown: new cloudwatch.Metric({
+              clipped_unknown: hitlMetric({
                 namespace: HITL_NAMESPACE,
                 metricName: 'ClippedApprovalCount',
                 dimensionsMap: { reason: 'unknown' },
                 statistic: 'Sum',
                 period: Duration.minutes(HITL_METRIC_PERIOD_MINUTES),
               }),
-              requested: new cloudwatch.Metric({
+              requested: hitlMetric({
                 namespace: HITL_NAMESPACE,
                 metricName: 'ApprovalRequestCount',
                 statistic: 'Sum',
@@ -624,21 +645,21 @@ export class TaskDashboard extends Construct {
       new cloudwatch.GraphWidget({
         title: 'Approval Timeout Breakdown — effective timeout on timed-out approvals (s)',
         left: [
-          new cloudwatch.Metric({
+          hitlMetric({
             namespace: HITL_NAMESPACE,
             metricName: 'TimedOutEffectiveTimeout',
             statistic: 'p50',
             period: Duration.minutes(HITL_METRIC_PERIOD_MINUTES),
             label: 'p50',
           }),
-          new cloudwatch.Metric({
+          hitlMetric({
             namespace: HITL_NAMESPACE,
             metricName: 'TimedOutEffectiveTimeout',
             statistic: 'p90',
             period: Duration.minutes(HITL_METRIC_PERIOD_MINUTES),
             label: 'p90',
           }),
-          new cloudwatch.Metric({
+          hitlMetric({
             namespace: HITL_NAMESPACE,
             metricName: 'TimedOutEffectiveTimeout',
             statistic: 'p99',
@@ -661,7 +682,7 @@ export class TaskDashboard extends Construct {
         title: 'Approval Decision Latency by outcome (ms, p50 / p90 / p99)',
         left: [
           // Approved outcome
-          new cloudwatch.Metric({
+          hitlMetric({
             namespace: HITL_NAMESPACE,
             metricName: 'ApprovalDecisionLatencyMs',
             dimensionsMap: { outcome: 'approved' },
@@ -669,7 +690,7 @@ export class TaskDashboard extends Construct {
             period: Duration.minutes(HITL_METRIC_PERIOD_MINUTES),
             label: 'approved p50',
           }),
-          new cloudwatch.Metric({
+          hitlMetric({
             namespace: HITL_NAMESPACE,
             metricName: 'ApprovalDecisionLatencyMs',
             dimensionsMap: { outcome: 'approved' },
@@ -677,7 +698,7 @@ export class TaskDashboard extends Construct {
             period: Duration.minutes(HITL_METRIC_PERIOD_MINUTES),
             label: 'approved p90',
           }),
-          new cloudwatch.Metric({
+          hitlMetric({
             namespace: HITL_NAMESPACE,
             metricName: 'ApprovalDecisionLatencyMs',
             dimensionsMap: { outcome: 'approved' },
@@ -686,7 +707,7 @@ export class TaskDashboard extends Construct {
             label: 'approved p99',
           }),
           // Denied outcome
-          new cloudwatch.Metric({
+          hitlMetric({
             namespace: HITL_NAMESPACE,
             metricName: 'ApprovalDecisionLatencyMs',
             dimensionsMap: { outcome: 'denied' },
@@ -694,7 +715,7 @@ export class TaskDashboard extends Construct {
             period: Duration.minutes(HITL_METRIC_PERIOD_MINUTES),
             label: 'denied p50',
           }),
-          new cloudwatch.Metric({
+          hitlMetric({
             namespace: HITL_NAMESPACE,
             metricName: 'ApprovalDecisionLatencyMs',
             dimensionsMap: { outcome: 'denied' },
@@ -702,7 +723,7 @@ export class TaskDashboard extends Construct {
             period: Duration.minutes(HITL_METRIC_PERIOD_MINUTES),
             label: 'denied p90',
           }),
-          new cloudwatch.Metric({
+          hitlMetric({
             namespace: HITL_NAMESPACE,
             metricName: 'ApprovalDecisionLatencyMs',
             dimensionsMap: { outcome: 'denied' },
@@ -711,7 +732,7 @@ export class TaskDashboard extends Construct {
             label: 'denied p99',
           }),
           // Timed-out outcome
-          new cloudwatch.Metric({
+          hitlMetric({
             namespace: HITL_NAMESPACE,
             metricName: 'ApprovalDecisionLatencyMs',
             dimensionsMap: { outcome: 'timed_out' },
@@ -719,7 +740,7 @@ export class TaskDashboard extends Construct {
             period: Duration.minutes(HITL_METRIC_PERIOD_MINUTES),
             label: 'timed_out p50',
           }),
-          new cloudwatch.Metric({
+          hitlMetric({
             namespace: HITL_NAMESPACE,
             metricName: 'ApprovalDecisionLatencyMs',
             dimensionsMap: { outcome: 'timed_out' },
@@ -727,7 +748,7 @@ export class TaskDashboard extends Construct {
             period: Duration.minutes(HITL_METRIC_PERIOD_MINUTES),
             label: 'timed_out p90',
           }),
-          new cloudwatch.Metric({
+          hitlMetric({
             namespace: HITL_NAMESPACE,
             metricName: 'ApprovalDecisionLatencyMs',
             dimensionsMap: { outcome: 'timed_out' },

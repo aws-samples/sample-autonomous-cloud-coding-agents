@@ -87,11 +87,24 @@ describe('TaskDashboard construct', () => {
     template.resourceCountIs('AWS::CloudWatch::Dashboard', 1);
   });
 
-  test('dashboard name includes stack name', () => {
+  test('dashboard name includes the stack name and the Region, since dashboard names are global to an account', () => {
     const { template } = createStack();
-    template.hasResourceProperties('AWS::CloudWatch::Dashboard', {
-      DashboardName: 'BackgroundAgent-Tasks-TestStack',
-    });
+    const [dashboard] = Object.values(template.findResources('AWS::CloudWatch::Dashboard'));
+    expect(dashboard.Properties.DashboardName).toEqual({ 'Fn::Join': ['', ['BackgroundAgent-Tasks-TestStack-', { Ref: 'AWS::Region' }]] });
+  });
+
+  test('every ABCA metric of the dashboard is read for this deployment only', () => {
+    const { template } = createStack();
+    const rows = widgetsOf(template)
+      .flatMap((widget) => widget.properties.metrics ?? [])
+      .map((row) => row.filter((cell): cell is string => typeof cell === 'string'))
+      .filter(([namespace]) => namespace?.startsWith('ABCA/'));
+    expect(rows.length).toBeGreaterThan(0);
+    for (const [, , ...cells] of rows) {
+      const at = cells.indexOf('Deployment');
+      expect(at).toBeGreaterThanOrEqual(0);
+      expect(cells[at + 1]).toBe('TestStack');
+    }
   });
 
   // --- Chunk 8b: Cedar HITL approval widgets (§11.3, IMPL-28) ------------
@@ -160,7 +173,11 @@ describe('TaskDashboard construct', () => {
     // the dimension values of this widget: the factory scoreboard row has a
     // `timed_out` of its own.
     const latency = widgetTitled(template, 'Approval Decision Latency by outcome (ms, p50 / p90 / p99)');
-    const outcomes = latency.properties.metrics?.map(([, , dimension, value]) => `${String(dimension)}=${String(value)}`);
+    const outcomes = latency.properties.metrics?.map((row) => {
+      const [, , ...cells] = row.filter((cell): cell is string => typeof cell === 'string');
+      const at = cells.indexOf('outcome');
+      return `outcome=${cells[at + 1]}`;
+    });
     expect([...new Set(outcomes)]).toEqual(['outcome=approved', 'outcome=denied', 'outcome=timed_out']);
   });
 
@@ -237,7 +254,7 @@ describe('TaskDashboard construct', () => {
     function seriesOf(row: MetricRow): string {
       const [namespace, metricName, ...cells] = row.filter((cell) => typeof cell === 'string');
       const dimensions: Record<string, string> = {};
-      for (let i = 0; i < cells.length; i += 2) dimensions[cells[i]] = cells[i + 1];
+      for (let i = 0; i < cells.length; i += 2) if (cells[i] !== 'Deployment') dimensions[cells[i]] = cells[i + 1];
       return reading(String(optionsOf(row).stat ?? 'Average'), metricName, dimensions, namespace);
     }
 
@@ -371,7 +388,7 @@ describe('TaskDashboard construct', () => {
           .filter(([namespace]) => namespace === FACTORY_METRIC_NAMESPACE)
           .map(([, name, ...rest]) => {
             const dimensions: Record<string, string> = {};
-            for (let i = 0; i < rest.length; i += 2) dimensions[rest[i]] = rest[i + 1];
+            for (let i = 0; i < rest.length; i += 2) if (rest[i] !== 'Deployment') dimensions[rest[i]] = rest[i + 1];
             return series(name, dimensions);
           });
       }

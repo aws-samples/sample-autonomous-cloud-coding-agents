@@ -52,6 +52,7 @@ import { BudgetAlerts } from '../constructs/budget-alerts';
 import { BudgetTable } from '../constructs/budget-table';
 import { CedarWasmLayer } from '../constructs/cedar-wasm-layer';
 import { ConcurrencyReconciler } from '../constructs/concurrency-reconciler';
+import { deploymentDimension } from '../constructs/deployment-name';
 import { DnsFirewall } from '../constructs/dns-firewall';
 import { EcsAgentCluster, resolveEcsTaskSizing } from '../constructs/ecs-agent-cluster';
 import { EcsPayloadBucket } from '../constructs/ecs-payload-bucket';
@@ -215,10 +216,11 @@ const WEBHOOK_SCREENING_ALARM_PERIOD_MINUTES = 5;
 function webhookScreeningAlarms(scope: Construct, trackerDeployed: boolean): cloudwatch.Alarm[] {
   if (!trackerDeployed) return [];
   return [new cloudwatch.Alarm(scope, 'WebhookScreeningFailedAlarm', {
-    // No dimensions: the total that every source adds to.
+    // The total that every source adds to, for this deployment only (#1085).
     metric: new cloudwatch.Metric({
       namespace: WEBHOOK_METRIC_NAMESPACE,
       metricName: WEBHOOK_SCREENING_FAILED_METRIC,
+      dimensionsMap: deploymentDimension(scope),
       statistic: 'Sum',
       period: Duration.minutes(WEBHOOK_SCREENING_ALARM_PERIOD_MINUTES),
     }),

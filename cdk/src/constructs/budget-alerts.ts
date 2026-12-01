@@ -21,6 +21,7 @@ import { Duration } from 'aws-cdk-lib';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import { Construct } from 'constructs';
 import sharedConstants from '../../../contracts/constants.json';
+import { deploymentDimension } from './deployment-name';
 
 const ALARM_PERIOD_MINUTES = 1;
 const METRIC_NAMESPACE = 'ABCA/Budgets';
@@ -37,10 +38,12 @@ export class BudgetAlerts extends Construct {
   constructor(scope: Construct, id: string) {
     super(scope, id);
 
+    // Scoped to this deployment: two deployments in one account and Region share the namespace (#1085).
+    const deployment = deploymentDimension(this);
     const thresholdMetric = (threshold: number): cloudwatch.Metric => new cloudwatch.Metric({
       namespace: METRIC_NAMESPACE,
       metricName: 'BudgetThresholdCrossed',
-      dimensionsMap: { Threshold: String(threshold) },
+      dimensionsMap: { Threshold: String(threshold), ...deployment },
       statistic: 'Sum',
       period: Duration.minutes(ALARM_PERIOD_MINUTES),
     });
@@ -71,6 +74,7 @@ export class BudgetAlerts extends Construct {
         metric: new cloudwatch.Metric({
           namespace: METRIC_NAMESPACE,
           metricName: 'BudgetTeamMembershipUnresolved',
+          dimensionsMap: deployment,
           statistic: 'Sum',
           period: Duration.minutes(ALARM_PERIOD_MINUTES),
         }),

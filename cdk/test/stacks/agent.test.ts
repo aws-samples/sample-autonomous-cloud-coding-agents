@@ -1220,8 +1220,8 @@ describe('AgentStack', () => {
     concurrencyMaintenance.resourcePropertiesCountIs('AWS::CloudWatch::Alarm', screeningFailed, 1);
     concurrencyMaintenance.hasResourceProperties('AWS::CloudWatch::Alarm', {
       ...screeningFailed,
-      // The total is the metric without dimensions; with one, the alarm would read a per-source metric.
-      Dimensions: Match.absent(),
+      // The total of every source for this deployment: the Deployment dimension alone, no `source`, which would read a per-source metric.
+      Dimensions: [{ Name: 'Deployment', Value: 'TestAgentStack' }],
       Statistic: 'Sum',
       Period: 300,
       Threshold: 1,
