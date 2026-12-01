@@ -19,9 +19,11 @@
 
 // Records what was compiled, for `bgagent --version` (#913): lib/build-info.json holds the
 // package version and the commit of the checkout (12 characters of its SHA, never a tag
-// name), with `-dirty` when tracked files under cli/ had uncommitted changes. Runs after `tsc` in the
-// compile script. When no commit can be read (not a git checkout, git missing, a repository
-// git refuses), the version alone is recorded and the reason printed.
+// name), with `-dirty` when what is compiled (cli/src, package.json, tsconfig.json) had
+// uncommitted changes or new files. Runs after `tsc` in the compile script. When no commit
+// can be read (not a git checkout, git missing, a repository git refuses), or this cli/ is
+// not the cli/ of the repository git finds (a CLI extracted inside another repository),
+// the version alone is recorded and the reason printed.
 
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
@@ -35,9 +37,15 @@ const git = (...args) => execFileSync('git', args, { cwd: cliDir, encoding: 'utf
 
 let commit;
 try {
+  // Else the commit would be that of whatever repository encloses this directory.
+  const prefix = git('rev-parse', '--show-prefix');
+  if (prefix !== 'cli/') {
+    throw new Error(`this cli/ is ${prefix ? `${prefix} in` : 'the root of'} the repository git finds, not its cli/`);
+  }
   const sha = git('rev-parse', '--short=12', 'HEAD');
-  // Only the CLI's own files: an edit to a doc elsewhere in the repository does not mark it.
-  const dirty = git('status', '--porcelain', '--untracked-files=no', '--', '.') !== '';
+  // Only what is compiled, untracked files included: a new source file is compiled too, and an
+  // edit to a test or a doc does not change the CLI.
+  const dirty = git('status', '--porcelain', '--', 'src', 'package.json', 'tsconfig.json') !== '';
   commit = `${sha}${dirty ? '-dirty' : ''}`;
 } catch (err) {
   const reason = (err.stderr || err.message || String(err)).toString().trim().split('\n')[0];

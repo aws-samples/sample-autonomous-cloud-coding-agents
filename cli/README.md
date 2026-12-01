@@ -8,12 +8,19 @@ The CLI is not published to npm: its package (`@abca/cli`) is private, and it be
 
 ```bash
 mise run install       # dependencies; also writes the bgagent command when there is none
-mise run cli:install   # compiles the CLI and writes the bgagent command
+mise run bgagent:install   # compiles the CLI and writes the bgagent command
 ```
 
-`mise run cli:install` (run it from the repository root: `mise //cli:install` is a different task) compiles the CLI and writes `~/.local/bin/bgagent` (`BGAGENT_BIN_DIR` sets another directory). It prints the line to add to your shell profile when that directory is not on your `PATH`, and warns when another `bgagent` comes first on it; remove any `alias bgagent=…` an older guide had you add. `mise run install` writes the command too, but only from a main checkout, never a linked worktree (a throwaway issue worktree or a fork's pull request under review must not become what `bgagent` runs), only when there is none or to update this checkout's own, and never in CI. It does not compile: run `mise run build` or `mise //cli:compile` before the first `bgagent`.
+`mise run bgagent:install`, run from the repository root, compiles the CLI and writes `~/.local/bin/bgagent` (`BGAGENT_BIN_DIR` sets another directory). It prints the line to add to your shell profile when that directory is not on your `PATH`, and warns when another `bgagent` comes first on it; remove any `alias bgagent=…` an older guide had you add. `mise run install` writes the command too, but only from a main checkout, never a linked worktree (a throwaway issue worktree or a fork's pull request under review must not become what `bgagent` runs), only when there is none or to update this checkout's own, and never in CI. It does not compile: run `mise run build` or `mise //cli:compile` before the first `bgagent`.
 
-**Which checkout runs.** `bgagent` always runs the CLI of the checkout that installed it, from whatever directory you run it in, and keeps that directory, so relative paths such as `--attachment` resolve where you typed them. It never runs code from the directory you are in: typing `bgagent` inside a fork's pull request checked out for review does not run that fork's code with your credentials. To use another checkout or worktree, run `mise run cli:install --force` from its repository root; without `--force` the task never replaces a `bgagent` it did not write or one that another checkout installed, even when that checkout has since been deleted (`bgagent` then says so).
+**Which checkout runs.** `bgagent` always runs the CLI of the checkout that installed it, from whatever directory you run it in, and keeps that directory, so relative paths such as `--attachment` resolve where you typed them. It never runs CLI code from the directory you are in: typing `bgagent` inside a fork's pull request checked out for review does not run that fork's CLI with your credentials. To use another checkout or worktree, run `mise run bgagent:install --force` from its repository root; without `--force` the task never replaces a `bgagent` it did not write or one that another checkout installed, even when that checkout has since been deleted (`bgagent` then says so).
+
+**`bgagent setup` is the exception: it deploys the checkout you run it in.** Setup finds the repository from the working directory (or `--repo-root`) and runs that checkout's `mise //cdk:*` tasks there, so in a second checkout the CLI of the installing checkout deploys the second checkout's CDK app, with your AWS credentials. Run `bgagent setup` only from a checkout you mean to deploy, never from one under review.
+
+**What the installer does not guard against.**
+
+- A full clone (not a linked worktree) of a fork, or of any other repository with this layout, becomes what `bgagent` runs when `mise run install` runs in it and no `bgagent` exists yet. Check `head -3 ~/.local/bin/bgagent` (the `INSTALLED=` line) after a first install.
+- A `bgagent` pinned to a checkout that was deleted runs whatever is later created at that path. Under a shared directory such as `/tmp`, another user can create it: install from a checkout under your home directory, and after deleting a checkout, run `mise run bgagent:install --force` from the one you keep.
 
 **Configuration is per user, not per checkout.** `~/.bgagent/` (stack, API URL, tokens) is shared by every checkout. Use `bgagent configure --stack-name …` to switch stacks (operator commands also take `--stack-name`), or set `BGAGENT_CONFIG_DIR` per worktree.
 
@@ -23,7 +30,7 @@ Without the command, run the entrypoint from the repository root once it is comp
 node cli/lib/bin/bgagent.js <command>
 ```
 
-The examples below write `bgagent` for that command. `bgagent --version` prints the package version and the commit the CLI was compiled from (`-dirty` when tracked files had uncommitted changes).
+The examples below write `bgagent` for that command. `bgagent --version` prints the package version and the commit the CLI was compiled from (`-dirty` when `cli/src`, `cli/package.json` or `cli/tsconfig.json` had uncommitted changes or new files). A CLI that is not the `cli/` of a git checkout prints the version alone.
 
 ## Quick start
 

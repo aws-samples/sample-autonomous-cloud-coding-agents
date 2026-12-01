@@ -4,12 +4,12 @@ title: "Using the CLI"
 
 The `bgagent` CLI is the recommended way to interact with the platform. It authenticates via Cognito, manages token caching, and provides formatted output.
 
-The CLI is not published to npm; it runs from your checkout of **this repository**. `mise run install` writes the `bgagent` command to `~/.local/bin`, and `mise run build` (or `mise run cli:install`, which also writes the command) compiles the CLI it runs. `bgagent` always runs the CLI of the checkout that installed it, from any directory, and keeps that directory, so relative paths such as `--attachment` resolve where you typed them; `mise run cli:install --force` from another checkout switches it. Without the command, `node cli/lib/bin/bgagent.js` from the repo root takes the same subcommands. The [CLI README](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/blob/main/cli/README.md#installation) has the details.
+The CLI is not published to npm; it runs from your checkout of **this repository**. `mise run install` writes the `bgagent` command to `~/.local/bin`, and `mise run build` (or `mise run bgagent:install`, which also writes the command) compiles the CLI it runs. `bgagent` always runs the CLI of the checkout that installed it, from any directory, and keeps that directory, so relative paths such as `--attachment` resolve where you typed them; `mise run bgagent:install --force` from another checkout switches it. `bgagent setup` is the exception: it deploys the CDK app of the checkout you run it in, so run it only from a checkout you mean to deploy. Without the command, `node cli/lib/bin/bgagent.js` from the repo root takes the same subcommands. The [CLI README](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/blob/main/cli/README.md#installation) has the details.
 
 ### Setup
 
 ```bash
-mise run cli:install   # from the repo root: compile the CLI, write the bgagent command
+mise run bgagent:install   # from the repo root: compile the CLI, write the bgagent command
 
 # Configure with your stack outputs
 bgagent configure \

@@ -31,7 +31,11 @@ import { cliVersion } from '../src/version';
 
 const SCRIPT = path.join(__dirname, '..', 'scripts', 'write-build-info.mjs');
 const GIT_ENV = {
-  ...process.env,
+  // Under a git hook (the pre-push hook runs this suite), GIT_DIR and friends point at the
+  // developer's repository: inherited, the fixture's git commands would commit there.
+  ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
+  // No repository above the temp directory is ever found, whatever encloses it.
+  GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()),
   GIT_CONFIG_GLOBAL: '/dev/null',
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_AUTHOR_NAME: 't',
@@ -92,13 +96,44 @@ describe('write-build-info.mjs (#913)', () => {
     expect(writeBuildInfo().info.commit).toBe(sha);
   });
 
-  test('marks uncommitted changes under cli/ dirty, not changes elsewhere', () => {
+  test('marks uncommitted changes to what is compiled dirty, not changes elsewhere', () => {
     const sha = commit();
     fs.writeFileSync(path.join(root, 'README.md'), 'edited outside cli/\n');
     expect(writeBuildInfo().info.commit).toBe(sha);
 
     fs.writeFileSync(path.join(cliDir, 'package.json'), '{"version":"1.2.3","x":1}\n');
     expect(writeBuildInfo().info.commit).toBe(`${sha}-dirty`);
+  });
+
+  test('a new, untracked source file is dirty: it gets compiled', () => {
+    const sha = commit();
+    fs.mkdirSync(path.join(cliDir, 'src'));
+    fs.writeFileSync(path.join(cliDir, 'src', 'new.ts'), 'export {};\n');
+
+    expect(writeBuildInfo().info.commit).toBe(`${sha}-dirty`);
+  });
+
+  test('an edit under cli/test/ is not dirty: tests are not compiled into the CLI', () => {
+    fs.mkdirSync(path.join(cliDir, 'test'));
+    fs.writeFileSync(path.join(cliDir, 'test', 'a.test.ts'), 'test("a", () => {});\n');
+    const sha = commit();
+    fs.writeFileSync(path.join(cliDir, 'test', 'a.test.ts'), 'test("b", () => {});\n');
+    fs.writeFileSync(path.join(cliDir, 'test', 'b.test.ts'), 'test("c", () => {});\n');
+
+    expect(writeBuildInfo().info.commit).toBe(sha);
+  });
+
+  test('records no commit for a CLI inside another repository: that commit is not the CLI\'s', () => {
+    // A CLI extracted from a tarball into some other project's tree.
+    const other = path.join(root, 'project');
+    fs.mkdirSync(other);
+    fs.renameSync(cliDir, path.join(other, 'vendor-cli'));
+    cliDir = path.join(other, 'vendor-cli');
+    commit();
+
+    const { info, out } = writeBuildInfo();
+    expect(info).toEqual({ version: '1.2.3' });
+    expect(out).toContain('not its cli/');
   });
 
   test('outside a git checkout, records the version alone and says why', () => {

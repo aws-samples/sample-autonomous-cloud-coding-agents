@@ -24,22 +24,25 @@
  * tied to the checkout the stack was deployed from (bootstrap version, the
  * DeploymentFeatures output, API shapes shared with the handlers).
  *
- * The script always runs the checkout that installed it, and never code from the
- * directory it is run in: a fork's PR checked out for review, or a directory another
+ * The script always runs the checkout that installed it, and never CLI code from the
+ * directory it is run in (`bgagent setup` then deploys the checkout it runs in, see
+ * cli/README.md): a fork's PR checked out for review, or a directory another
  * user planted in a shared parent, must not run with the operator's credentials. To
- * use another checkout or worktree, run `mise run cli:install --force` from its repo
+ * use another checkout or worktree, run `mise run bgagent:install --force` from its repo
  * root. It finds that checkout's Node with `mise which` (no directory change, no
  * install, no trust prompt) and keeps the caller's working directory, so relative
  * paths such as `--attachment` resolve where the user typed them.
  *
- *   mise run cli:install            compile the CLI, then write the command
- *   mise run cli:install --force    replace another checkout's bgagent, or a file
- *                                   this installer did not write
- *   (mise run install)              runs this with --keep-existing: writes the command
- *                                   only when there is none or it is this checkout's
- *                                   own (then updates it), never from a linked worktree
- *                                   or when CI is set, and never fails the install over
- *                                   a file-system error
+ *   mise run bgagent:install          compile the CLI, then write the command
+ *   mise run bgagent:install --force  replace another checkout's bgagent, or a file
+ *                                     this installer did not write
+ *   (mise run install)                runs this with --keep-existing: writes the command
+ *                                     only when there is none or it is this checkout's
+ *                                     own (then updates it), never from a linked worktree
+ *                                     or when CI is set, and never fails the install
+ *
+ * The task is not called `cli:install`: from inside `cli/`, mise resolves that name to
+ * `//cli:install`, a forced `yarn install` that writes no command.
  *
  * `BGAGENT_BIN_DIR` overrides the directory (default `~/.local/bin`).
  */
@@ -51,7 +54,9 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** A line every script this installer writes contains; how one is recognized. */
-const SHIM_MARKER = '# bgagent: written by `mise run cli:install`.';
+const SHIM_MARKER = '# bgagent: written by `mise run bgagent:install`.';
+/** The marker of scripts written while the task was still `cli:install`: still this installer's. */
+const LEGACY_SHIM_MARKER = '# bgagent: written by `mise run cli:install`.';
 
 /** Quote a value for sh: single quotes, with an embedded quote closed, escaped, reopened. */
 function shQuote(value: string): string {
@@ -61,11 +66,11 @@ function shQuote(value: string): string {
 /** The `bgagent` script for a checkout installed at `checkout`. */
 function renderShim(checkout: string): string {
   return `#!/bin/sh
-${SHIM_MARKER} \`mise run cli:install --force\` from another checkout makes it run that one.
+${SHIM_MARKER} \`mise run bgagent:install --force\` from another checkout makes it run that one.
 INSTALLED=${shQuote(checkout)}
 # Always this checkout, never one found from the working directory: no code from where you are runs.
 if [ ! -d "$INSTALLED" ]; then
-  echo "bgagent: $INSTALLED no longer exists; run \\\`mise run cli:install --force\\\` from the repo root of a checkout" >&2
+  echo "bgagent: $INSTALLED no longer exists; run \\\`mise run bgagent:install --force\\\` from the repo root of a checkout" >&2
   exit 127
 fi
 if [ ! -f "$INSTALLED/cli/lib/bin/bgagent.js" ]; then
@@ -91,7 +96,7 @@ exec "\${node_bin:-node}" "$INSTALLED/cli/lib/bin/bgagent.js" "$@"
 
 /** The checkout a script written by this installer runs; undefined for any other file. */
 function installedCheckout(content: string): string | undefined {
-  if (!content.includes(SHIM_MARKER)) return undefined;
+  if (!content.includes(SHIM_MARKER) && !content.includes(LEGACY_SHIM_MARKER)) return undefined;
   const line = content.split('\n').find(l => l.startsWith('INSTALLED='));
   if (!line) return undefined;
   const quoted = line.slice('INSTALLED='.length);
@@ -104,8 +109,10 @@ const DIRECTORY = Symbol('directory');
 
 /**
  * What is at the target path: undefined when nothing is, DIRECTORY for a directory, null
- * when it is not a regular file (a symlink, even a dangling one), else its content. lstat,
- * so a symlink is never followed: writing through one would overwrite what it points to.
+ * when it is not a regular file (a symlink, even a dangling one) or cannot be read, else its
+ * content. lstat, so a symlink is never followed: writing through one would overwrite what
+ * it points to. An unreadable file is not this installer's (it writes 0755), and the rename
+ * of --force replaces it all the same.
  */
 function readExisting(target: string): string | null | typeof DIRECTORY | undefined {
   let stat: fs.Stats;
@@ -116,12 +123,20 @@ function readExisting(target: string): string | null | typeof DIRECTORY | undefi
     throw err;
   }
   if (stat.isDirectory()) return DIRECTORY;
-  return stat.isFile() ? fs.readFileSync(target, 'utf-8') : null;
+  if (!stat.isFile()) return null;
+  try {
+    return fs.readFileSync(target, 'utf-8');
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'EACCES' || code === 'EPERM') return null;
+    throw err;
+  }
 }
 
+/** `ours` on a kept command: it is this checkout's own, current one (PATH advice applies to it). */
 type Plan =
   | { readonly action: 'write'; readonly reason: string }
-  | { readonly action: 'keep'; readonly reason: string }
+  | { readonly action: 'keep'; readonly ours: boolean; readonly reason: string }
   | { readonly action: 'refuse'; readonly reason: string };
 
 /** What to do with what is already at the target path. `force` wins over `keepExisting`. */
@@ -134,7 +149,7 @@ function planInstall(
   if (existing === DIRECTORY) return { action: 'refuse', reason: 'it is a directory; remove it first' };
   if (existing === renderShim(checkout)) {
     return options.executable
-      ? { action: 'keep', reason: 'already installed' }
+      ? { action: 'keep', ours: true, reason: 'already installed' }
       : { action: 'write', reason: 'restored its execute permission' };
   }
   const other = existing === null ? undefined : installedCheckout(existing);
@@ -144,12 +159,12 @@ function planInstall(
     other === undefined
       ? 'a bgagent that this installer did not write'
       : `the bgagent of ${other}${gone ? ', which no longer exists' : ''}`;
-  const hint = 'Run `mise run cli:install --force` from the repo root of this checkout to replace it';
+  const hint = 'Run `mise run bgagent:install --force` from the repo root of this checkout to replace it';
   if (options.force) return { action: 'write', reason: `replaced ${what}` };
   if (options.keepExisting) {
     const runs =
       other === undefined ? 'it does not run this checkout' : gone ? 'it does not run' : 'it runs that checkout\'s CLI';
-    return { action: 'keep', reason: `left ${what} in place; ${runs}. ${hint}` };
+    return { action: 'keep', ours: false, reason: `left ${what} in place; ${runs}. ${hint}` };
   }
   return { action: 'refuse', reason: `it holds ${what}. ${hint}` };
 }
@@ -219,7 +234,7 @@ function main(argv: readonly string[], env: NodeJS.ProcessEnv): number {
   }
   const automatic = keepExisting && !force;
   if (automatic && env.CI && env.CI !== 'false' && env.CI !== '0') {
-    console.log('bgagent: CI is set; not writing the bgagent command (run `mise run cli:install` to write it).');
+    console.log('bgagent: CI is set; not writing the bgagent command (run `mise run bgagent:install` to write it).');
     return 0;
   }
   const checkout = fs.realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
@@ -231,11 +246,13 @@ function main(argv: readonly string[], env: NodeJS.ProcessEnv): number {
   if (automatic && isLinkedWorktree(checkout)) {
     console.log(
       'bgagent: this is a linked worktree; not writing the bgagent command. Run ' +
-        '`mise run cli:install --force` from its repo root to make bgagent run this worktree.',
+        '`mise run bgagent:install --force` from its repo root to make bgagent run this worktree.',
     );
     return 0;
   }
-  const binDir = env.BGAGENT_BIN_DIR || path.join(os.homedir(), '.local', 'bin');
+  // Absolute: a relative directory would be written relative to wherever mise ran this,
+  // and would make a PATH entry that changes meaning with the working directory.
+  const binDir = path.resolve(env.BGAGENT_BIN_DIR || path.join(os.homedir(), '.local', 'bin'));
   const target = path.join(binDir, 'bgagent');
 
   try {
@@ -251,7 +268,8 @@ function main(argv: readonly string[], env: NodeJS.ProcessEnv): number {
     const plan = planInstall(existing, checkout, { force, keepExisting, executable });
     if (plan.action === 'refuse') {
       console.error(`bgagent: not writing ${target}: ${plan.reason}.`);
-      return 1;
+      // During `mise run install` a missing command is not worth failing the install over.
+      return keepExisting ? 0 : 1;
     }
     if (plan.action === 'write') {
       fs.mkdirSync(binDir, { recursive: true });
@@ -259,13 +277,13 @@ function main(argv: readonly string[], env: NodeJS.ProcessEnv): number {
     }
     console.log(`bgagent: ${target}: ${plan.reason}.`);
     // A kept command is another checkout's or not this installer's: no PATH advice for it.
-    if (plan.action === 'keep' && plan.reason !== 'already installed') return 0;
+    if (plan.action === 'keep' && !plan.ours) return 0;
   } catch (err) {
     // Only file-system errors: anything else is a bug in this script and must fail loudly.
     if (!(err instanceof Error && 'code' in err && 'syscall' in err)) throw err;
     console.error(
       `bgagent: the bgagent command was not installed: ${err.message}. Fix that and run ` +
-        '`mise run cli:install` from the repo root, or run `node cli/lib/bin/bgagent.js` there.',
+        '`mise run bgagent:install` from the repo root, or run `node cli/lib/bin/bgagent.js` there.',
     );
     // During `mise run install` a missing command is not worth failing the install over.
     return keepExisting ? 0 : 1;
@@ -273,7 +291,7 @@ function main(argv: readonly string[], env: NodeJS.ProcessEnv): number {
   const first = firstOnPath(env.PATH);
   if (first === undefined) {
     console.log(`bgagent: ${binDir} is not on your PATH. Add this line to your shell profile:`);
-    console.log(`  export PATH="${binDir}:$PATH"`);
+    console.log(`  export PATH=${shQuote(binDir)}:"$PATH"`);
   } else if (!sameFile(first, target)) {
     console.log(`bgagent: another bgagent comes first on your PATH: ${first}. Remove it, or put ${binDir} before it.`);
   }

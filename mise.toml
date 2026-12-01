@@ -66,10 +66,10 @@ run = [
 # The CLI is not published to npm: it is tied to the checkout the stack was deployed
 # from. This writes ~/.local/bin/bgagent (BGAGENT_BIN_DIR overrides the directory), a sh
 # script that always runs the CLI of this checkout, from any directory, and never code
-# from the directory it is run in. `mise run cli:install --force` from another checkout
-# makes the command run that one instead. Run it from the repo root: //cli:install is a
-# different task.
-[tasks."cli:install"]
+# from the directory it is run in. `mise run bgagent:install --force` from another checkout
+# makes the command run that one instead. Run it from the repo root (from cli/, mise finds no
+# such task). Not `cli:install`: from cli/ that name runs //cli:install, a yarn install.
+[tasks."bgagent:install"]
 description = "Compile the CLI and install the bgagent command into ~/.local/bin (--force replaces another checkout's)"
 run = [
   { task = "//cli:compile" },
