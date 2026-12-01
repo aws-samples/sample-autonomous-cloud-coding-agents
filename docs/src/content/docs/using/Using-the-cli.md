@@ -288,6 +288,8 @@ node lib/bin/bgagent.js trace download <TASK_ID> -o trace.ndjson.gz
 node lib/bin/bgagent.js trace download <TASK_ID> -o trace.ndjson.gz --force
 ```
 
+`-o` saves the file readable only by you (mode 0600) and replaces an existing file in one step, so a failed download leaves the old file as it was. A symbolic link at the path counts as an existing entry, so it needs `--force`. Another user's link, FIFO or directory there is refused before anything is downloaded, and so is a directory of your own. A trace over 64 MiB is refused and nothing is written.
+
 ### Debug output
 
 Add `--verbose` to any `bgagent` command to emit the full HTTP request/response cycle on stderr. This is useful for diagnosing auth, network, or API contract issues.
