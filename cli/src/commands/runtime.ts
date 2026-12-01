@@ -19,7 +19,7 @@
 
 import { Command } from 'commander';
 import { CliError } from '../errors';
-import { DEFAULT_STACK_NAME, resolveOperatorContext } from '../operator-context';
+import { resolveOperatorContext, STACK_NAME_HELP } from '../operator-context';
 import { assertRepoFormat } from '../repo-lookup';
 import { buildRuntimeStatusReport } from '../runtime-status';
 import { getStackOutputs } from '../stack-outputs';
@@ -35,7 +35,7 @@ export function makeRuntimeCommand(): Command {
     new Command('status')
       .description('Show effective runtime/compute per blueprint and probe AgentCore control plane')
       .option('--region <region>', 'AWS region (defaults to configured region or AWS_REGION)')
-      .option('--stack-name <name>', 'CloudFormation stack name', DEFAULT_STACK_NAME)
+      .option('--stack-name <name>', STACK_NAME_HELP)
       .option('--repo <owner/repo>', 'Limit to a single repository')
       .option('--output <format>', 'Output format: text or json', 'text')
       .action(async (opts) => {

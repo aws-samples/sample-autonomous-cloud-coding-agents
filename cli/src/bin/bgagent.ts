@@ -53,6 +53,7 @@ import { makeWatchCommand } from '../commands/watch';
 import { makeWebhookCommand } from '../commands/webhook';
 import { setVerbose } from '../debug';
 import { CliError } from '../errors';
+import { applyConfiguredStackName } from '../operator-context';
 import { applyDefaultAppId } from '../ua';
 
 const program = new Command();
@@ -62,11 +63,14 @@ program
   .description('Background Agent CLI — submit and manage coding tasks')
   .version('0.0.0')
   .option('--verbose', 'Enable debug output')
-  .hook('preAction', (thisCommand) => {
+  .hook('preAction', (thisCommand, actionCommand) => {
     // thisCommand is the root program, which owns --verbose, whatever subcommand runs
     if (thisCommand.opts().verbose) {
       setVerbose(true);
     }
+    // Root hooks run first, so the subcommand's own hooks (the feature guard) and its
+    // action see the stack the CLI is configured for (#1085).
+    applyConfiguredStackName(actionCommand);
   });
 
 program.addCommand(makeSetupCommand());

@@ -37,7 +37,7 @@ import {
   resolveCognitoUsername,
 } from '../cognito-admin';
 import { CliError } from '../errors';
-import { DEFAULT_STACK_NAME, resolveOperatorContext } from '../operator-context';
+import { resolveOperatorContext, STACK_NAME_HELP } from '../operator-context';
 import { getStackOutput } from '../stack-outputs';
 import type { PersonalBudgetStatus } from '../types';
 
@@ -183,7 +183,7 @@ function assertOutputFormat(format: string): void {
 function addOperatorOptions(command: Command): Command {
   return command
     .option('--region <region>', 'AWS region (defaults to configured region or AWS_REGION)')
-    .option('--stack-name <name>', 'CloudFormation stack name', DEFAULT_STACK_NAME);
+    .option('--stack-name <name>', STACK_NAME_HELP);
 }
 
 function addScopeOptions(command: Command): Command {

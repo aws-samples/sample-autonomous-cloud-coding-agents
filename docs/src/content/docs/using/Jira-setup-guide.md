@@ -16,7 +16,7 @@ Set up the ABCA Jira Cloud integration so that adding a label to a Jira issue tr
 
 > **Jira Cloud only.** Jira Server / Data Center are out of scope. The integration uses Jira REST v3 and Atlassian Cloud webhooks.
 
-The examples use explicit stack and region variables because Jira admin commands default to `backgroundagent-dev`. Set these once so a custom deployment is not configured accidentally:
+The examples use explicit stack and region variables. Without `--stack-name`, Jira admin commands act on the stack the CLI is configured for, else `backgroundagent-dev`. Set these once so a custom deployment is not configured accidentally:
 
 ```bash
 REGION=us-east-1

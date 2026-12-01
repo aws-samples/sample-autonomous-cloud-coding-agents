@@ -24,7 +24,7 @@ import {
   resolveUserEmailForDisplay,
 } from '../cognito-admin';
 import { CliError } from '../errors';
-import { DEFAULT_STACK_NAME, resolveOperatorContext } from '../operator-context';
+import { resolveOperatorContext, STACK_NAME_HELP } from '../operator-context';
 import {
   buildConcurrencyReport,
   DEFAULT_APPROVAL_STRANDED_TIMEOUT_SECONDS,
@@ -49,7 +49,7 @@ export function makeOpsCommand(): Command {
     new Command('stuck-tasks')
       .description('List tasks stuck in SUBMITTED, HYDRATING, or AWAITING_APPROVAL beyond reconciler thresholds')
       .option('--region <region>', 'AWS region (defaults to configured region or AWS_REGION)')
-      .option('--stack-name <name>', 'CloudFormation stack name', DEFAULT_STACK_NAME)
+      .option('--stack-name <name>', STACK_NAME_HELP)
       .option('--stranded-timeout <seconds>', 'SUBMITTED/HYDRATING threshold (default: 1200)', parseInt)
       .option('--approval-timeout <seconds>', 'AWAITING_APPROVAL threshold (default: 7200)', parseInt)
       .option('--output <format>', 'Output format: text or json', 'text')
@@ -109,7 +109,7 @@ export function makeOpsCommand(): Command {
     new Command('concurrency')
       .description('Show per-user active task counts vs admission limit (UserConcurrencyTable)')
       .option('--region <region>', 'AWS region (defaults to configured region or AWS_REGION)')
-      .option('--stack-name <name>', 'CloudFormation stack name', DEFAULT_STACK_NAME)
+      .option('--stack-name <name>', STACK_NAME_HELP)
       .option('--limit <n>', 'Per-user concurrency limit (default: 10)', parseInt)
       .option('--output <format>', 'Output format: text or json', 'text')
       .action(async (opts) => {

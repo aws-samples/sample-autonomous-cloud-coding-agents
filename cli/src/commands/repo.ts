@@ -21,7 +21,7 @@ import { Command } from 'commander';
 import { assertComputeSubstrateDeployed, defaultComputeType } from '../compute-substrate';
 import { CliError } from '../errors';
 import { assertModelIdUsable } from '../model-id';
-import { DEFAULT_STACK_NAME, redactSecretArn, resolveOperatorContext } from '../operator-context';
+import { redactSecretArn, resolveOperatorContext, STACK_NAME_HELP } from '../operator-context';
 import {
   buildRepoShowLines,
   formatRepoConfigForDisplay,
@@ -63,7 +63,7 @@ export function makeRepoCommand(): Command {
     new Command('list')
       .description('List onboarded repositories from RepoTable')
       .option('--region <region>', 'AWS region (defaults to configured region or AWS_REGION)')
-      .option('--stack-name <name>', 'CloudFormation stack name', DEFAULT_STACK_NAME)
+      .option('--stack-name <name>', STACK_NAME_HELP)
       .option('--status <status>', 'Filter by status (active or removed)')
       .option('--output <format>', 'Output format: text or json', 'text')
       .action(async (opts) => {
@@ -111,7 +111,7 @@ export function makeRepoCommand(): Command {
       .description('Show full RepoConfig for a repository (secret ARNs redacted)')
       .argument('<owner/repo>', 'Repository identifier')
       .option('--region <region>', 'AWS region (defaults to configured region or AWS_REGION)')
-      .option('--stack-name <name>', 'CloudFormation stack name', DEFAULT_STACK_NAME)
+      .option('--stack-name <name>', STACK_NAME_HELP)
       .option('--output <format>', 'Output format: text or json', 'text')
       .action(async (repoId: string, opts) => {
         assertRepoFormat(repoId);
@@ -167,7 +167,7 @@ export function makeRepoCommand(): Command {
       .description('Register or re-activate a repository in RepoTable (operator path; CDK Blueprint is canonical)')
       .argument('<owner/repo>', 'Repository identifier')
       .option('--region <region>', 'AWS region (defaults to configured region or AWS_REGION)')
-      .option('--stack-name <name>', 'CloudFormation stack name', DEFAULT_STACK_NAME)
+      .option('--stack-name <name>', STACK_NAME_HELP)
       .option('--compute-type <type>', 'Compute substrate: agentcore, ecs, or lambda-microvm')
       .option('--runtime-arn <arn>', 'Override AgentCore runtime ARN (agentcore only)')
       .option('--model <model-id>', 'Foundation model ID override')
@@ -267,7 +267,7 @@ export function makeRepoCommand(): Command {
       .description('Soft-delete a repository (status=removed + TTL; operator path)')
       .argument('<owner/repo>', 'Repository identifier')
       .option('--region <region>', 'AWS region (defaults to configured region or AWS_REGION)')
-      .option('--stack-name <name>', 'CloudFormation stack name', DEFAULT_STACK_NAME)
+      .option('--stack-name <name>', STACK_NAME_HELP)
       .option('--output <format>', 'Output format: text or json', 'text')
       .action(async (repoId: string, opts) => {
         assertRepoFormat(repoId);

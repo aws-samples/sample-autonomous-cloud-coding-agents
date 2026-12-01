@@ -25,6 +25,7 @@ import { loadConfig } from '../config';
 import { featureNotDeployedError } from '../deployment-profile';
 import { requireDeployedFeature } from '../feature-guard';
 import { formatJson } from '../format';
+import { STACK_NAME_HELP } from '../operator-context';
 import { promptLine, promptSecret } from '../prompt-secret';
 import { findStackOutput } from '../stack-outputs';
 import { makeClient, makeDocClient } from '../ua';
@@ -57,7 +58,7 @@ export function makeSlackCommand(): Command {
     new Command('setup')
       .description('Create a Slack App and store credentials (interactive)')
       .option('--region <region>', 'AWS region (defaults to configured region)')
-      .option('--stack-name <name>', 'CloudFormation stack name', 'backgroundagent-dev')
+      .option('--stack-name <name>', STACK_NAME_HELP)
       .action(async (opts) => {
         const config = loadConfig();
         const region = opts.region || config.region;
@@ -139,7 +140,7 @@ export function makeSlackCommand(): Command {
       .requiredOption('--repo <owner/repo>', 'GitHub repository this channel should default to')
       .option('--team-id <id>', 'Slack workspace/team ID (auto-resolved if exactly one workspace is installed)')
       .option('--region <region>', 'AWS region (defaults to configured region)')
-      .option('--stack-name <name>', 'CloudFormation stack name', 'backgroundagent-dev')
+      .option('--stack-name <name>', STACK_NAME_HELP)
       .action(async (channelId: string, opts) => {
         const config = loadConfig();
         const region = opts.region || config.region;

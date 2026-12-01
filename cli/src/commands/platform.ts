@@ -20,7 +20,7 @@
 import { Command } from 'commander';
 import { CliError } from '../errors';
 import { makeLinearRefreshVerifier } from '../linear-auth-health';
-import { DEFAULT_STACK_NAME, resolveOperatorContext } from '../operator-context';
+import { resolveOperatorContext, STACK_NAME_HELP } from '../operator-context';
 import { doctorChecksPassed, runPlatformDoctor } from '../platform-doctor';
 import { listStackOutputs } from '../stack-outputs';
 
@@ -45,7 +45,7 @@ export function makePlatformCommand(): Command {
     new Command('outputs')
       .description('Print CloudFormation stack outputs (ApiUrl, UserPoolId, etc.)')
       .option('--region <region>', 'AWS region (defaults to configured region or AWS_REGION)')
-      .option('--stack-name <name>', 'CloudFormation stack name', DEFAULT_STACK_NAME)
+      .option('--stack-name <name>', STACK_NAME_HELP)
       .option('--output <format>', 'Output format: text or json', 'text')
       .action(async (opts) => {
         const { region, stackName } = resolveOperatorContext(opts);
@@ -90,7 +90,7 @@ export function makePlatformCommand(): Command {
     new Command('doctor')
       .description('Smoke-check API, Cognito, GitHub token, Bedrock model, and onboarded repos')
       .option('--region <region>', 'AWS region (defaults to configured region or AWS_REGION)')
-      .option('--stack-name <name>', 'CloudFormation stack name', DEFAULT_STACK_NAME)
+      .option('--stack-name <name>', STACK_NAME_HELP)
       .option('--output <format>', 'Output format: text or json', 'text')
       .option(
         '--verify-refresh',

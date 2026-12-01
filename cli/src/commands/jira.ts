@@ -57,6 +57,7 @@ import {
   StoredJiraOauthToken,
 } from '../jira-oauth';
 import { awaitOauthCallback, CALLBACK_URL, openBrowser, randomState } from '../oauth-callback-server';
+import { STACK_NAME_HELP } from '../operator-context';
 import { promptLine, promptSecret } from '../prompt-secret';
 import { loadActiveRepoConfig } from '../repo-lookup';
 import { findStackOutput } from '../stack-outputs';
@@ -472,7 +473,7 @@ export function makeJiraCommand(): Command {
     new Command('setup')
       .description('Authorize a Jira Cloud tenant via OAuth (3LO direct flow, Secrets Manager storage)')
       .option('--region <region>', 'AWS region (defaults to configured region)')
-      .option('--stack-name <name>', 'CloudFormation stack name', 'backgroundagent-dev')
+      .option('--stack-name <name>', STACK_NAME_HELP)
       .option('--client-id <id>', 'Atlassian OAuth app Client ID (else prompted)')
       .option('--client-secret <secret>', 'Atlassian OAuth app Client Secret (else prompted; prefer interactive)')
       .option('--no-browser', 'Print the authorization URL instead of opening a browser (for SSH/headless)')
@@ -745,7 +746,7 @@ export function makeJiraCommand(): Command {
       .requiredOption('--proxy-url <url>', 'v2 URL from `forge webtrigger create`')
       .option('--shared-secret <secret>', 'Forge BGAGENT_PROXY_SECRET (else prompted; prefer interactive)')
       .option('--region <region>', 'AWS region (defaults to configured region)')
-      .option('--stack-name <name>', 'CloudFormation stack name', 'backgroundagent-dev')
+      .option('--stack-name <name>', STACK_NAME_HELP)
       .action(async (cloudId: string, opts) => {
         const config = loadConfig();
         const region = opts.region || config.region;
@@ -867,7 +868,7 @@ export function makeJiraCommand(): Command {
       .description('Rotate the Jira admin-console webhook signing secret (single active tenant)')
       .argument('<cloud-id>', 'Atlassian tenant cloudId (UUID)')
       .option('--region <region>', 'AWS region (defaults to configured region)')
-      .option('--stack-name <name>', 'CloudFormation stack name', 'backgroundagent-dev')
+      .option('--stack-name <name>', STACK_NAME_HELP)
       .action(async (cloudId: string, opts) => {
         const config = loadConfig();
         const region = opts.region || config.region;
@@ -940,7 +941,7 @@ export function makeJiraCommand(): Command {
       .argument('<cloud-id>', 'Atlassian tenant cloudId (UUID)')
       .argument('<account-id-or-email>', 'Jira accountId or email address for the teammate')
       .option('--region <region>', 'AWS region (defaults to configured region)')
-      .option('--stack-name <name>', 'CloudFormation stack name', 'backgroundagent-dev')
+      .option('--stack-name <name>', STACK_NAME_HELP)
       .action(async (cloudId: string, accountIdOrEmail: string, opts) => {
         const config = loadConfig();
         const region = opts.region || config.region;
@@ -1138,7 +1139,7 @@ export function makeJiraCommand(): Command {
       .option('--status-on-start <name>', 'Jira status to move the issue to when a task starts (overrides the In Progress heuristic)')
       .option('--status-on-pr <name>', 'Jira status to move the issue to when a PR is opened (overrides the "In Review" default)')
       .option('--region <region>', 'AWS region (defaults to configured region)')
-      .option('--stack-name <name>', 'CloudFormation stack name', 'backgroundagent-dev')
+      .option('--stack-name <name>', STACK_NAME_HELP)
       .action(async (cloudId: string, projectKey: string, opts) => {
         const config = loadConfig();
         const region = opts.region || config.region;

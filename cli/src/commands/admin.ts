@@ -31,7 +31,7 @@ import {
 } from '../cognito-admin';
 import { getConfigDir, writeSecretFile } from '../config';
 import { CliError } from '../errors';
-import { DEFAULT_STACK_NAME } from '../operator-context';
+import { STACK_NAME_HELP } from '../operator-context';
 import { CliConfig } from '../types';
 
 /**
@@ -119,7 +119,7 @@ const ADMIN_OPTS = {
 function addAdminContextOptions(cmd: Command): Command {
   return cmd
     .option(ADMIN_OPTS.region, 'AWS region (defaults to configured region or AWS_REGION)')
-    .option(ADMIN_OPTS.stackName, 'CloudFormation stack name', DEFAULT_STACK_NAME);
+    .option(ADMIN_OPTS.stackName, STACK_NAME_HELP);
 }
 
 const ADMIN_EMAIL_COLUMN_WIDTH = 36;

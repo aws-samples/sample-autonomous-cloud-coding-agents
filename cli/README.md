@@ -214,7 +214,9 @@ Shared flags:
 | Flag | Description |
 |------|-------------|
 | `--region <region>` | AWS region (defaults to `bgagent configure` region or `AWS_REGION`) |
-| `--stack-name <name>` | CloudFormation stack name (default: `backgroundagent-dev`) |
+| `--stack-name <name>` | CloudFormation stack name (default: the stack the CLI is configured for, else `backgroundagent-dev`) |
+
+The configured stack is the one `bgagent setup` or `bgagent configure --stack-name` last wrote to `~/.bgagent/config.json`. Releases before #1085 always defaulted to `backgroundagent-dev`. When the configured stack has another name and `--stack-name` is absent, the command prints a note on stderr naming the stack it acts on. A script that must act on `backgroundagent-dev` whatever the configuration should pass `--stack-name backgroundagent-dev`.
 
 ### `bgagent setup`
 
@@ -360,7 +362,7 @@ bgagent github set-token \
   --repo <owner/repo>         Target a blueprint's per-repo token secret (when configured)
   --secret-arn <arn>          Write to an explicit Secrets Manager ARN
   --region <region>           AWS region (defaults to configured region)
-  --stack-name <name>         CloudFormation stack name (default: backgroundagent-dev)
+  --stack-name <name>         CloudFormation stack name (default: the stack the CLI is configured for, else backgroundagent-dev)
 ```
 
 With no flags, writes to the platform default `GitHubTokenSecretArn` stack output. When `--repo` is used, the CLI reads `github_token_secret_arn` from `RepoTable` if the Blueprint configured `credentials.githubTokenSecretArn`; otherwise it falls back to the platform default with a notice.
@@ -396,12 +398,12 @@ bgagent jira map <cloud-id> <PROJECT-KEY> \
 
 bgagent jira invite-user <cloud-id> <account-id-or-email> \
   --region <region>            AWS region (defaults to configured region) \
-  --stack-name <name>          CloudFormation stack name (default: backgroundagent-dev)
+  --stack-name <name>          CloudFormation stack name (default: the stack the CLI is configured for, else backgroundagent-dev)
 
 bgagent jira link <code>
 ```
 
-All Jira admin commands default to `backgroundagent-dev`; pass `--stack-name` for every custom stack. `app-setup` prompts for `BGAGENT_PROXY_SECRET` so the value stays out of shell history and refuses to save unless the Forge identity probe returns `accountType=app` from the expected Jira site.
+Without `--stack-name`, Jira admin commands act on the stack the CLI is configured for (`bgagent setup` or `bgagent configure --stack-name`), else `backgroundagent-dev`. `app-setup` prompts for `BGAGENT_PROXY_SECRET` so the value stays out of shell history and refuses to save unless the Forge identity probe returns `accountType=app` from the expected Jira site.
 
 `invite-user` resolves the teammate's Jira identity through the tenant OAuth token, then writes a `pending#<code>` row (24h TTL) and prints the `bgagent jira link <code>` the teammate runs from their own machine. The teammate previews the Jira identity before confirming, so a wrong pick can be aborted rather than misattributed. If the identity is already linked, the command warns but still issues the code.
 

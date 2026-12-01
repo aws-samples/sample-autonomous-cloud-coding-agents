@@ -89,7 +89,7 @@ export function makeWebhookCommand(): Command {
       .option('--secret <secret>', 'Webhook HMAC secret (from create output)')
       .option('--fetch-secret', 'Read secret from Secrets Manager (operator AWS credentials)')
       .option('--region <region>', 'AWS region for --fetch-secret / --stack-name')
-      .option('--stack-name <name>', 'CloudFormation stack for --repo lookup', DEFAULT_STACK_NAME)
+      .option('--stack-name <name>', `CloudFormation stack for --repo lookup (default: the stack the CLI is configured for, else ${DEFAULT_STACK_NAME})`)
       .option('--repo <owner/repo>', 'Target onboarded repo for the sample task')
       .option('--api-url <url>', 'API base URL (defaults to bgagent configure api_url or stack ApiUrl)')
       .option('--output <format>', 'Output format (text or json)', 'text')
@@ -105,7 +105,7 @@ export function makeWebhookCommand(): Command {
           const config = tryLoadConfig();
           apiUrl = config?.api_url;
         }
-        if (!apiUrl && opts.stackName) {
+        if (!apiUrl) {
           const { region, stackName } = resolveOperatorContext(opts);
           apiUrl = (await getStackOutput(region, stackName, 'ApiUrl')) ?? undefined;
         }

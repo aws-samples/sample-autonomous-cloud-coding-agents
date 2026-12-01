@@ -63,6 +63,7 @@ import {
   upsertLinearCredentialProvider,
 } from '../linear-vault';
 import { awaitOauthCallback, CALLBACK_URL, openBrowser, randomState } from '../oauth-callback-server';
+import { STACK_NAME_HELP } from '../operator-context';
 import { promptLine, promptSecret } from '../prompt-secret';
 import { findStackOutput } from '../stack-outputs';
 import type { CliConfig } from '../types';
@@ -891,7 +892,7 @@ export function makeLinearCommand(): Command {
       .option('--hosted-consent-url <url>', 'Hosted consent page URL — read from the stack automatically; this overrides it')
       .option('--slug <slug>', 'Workspace slug, so an existing vault callback URL can be looked up and listed')
       .option('--region <region>', 'AWS region (defaults to configured region)')
-      .option('--stack-name <name>', 'CloudFormation stack name', 'backgroundagent-dev')
+      .option('--stack-name <name>', STACK_NAME_HELP)
       .option('--offline', 'Skip the AWS lookups and render from flags alone')
       .action(async (opts) => {
         // Look the callback URLs up rather than making the operator hunt for a
@@ -1013,7 +1014,7 @@ export function makeLinearCommand(): Command {
         + 'one (no long-lived token stored) and Secrets Manager otherwise — one consent either way.')
       .argument('<slug>', 'Linear workspace urlKey (e.g. "acme" from linear.app/acme/...)')
       .option('--region <region>', 'AWS region (defaults to configured region)')
-      .option('--stack-name <name>', 'CloudFormation stack name', 'backgroundagent-dev')
+      .option('--stack-name <name>', STACK_NAME_HELP)
       .option('--client-id <id>', 'Linear OAuth app Client ID (else prompted)')
       .option('--client-secret <secret>', 'Linear OAuth app Client Secret (else prompted; prefer interactive)')
       .option(
@@ -1745,7 +1746,7 @@ export function makeLinearCommand(): Command {
       .description('Authorize an additional Linear workspace using the existing OAuth app + webhook secret')
       .argument('<slug>', 'Linear workspace urlKey (e.g. "acme" from linear.app/acme/...)')
       .option('--region <region>', 'AWS region (defaults to configured region)')
-      .option('--stack-name <name>', 'CloudFormation stack name', 'backgroundagent-dev')
+      .option('--stack-name <name>', STACK_NAME_HELP)
       .option('--no-browser', 'Print the authorization URL instead of opening a browser (for SSH/headless)')
       .option('--no-actor-app', 'Drop actor=app from the OAuth flow (diagnostic)')
       .option('--no-force-consent', 'Omit prompt=consent (diagnostic)')
@@ -2066,7 +2067,7 @@ export function makeLinearCommand(): Command {
       .description('Update the per-workspace webhook signing secret without re-running OAuth')
       .argument('<slug>', 'Linear workspace urlKey (e.g. "acme" from linear.app/acme/...)')
       .option('--region <region>', 'AWS region (defaults to configured region)')
-      .option('--stack-name <name>', 'CloudFormation stack name', 'backgroundagent-dev')
+      .option('--stack-name <name>', STACK_NAME_HELP)
       .action(async (slug: string, opts) => {
         // Use case: rotation, recovery from misconfig, or first-time
         // configuration after Linear regenerated the signing secret.
@@ -2300,7 +2301,7 @@ export function makeLinearCommand(): Command {
       .description('Generate a one-time code for a Linear teammate to redeem via `bgagent linear link <code>`')
       .argument('<slug>', 'Linear workspace urlKey (e.g. "acme" from linear.app/acme/...)')
       .option('--region <region>', 'AWS region (defaults to configured region)')
-      .option('--stack-name <name>', 'CloudFormation stack name', 'backgroundagent-dev')
+      .option('--stack-name <name>', STACK_NAME_HELP)
       .action(async (slug: string, opts) => {
         // Two-party handshake for linking a teammate:
         //   1. (here) Admin picks the teammate's Linear identity from
@@ -2456,7 +2457,7 @@ export function makeLinearCommand(): Command {
         + 'unreachable — a wrong value routes this project\'s tasks nowhere.',
       )
       .option('--region <region>', 'AWS region (defaults to configured region)')
-      .option('--stack-name <name>', 'CloudFormation stack name', 'backgroundagent-dev')
+      .option('--stack-name <name>', STACK_NAME_HELP)
       .action(async (projectId: string, opts) => {
         const config = loadConfig();
         const region = opts.region || config.region;
@@ -2570,7 +2571,7 @@ export function makeLinearCommand(): Command {
     new Command('backfill-secret-provenance')
       .description('Record which workspaces provably own their webhook signing secret')
       .option('--region <region>', 'AWS region (defaults to configured region)')
-      .option('--stack-name <name>', 'CloudFormation stack name', 'backgroundagent-dev')
+      .option('--stack-name <name>', STACK_NAME_HELP)
       .option('--dry-run', 'Report what would change without writing')
       .action(async (opts) => {
         const config = loadConfig();
@@ -2710,7 +2711,7 @@ export function makeLinearCommand(): Command {
     new Command('list-projects')
       .description('List Linear projects visible to the OAuth-installed workspace (with full UUIDs)')
       .option('--region <region>', 'AWS region (defaults to configured region)')
-      .option('--stack-name <name>', 'CloudFormation stack name', 'backgroundagent-dev')
+      .option('--stack-name <name>', STACK_NAME_HELP)
       .option('--slug <slug>', 'Linear workspace slug (urlKey). If omitted, queries every active workspace in the registry.')
       .option('--output <format>', 'Output format (text or json)', 'text')
       .action(async (opts) => {

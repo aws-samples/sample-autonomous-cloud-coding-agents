@@ -17,10 +17,75 @@
  *  SOFTWARE.
  */
 
+import type { Command } from 'commander';
 import { tryLoadConfig } from './config';
 import { resolveOperatorRegion } from './stack-outputs';
+import type { CliConfig } from './types';
 
 export const DEFAULT_STACK_NAME = 'backgroundagent-dev';
+
+/** Help text of the `--stack-name` option of an operator command. */
+export const STACK_NAME_HELP = `CloudFormation stack name (default: the stack the CLI is configured for, else ${DEFAULT_STACK_NAME})`;
+
+/** Where the stack name of a command came from. */
+export type StackNameSource = 'flag' | 'config' | 'default';
+
+/**
+ * The deployment an operator command acts on (RFC #1085, Phase 1): `--stack-name`,
+ * else the stack `bgagent setup` or `bgagent configure --stack-name` configured the
+ * CLI for, else `backgroundagent-dev`.
+ */
+export function resolveStackName(
+  explicit: string | undefined,
+  config: Pick<CliConfig, 'stack_name'> | null = tryLoadConfig(),
+): { stackName: string; source: StackNameSource } {
+  if (explicit !== undefined) return { stackName: explicit, source: 'flag' };
+  const configured = config?.stack_name?.trim();
+  if (configured) return { stackName: configured, source: 'config' };
+  return { stackName: DEFAULT_STACK_NAME, source: 'default' };
+}
+
+/**
+ * Commands whose `--stack-name` has a meaning of its own when it is absent, and so
+ * is not filled from the configuration: `setup` picks or creates a deployment, and
+ * `configure` reads stack outputs only when it is given.
+ */
+const STACK_NAME_SELF_RESOLVING = new Set(['setup', 'configure']);
+
+/** The name of the top-level command a command belongs to. */
+function topLevelName(command: Command): string {
+  let current = command;
+  while (current.parent?.parent) current = current.parent;
+  return current.name();
+}
+
+/**
+ * Fill `--stack-name` of the command about to run with the deployment the CLI is
+ * configured for, before its own hooks and action read it. Before #1085 every such
+ * option defaulted to `backgroundagent-dev`, so a CLI configured for another stack
+ * still acted on that one. When the configured stack is not the old default, say so
+ * on stderr, so a script that relied on the old default can tell what changed.
+ */
+export function applyConfiguredStackName(
+  action: Command,
+  config: Pick<CliConfig, 'stack_name'> | null = tryLoadConfig(),
+  warn: (message: string) => void = (message) => console.error(message),
+): void {
+  if (!action.options.some((option) => option.attributeName() === 'stackName')) return;
+  if (STACK_NAME_SELF_RESOLVING.has(topLevelName(action))) return;
+  // Only a value from the command line is explicit: one this hook filled on an earlier parse of the same program is not.
+  const source = action.getOptionValueSource('stackName');
+  const explicit = source === 'cli' || source === 'env' ? action.getOptionValue('stackName') as string : undefined;
+  const resolved = resolveStackName(explicit, config);
+  if (resolved.source === 'flag') return;
+  action.setOptionValueWithSource('stackName', resolved.stackName, resolved.source === 'config' ? 'config' : 'default');
+  if (resolved.source === 'config' && resolved.stackName !== DEFAULT_STACK_NAME) {
+    warn(
+      `Note: acting on stack '${resolved.stackName}', the one this CLI is configured for `
+      + `(before this release the default was '${DEFAULT_STACK_NAME}'). Pass --stack-name to choose another.`,
+    );
+  }
+}
 
 /** Shared operator CLI flags resolved against optional bgagent configure state. */
 export function resolveOperatorContext(opts: {
@@ -30,7 +95,7 @@ export function resolveOperatorContext(opts: {
   const config = tryLoadConfig();
   return {
     region: resolveOperatorRegion(opts, config?.region),
-    stackName: opts.stackName ?? DEFAULT_STACK_NAME,
+    stackName: resolveStackName(opts.stackName, config).stackName,
   };
 }
 

@@ -26,6 +26,7 @@ import {
   featureNotDeployedError,
   publishedFeatureNames,
 } from './deployment-profile';
+import { resolveStackName } from './operator-context';
 import { getStackOutput } from './stack-outputs';
 
 /**
@@ -39,8 +40,11 @@ export function requireDeployedFeature(command: Command, feature: DeploymentFeat
   return command.hook('preAction', async (_parent, action) => {
     const opts = action.opts() as { region?: string; stackName?: string };
     const config = tryLoadConfig();
-    const stackName = opts.stackName ?? config?.stack_name;
-    if (!stackName) return;
+    // The same order as the command itself: --stack-name, the configured stack, the default.
+    // A command without --stack-name has no default stack, so it is checked only when configured.
+    const takesStackName = action.options.some((option) => option.attributeName() === 'stackName');
+    const { stackName, source } = resolveStackName(opts.stackName, config);
+    if (source === 'default' && !takesStackName) return;
     const region = opts.region ?? config?.region ?? process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION;
     if (!region) return;
     let published: string | null;
