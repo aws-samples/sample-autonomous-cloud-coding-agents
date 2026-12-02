@@ -30,6 +30,8 @@ describe('listLegacyIntegrationSecrets', () => {
           { Name: 'bgagent/slack/signing_secret-AbC' },
           { Name: 'bgagent/slack/client_id' },
           { Name: 'bgagent-jira-oauth-cloud-1', DeletedDate: new Date() },
+          { Name: 'bgagent/slack/jira/cloud-9' },
+          { Name: 'bgagent/slack/slack/T9' },
           { Name: 'unrelated' },
         ],
         NextToken: 'n',
@@ -52,9 +54,9 @@ describe('listLegacyIntegrationSecrets', () => {
 describe('integrationExposure', () => {
   test('a stack without the output still holds the legacy grants', () => {
     expect(integrationExposure([
-      { stackName: 'b', legacyGrants: undefined },
-      { stackName: 'a', legacyGrants: true },
-      { stackName: 'c', legacyGrants: false },
+      { stackName: 'b', legacyGrants: 'unknown' },
+      { stackName: 'a', legacyGrants: 'held' },
+      { stackName: 'c', legacyGrants: 'retired' },
     ], ['bgagent/slack/T1']).readers).toEqual(['a', 'b']);
   });
 });
@@ -79,6 +81,17 @@ describe('checkIntegrationExposure', () => {
     expect(result.detail).toContain('bgagent/slack/T1');
     expect(result.detail).toContain('abca-a, abca-b');
     expect(result.detail).toContain('legacyIntegrationSecretGrants=false');
+  });
+
+  test('warns when secrets exist and no deployment holds the grants', async () => {
+    const result = await run([], ['bgagent/slack/T1']);
+    expect(result.status).toBe('warn');
+    expect(result.detail).toContain('bgagent/slack/T1');
+    expect(result.detail).toMatch(/no deployment holds the grants/);
+  });
+
+  test('passes with no readers when there is nothing to read', async () => {
+    expect((await run([], [])).status).toBe('pass');
   });
 
   test('summarizes a long list', async () => {

@@ -34,6 +34,7 @@ import { GetCallerIdentityCommand, STSClient } from '@aws-sdk/client-sts';
 import { Command } from 'commander';
 import {
   AccountLoggingState,
+  accountLoggingUnknown,
   describeApiGatewayOwner,
   describeBedrockOwner,
   otherLiveOwner,
@@ -591,6 +592,29 @@ function parseAccountLoggingOwnerOption(value: string | undefined): boolean | un
 }
 
 /**
+ * An unreadable state is not "nobody owns it": defaulting to owner would take the settings over
+ * from a deployment that may be using them. Refuse and ask for an explicit choice; a guessed
+ * `false` would be written into the profile and could leave nothing owning them.
+ */
+function assertOwnersKnown(region: string, state: AccountLoggingState | undefined, unread: string | undefined): void {
+  const unknown = state ? accountLoggingUnknown(state) : unread ?? 'the read failed';
+  if (unknown === undefined) return;
+  throw new CliError(
+    `Cannot tell who owns the account-level logging settings in ${region} (${unknown}). Re-run with credentials that can read them, `
+    + 'or choose explicitly with --account-logging-owner true (take them over) or --account-logging-owner false (leave them to another deployment).',
+  );
+}
+
+/** Does this deployment hold the settings now: its stack says so, or it is the live owner of either one. */
+function holdsSettings(stackName: string, deployed: boolean | undefined, state: AccountLoggingState | undefined): boolean {
+  if (deployed === true) return true;
+  const bedrock = state?.bedrock.ok ? state.bedrock.value : undefined;
+  const apiGateway = state?.apiGateway.ok ? state.apiGateway.value : undefined;
+  return (bedrock?.stackName === stackName && bedrock.stackExists === true)
+    || (apiGateway?.stackName === stackName && apiGateway.stackExists === true);
+}
+
+/**
  * Decide, and report, whether this deployment owns the account-level logging settings of its
  * account and Region: Bedrock model invocation logging and the API Gateway CloudWatch role (#1085).
  *
@@ -623,7 +647,16 @@ async function chooseAccountLogging(
   }
   const deployed = existing ? existing.outputs.get(ACCOUNT_LOGGING_OWNER_OUTPUT) !== 'false' : undefined;
   const other = state ? otherLiveOwner(state, stackName) : undefined;
-  const owner = requested ?? profile?.accountLoggingOwner ?? deployed ?? other === undefined;
+  const decided = requested ?? profile?.accountLoggingOwner ?? deployed;
+  if (deps.accountLogging && decided === undefined) assertOwnersKnown(region, state, unread);
+  const owner = decided ?? other === undefined;
+  if (deploying && !owner && !opts.acceptDataLoss && other === undefined && holdsSettings(stackName, deployed, state)) {
+    throw new CliError(
+      `${stackName} owns the account-level logging settings, and no other live deployment does. Deploying it with accountLoggingOwner=false `
+      + 'deletes the log group and role that Bedrock and API Gateway still use. Deploy the successor with --account-logging-owner true first, '
+      + 'or pass --accept-data-loss to proceed anyway.',
+    );
+  }
 
   ui.line();
   ui.line(`  ${style.bold('Account-level logging')} ${style.dim(`(shared by every deployment in this account and ${region})`)}`);

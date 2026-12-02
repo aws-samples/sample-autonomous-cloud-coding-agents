@@ -20,6 +20,7 @@
 import { Command } from 'commander';
 import { clearCredentials, saveConfig, tryLoadConfig } from '../config';
 import { CliError } from '../errors';
+import { DEFAULT_STACK_NAME } from '../operator-context';
 import { fetchConfigureBundleFromStack, resolveOperatorRegion } from '../stack-outputs';
 import { CliConfig } from '../types';
 import { decodeBundle } from './admin';
@@ -100,7 +101,7 @@ export function makeConfigureCommand(): Command {
       if (missing.length > 0) {
         const stackHint = opts.stackName
           ? ''
-          : ' Pass `--stack-name backgroundagent-dev` (with `--region`) to read values from CloudFormation, '
+          : ` Pass \`--stack-name ${DEFAULT_STACK_NAME}\` (with \`--region\`) to read values from CloudFormation, `
             + 'or use `--from-bundle` from `bgagent admin invite-user`.';
         throw new CliError(
           `Missing required configuration: ${missing.join(', ')}. `

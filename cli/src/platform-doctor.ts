@@ -215,7 +215,7 @@ export async function readIntegrationExposure(region: string): Promise<Integrati
     const { LegacyIntegrationSecretGrants: output } = await getStackOutputs(
       region, deployment.stack_name, ['LegacyIntegrationSecretGrants'],
     );
-    grants.push({ stackName: deployment.stack_name, legacyGrants: output === null ? undefined : output !== 'false' });
+    grants.push({ stackName: deployment.stack_name, legacyGrants: output === null ? 'unknown' : output === 'false' ? 'retired' : 'held' });
   }
   return integrationExposure(grants, secrets);
 }
@@ -249,13 +249,23 @@ export async function checkIntegrationExposure(
     return { id, label, status: 'pass', detail: 'No integration credential uses an account-wide name.' };
   }
   const list = secrets.length > LISTED_SECRETS ? `${secrets.slice(0, LISTED_SECRETS).join(', ')} and ${secrets.length - LISTED_SECRETS} more` : secrets.join(', ');
+  if (readers.length === 0) {
+    return {
+      id,
+      label,
+      status: 'warn',
+      detail: `${secrets.length} credential(s) use an account-wide name (${list}), but no deployment holds the grants `
+        + 'that read them, so every connection that still uses one is not working. Migrate each one to a deployment-scoped '
+        + `name (bgagent platform integrations migrate), or re-enable the grants with -c legacyIntegrationSecretGrants=true. See ${INTEGRATION_OWNERSHIP_GUIDE}.`,
+    };
+  }
   if (readers.length < 2) {
     return {
       id,
       label,
       status: 'pass',
       detail: `${secrets.length} credential(s) still use an account-wide name (${list}), but only `
-        + `${readers.length === 1 ? `deployment ${readers[0]}` : 'no deployment'} holds the grants that read them. `
+        + `deployment ${readers[0]} holds the grants that read them. `
         + `Migrate them before adding a deployment here. See ${INTEGRATION_OWNERSHIP_GUIDE}.`,
     };
   }
@@ -344,6 +354,12 @@ function apiGatewayRoleCheck(read: AccountLoggingRead<ApiGatewayAccountRole>, st
     return problem(
       'No CloudWatch role is set for API Gateway in this account and Region, so no deployment owns it and a deploy that '
       + 'enables method logging fails.',
+    );
+  }
+  if (value.ownerUnverified) {
+    return problem(
+      `The owner of the account role ${value.roleArn} is unknown: ${value.ownerUnverified}. Re-run with credentials `
+      + 'holding cloudformation:DescribeStacks and cloudformation:DescribeStackResources.',
     );
   }
   if (!value.stackName) {

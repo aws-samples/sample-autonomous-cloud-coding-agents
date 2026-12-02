@@ -161,6 +161,15 @@ describe('doctor verdict for the API Gateway CloudWatch role', () => {
     expect(apiGateway.detail).toContain('no deployment owns it');
   });
 
+  test('warns, naming the lookup error, when the role owner could not be verified', async () => {
+    const { apiGateway } = await doctor({
+      apiGateway: { ok: true, value: { roleArn: ROLE, ownerUnverified: 'AccessDenied: no' } },
+    });
+    expect(apiGateway.status).toBe('warn');
+    expect(apiGateway.detail).toContain('is unknown: AccessDenied: no');
+    expect(apiGateway.detail).not.toContain('no deployment owns it');
+  });
+
   test('warns when the read could not complete', async () => {
     const { apiGateway } = await doctor({ apiGateway: { ok: false, reason: 'AccessDeniedException: no' } });
     expect(apiGateway.status).toBe('warn');

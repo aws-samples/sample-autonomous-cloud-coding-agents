@@ -21,6 +21,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { CAPABILITY_CATALOG } from './deployment-capabilities';
 import { CliError } from './errors';
+import { DEFAULT_STACK_NAME } from './operator-context';
 
 /** Mirrors ``cdk/src/deployment/features.ts``; parity is enforced by tests. */
 export const DEPLOYMENT_FEATURES = [
@@ -151,7 +152,7 @@ function profilePath(repoRoot: string, fileName: string = DEPLOYMENT_PROFILE_FIL
 }
 
 /** Stack that owns the shared `abca.deployment.json`; mirrors `DEFAULT_PROFILE_STACK_NAME` in CDK. */
-const DEFAULT_PROFILE_STACK_NAME = 'backgroundagent-dev';
+const DEFAULT_PROFILE_STACK_NAME = DEFAULT_STACK_NAME;
 const STACK_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9-]{0,127}$/;
 
 /**

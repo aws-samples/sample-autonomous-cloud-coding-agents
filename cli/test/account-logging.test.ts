@@ -41,6 +41,7 @@ jest.mock('@aws-sdk/client-cloudwatch-logs', () => ({
 }));
 
 import {
+  accountLoggingUnknown,
   describeApiGatewayOwner,
   describeBedrockOwner,
   MODEL_INVOCATION_LOG_GROUP_PREFIX,
@@ -192,6 +193,29 @@ describe('readAccountLogging: API Gateway CloudWatch role', () => {
     expect(apiGateway.ok && apiGateway.value.stackName).toBeUndefined();
   });
 
+  test('reports the owner as unverified when the stack lookup is denied', async () => {
+    apiGatewaySend.mockResolvedValue({ cloudwatchRoleArn: ROLE_ARN });
+    cfnSend.mockRejectedValue(Object.assign(new Error('not allowed'), { name: 'AccessDenied' }));
+
+    const { apiGateway } = await readAccountLogging('us-east-1');
+
+    expect(apiGateway).toEqual({ ok: true, value: { roleArn: ROLE_ARN, ownerUnverified: 'AccessDenied: not allowed' } });
+    expect(describeApiGatewayOwner(apiGateway)).toContain('owner unknown: AccessDenied');
+  });
+
+  test('reports the owner as unverified when only the root stack lookup fails', async () => {
+    apiGatewaySend.mockResolvedValue({ cloudwatchRoleArn: ROLE_ARN });
+    cfnSend.mockImplementation(async (command: { _type: string }) => {
+      if (command._type === 'DescribeStackResources') return { StackResources: [{ StackId: stackArn('backgroundagent-dev') }] };
+      throw Object.assign(new Error('slow down'), { name: 'Throttling' });
+    });
+
+    const { apiGateway } = await readAccountLogging('us-east-1');
+
+    expect(apiGateway.ok && apiGateway.value.ownerUnverified).toBe('Throttling: slow down');
+    expect(apiGateway.ok && apiGateway.value.stackName).toBeUndefined();
+  });
+
   test('reports an account without a role', async () => {
     const { apiGateway } = await readAccountLogging('us-east-1');
     expect(apiGateway).toEqual({ ok: true, value: {} });
@@ -201,6 +225,22 @@ describe('readAccountLogging: API Gateway CloudWatch role', () => {
     apiGatewaySend.mockRejectedValue(Object.assign(new Error('no'), { name: 'AccessDeniedException' }));
     const { apiGateway } = await readAccountLogging('us-east-1');
     expect(apiGateway).toEqual({ ok: false, reason: 'AccessDeniedException: no' });
+  });
+});
+
+describe('accountLoggingUnknown', () => {
+  const ok = { ok: true as const, value: { configured: false } };
+  const gw = { ok: true as const, value: {} };
+  test('is undefined when both settings are known', () => {
+    expect(accountLoggingUnknown({ region: 'r', bedrock: ok, apiGateway: gw })).toBeUndefined();
+  });
+  test('names a failed read, an unverified role owner and an unchecked stack', () => {
+    expect(accountLoggingUnknown({ region: 'r', bedrock: { ok: false, reason: 'denied' }, apiGateway: gw })).toContain('denied');
+    expect(accountLoggingUnknown({ region: 'r', bedrock: ok, apiGateway: { ok: false, reason: 'slow' } })).toContain('slow');
+    expect(accountLoggingUnknown({ region: 'r', bedrock: ok, apiGateway: { ok: true, value: { ownerUnverified: 'x' } } })).toContain('x');
+    expect(accountLoggingUnknown({
+      region: 'r', apiGateway: gw, bedrock: { ok: true, value: { configured: true, stackName: 'a' } },
+    })).toContain('whether a exists');
   });
 });
 

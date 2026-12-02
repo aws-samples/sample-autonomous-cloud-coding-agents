@@ -48,7 +48,7 @@ describe('applyConfiguredStackName', () => {
     const program = new Command().exitOverride();
     program.hook('preAction', (_root, action) => applyConfiguredStackName(action, config, warn));
     program.addCommand(new Command(group).addCommand(
-      new Command('leaf').option('--stack-name <name>').action((opts) => { seen = opts.stackName; }),
+      new Command('leaf').option('--stack-name <name>').option('--output <format>', 'text or json', 'text').action((opts) => { seen = opts.stackName; }),
     ));
     await program.parseAsync(['node', 'bgagent', group, 'leaf', ...args]);
     return { stackName: seen, warn };
@@ -60,6 +60,17 @@ describe('applyConfiguredStackName', () => {
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0][0]).toContain('\'backgroundagent-dev-b\'');
     expect(warn.mock.calls[0][0]).toContain(`'${DEFAULT_STACK_NAME}'`);
+  });
+
+  test('prints no note under --output json, but still uses the configured stack', async () => {
+    const { stackName, warn } = await stackSeen(['--output', 'json'], { stack_name: 'backgroundagent-dev-b' });
+    expect(stackName).toBe('backgroundagent-dev-b');
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  test('keeps the note under --output text', async () => {
+    const { warn } = await stackSeen(['--output', 'text'], { stack_name: 'backgroundagent-dev-b' });
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
   test('keeps an explicit --stack-name, without a note', async () => {

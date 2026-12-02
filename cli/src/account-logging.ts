@@ -75,6 +75,11 @@ export interface ApiGatewayAccountRole {
   readonly stackName?: string;
   /** Undefined when {@link stackName} is absent or the check could not be completed. */
   readonly stackExists?: boolean;
+  /**
+   * Set when the lookup of the owning stack failed for a reason other than a missing stack
+   * (denied, throttled, offline). The owner is then unknown, which is not the same as no owner.
+   */
+  readonly ownerUnverified?: string;
 }
 
 export interface AccountLoggingState {
@@ -139,30 +144,26 @@ async function readBedrock(region: string, cfn: CloudFormationClient): Promise<A
   };
 }
 
-/** The root stack a stack id belongs to: itself, or the top of its nesting. */
+/** The root stack a stack id belongs to: itself, or the top of its nesting. Throws when the lookup fails. */
 async function rootStackName(cfn: CloudFormationClient, stackId: string): Promise<string | undefined> {
-  try {
-    const { Stacks } = await cfn.send(new DescribeStacksCommand({ StackName: stackId }));
-    const arn = Stacks?.[0]?.RootId ?? Stacks?.[0]?.StackId ?? stackId;
-    // arn:aws:cloudformation:<region>:<account>:stack/<name>/<uuid>
-    return /:stack\/([^/]+)\//.exec(arn)?.[1];
-  } catch {
-    return undefined;
-  }
+  const { Stacks } = await cfn.send(new DescribeStacksCommand({ StackName: stackId }));
+  const arn = Stacks?.[0]?.RootId ?? Stacks?.[0]?.StackId ?? stackId;
+  // arn:aws:cloudformation:<region>:<account>:stack/<name>/<uuid>
+  return /:stack\/([^/]+)\//.exec(arn)?.[1];
 }
 
 /** The deployment a retained API Gateway role belongs to, and whether that deployment is still there. */
 async function apiGatewayRoleStack(
   cfn: CloudFormationClient,
   roleName: string,
-): Promise<{ stackName?: string; stackExists?: boolean }> {
+): Promise<Pick<ApiGatewayAccountRole, 'stackName' | 'stackExists' | 'ownerUnverified'>> {
   try {
     const { StackResources } = await cfn.send(new DescribeStackResourcesCommand({ PhysicalResourceId: roleName }));
     const stackId = StackResources?.[0]?.StackId;
     const stackName = stackId ? await rootStackName(cfn, stackId) : undefined;
     return stackName ? { stackName, stackExists: true } : {};
   } catch (err) {
-    if (!isStackMissing(err)) return {};
+    if (!isStackMissing(err)) return { ownerUnverified: describeError(err) };
     // The role was retained when its stack was deleted: the name still says whose it was.
     const stackName = API_GATEWAY_ROLE_STACK_PATTERN.exec(roleName)?.[1];
     return stackName ? { stackName, stackExists: false } : {};
@@ -194,11 +195,29 @@ export async function readAccountLogging(region: string): Promise<AccountLogging
  * deployment next to such an owner should not take the setting over.
  */
 export function otherLiveOwner(state: AccountLoggingState, stackName: string): string | undefined {
+  // An owner that could not be verified is unknown, not absent: see accountLoggingUnknown.
   const owners = [
     state.bedrock.ok && state.bedrock.value.stackExists ? state.bedrock.value.stackName : undefined,
     state.apiGateway.ok && state.apiGateway.value.stackExists ? state.apiGateway.value.stackName : undefined,
   ];
   return owners.find((owner): owner is string => owner !== undefined && owner !== stackName);
+}
+
+/**
+ * Why the owners of the settings cannot be told, or undefined when they can. A read that
+ * failed, a stack lookup that failed, or an owning stack whose existence could not be
+ * checked all leave the owner unknown; deciding "nobody owns it" from them takes a setting
+ * over from a deployment that may still depend on it.
+ */
+export function accountLoggingUnknown(state: AccountLoggingState): string | undefined {
+  const { bedrock, apiGateway } = state;
+  if (!bedrock.ok) return `Bedrock invocation logging: ${bedrock.reason}`;
+  if (!apiGateway.ok) return `API Gateway logging role: ${apiGateway.reason}`;
+  if (apiGateway.value.ownerUnverified) return `API Gateway logging role: ${apiGateway.value.ownerUnverified}`;
+  if (bedrock.value.stackName && bedrock.value.stackExists === undefined) {
+    return `Bedrock invocation logging: could not check whether ${bedrock.value.stackName} exists`;
+  }
+  return undefined;
 }
 
 /** One-line report of an owner for `bgagent setup`. */
@@ -214,6 +233,7 @@ export function describeApiGatewayOwner(read: AccountLoggingRead<ApiGatewayAccou
   if (!read.ok) return `unknown (${read.reason})`;
   const { value } = read;
   if (!value.roleArn) return 'no CloudWatch role set; API method logging cannot be enabled';
+  if (value.ownerUnverified) return `${value.roleArn} (owner unknown: ${value.ownerUnverified})`;
   if (!value.stackName) return `${value.roleArn} (not an ABCA deployment's role)`;
   return `${value.stackName}${value.stackExists === false ? ' (stack no longer exists)' : ''}`;
 }

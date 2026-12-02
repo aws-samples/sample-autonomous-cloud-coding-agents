@@ -64,7 +64,7 @@ function topLevelName(command: Command): string {
  * configured for, before its own hooks and action read it. Before #1085 every such
  * option defaulted to `backgroundagent-dev`, so a CLI configured for another stack
  * still acted on that one. When the configured stack is not the old default, say so
- * on stderr, so a script that relied on the old default can tell what changed.
+ * on stderr (unless `--output json` is set), so a script that relied on the old default can tell what changed.
  */
 export function applyConfiguredStackName(
   action: Command,
@@ -79,7 +79,9 @@ export function applyConfiguredStackName(
   const resolved = resolveStackName(explicit, config);
   if (resolved.source === 'flag') return;
   action.setOptionValueWithSource('stackName', resolved.stackName, resolved.source === 'config' ? 'config' : 'default');
-  if (resolved.source === 'config' && resolved.stackName !== DEFAULT_STACK_NAME) {
+  // The note goes to stderr, but a script that asks for JSON is parsing the run's output and gets no note.
+  const json = action.options.some((option) => option.attributeName() === 'output') && action.getOptionValue('output') === 'json';
+  if (resolved.source === 'config' && resolved.stackName !== DEFAULT_STACK_NAME && !json) {
     warn(
       `Note: acting on stack '${resolved.stackName}', the one this CLI is configured for `
       + `(before this release the default was '${DEFAULT_STACK_NAME}'). Pass --stack-name to choose another.`,

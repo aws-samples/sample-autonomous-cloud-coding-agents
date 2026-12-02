@@ -955,10 +955,62 @@ describe('account-level logging owner (#1085)', () => {
     expect(profileFile()).not.toHaveProperty('accountLoggingOwner');
   });
 
-  test('a failed read is reported and the deployment keeps the default', async () => {
-    await additional({ deploy: false }, read(new Error('AccessDenied')));
+  test('an unreadable state without an explicit choice is refused, not defaulted to owner', async () => {
+    await expect(additional({ deploy: false }, read(new Error('AccessDenied')))).rejects.toThrow(
+      /Cannot tell who owns.*AccessDenied.*--account-logging-owner true/s,
+    );
+    expect(fs.existsSync(path.join(root, 'abca.deployment.backgroundagent-dev-b.json'))).toBe(false);
+  });
+
+  test('a read that returns ok:false is refused the same way', async () => {
+    const denied: AccountLoggingState = { ...NOBODY, bedrock: { ok: false, reason: 'AccessDeniedException: no' } };
+    await expect(additional({ deploy: false }, read(denied))).rejects.toThrow(/Cannot tell who owns.*AccessDeniedException/s);
+  });
+
+  test('an owning stack that could not be checked is refused', async () => {
+    const unchecked: AccountLoggingState = {
+      ...OWNED_BY_DEV,
+      bedrock: { ok: true, value: { configured: true, logGroupName: `${GROUP}x`, stackName: 'x', logGroupExists: true } },
+    };
+    await expect(additional({ deploy: false }, read(unchecked))).rejects.toThrow(/could not check whether x exists/);
+  });
+
+  test('an unverified API Gateway role owner is refused', async () => {
+    const unverified: AccountLoggingState = {
+      ...NOBODY, apiGateway: { ok: true, value: { roleArn: ROLE, ownerUnverified: 'ThrottlingException: slow' } },
+    };
+    await expect(additional({ deploy: false }, read(unverified))).rejects.toThrow(/ThrottlingException/);
+  });
+
+  test('an unreadable state is fine with an explicit choice, which is reported', async () => {
+    await additional({ deploy: false, accountLoggingOwner: 'true' }, read(new Error('AccessDenied')));
     expect(text()).toContain('Could not read the current owners (AccessDenied)');
     expect(profileOf('backgroundagent-dev-b').accountLoggingOwner).toBeUndefined();
+  });
+
+  test('refuses to deploy the owner as a non-owner when no live deployment would own the settings', async () => {
+    await expect(setup({ features: 'none', yes: true, accountLoggingOwner: 'false' }, deps({
+      interactive: false, describeStack: stacks({ 'backgroundagent-dev': DEV }), ...read(OWNED_BY_DEV),
+    }))).rejects.toThrow(/deploy the successor with --account-logging-owner true first/i);
+    expect(runs).toEqual([]);
+  });
+
+  test('--accept-data-loss lets the owner hand the settings away anyway', async () => {
+    await setup({ features: 'none', yes: true, acceptDataLoss: true, accountLoggingOwner: 'false' }, deps({
+      interactive: false, describeStack: stacks({ 'backgroundagent-dev': DEV }), ...read(OWNED_BY_DEV),
+    }));
+    expect(runs.length).toBeGreaterThan(0);
+  });
+
+  test('the owner may drop the settings when another live deployment owns them', async () => {
+    const other: AccountLoggingState = {
+      ...OWNED_BY_DEV,
+      bedrock: { ok: true, value: { configured: true, logGroupName: `${GROUP}successor`, stackName: 'successor', logGroupExists: true, stackExists: true } },
+    };
+    await setup({ features: 'none', yes: true, accountLoggingOwner: 'false' }, deps({
+      interactive: false, describeStack: stacks({ 'backgroundagent-dev': DEV }), ...read(other),
+    }));
+    expect(runs.length).toBeGreaterThan(0);
   });
 
   test('keeps what the deployed stack published when rerun', async () => {

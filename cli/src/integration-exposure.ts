@@ -39,6 +39,12 @@ const LEGACY_SECRET_PREFIXES = {
 /** Secrets under the Slack prefix that hold app configuration, not a workspace credential. */
 const SLACK_APP_SECRETS = /^bgagent\/slack\/(client_id|client_secret|signing_secret)\b/;
 
+/**
+ * Deployment-scoped names are `bgagent/<deployment>/<provider>/<id>`. A deployment named
+ * `slack` puts its secrets under the legacy Slack prefix; the provider segment tells them apart.
+ */
+const SCOPED_UNDER_SLACK_PREFIX = /^bgagent\/slack\/(slack|jira|linear)\//;
+
 /** Names of the legacy credential secrets in the Region; metadata only. */
 export async function listLegacyIntegrationSecrets(sm: Pick<SecretsManagerClient, 'send'>): Promise<string[]> {
   const names: string[] = [];
@@ -53,6 +59,7 @@ export async function listLegacyIntegrationSecrets(sm: Pick<SecretsManagerClient
       if (!name || entry.DeletedDate) continue;
       if (!Object.values(LEGACY_SECRET_PREFIXES).some((prefix) => name.startsWith(prefix))) continue;
       if (SLACK_APP_SECRETS.test(name)) continue;
+      if (SCOPED_UNDER_SLACK_PREFIX.test(name)) continue;
       names.push(name);
     }
     nextToken = page.NextToken;
@@ -60,10 +67,16 @@ export async function listLegacyIntegrationSecrets(sm: Pick<SecretsManagerClient
   return names.sort();
 }
 
+/**
+ * Whether a deployment holds the grants to read legacy-named secrets, from its
+ * `LegacyIntegrationSecretGrants` output. `unknown` is a stack that predates the output; it
+ * holds the grants, so it counts as a reader.
+ */
+export type LegacyGrantsState = 'held' | 'retired' | 'unknown';
+
 export interface DeploymentGrants {
   readonly stackName: string;
-  /** `LegacyIntegrationSecretGrants` output; undefined on a stack that predates it, which holds the grants. */
-  readonly legacyGrants: boolean | undefined;
+  readonly legacyGrants: LegacyGrantsState;
 }
 
 export interface IntegrationExposure {
@@ -79,7 +92,7 @@ export function integrationExposure(
   legacySecrets: readonly string[],
 ): IntegrationExposure {
   return {
-    readers: deployments.filter((d) => d.legacyGrants !== false).map((d) => d.stackName).sort(),
+    readers: deployments.filter((d) => d.legacyGrants !== 'retired').map((d) => d.stackName).sort(),
     secrets: [...legacySecrets],
   };
 }
