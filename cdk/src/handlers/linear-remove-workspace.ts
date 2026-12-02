@@ -23,7 +23,7 @@ import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import { ulid } from 'ulid';
 import { deploymentId } from './shared/deployment-id';
 import { extractUserId } from './shared/gateway';
-import { linearSlugClaimId, releaseClaim, scopedSecretName } from './shared/integration-ownership';
+import { type ReleaseResult, linearSlugClaimId, readClaim, releaseClaim, scopedSecretName } from './shared/integration-ownership';
 import type { LinearRevocationReason } from './shared/linear-oauth-resolver';
 import { logger } from './shared/logger';
 import { ErrorCode, errorResponse, successResponse } from './shared/response';
@@ -116,6 +116,24 @@ interface RemoveWorkspaceResponseBody {
   readonly status: 'revoked' | 'purged';
   readonly secret: 'deleted' | 'absent' | 'not_applicable';
   readonly provider_name?: string;
+  /**
+   * What happened to the ownership claims of the workspace (#1085): `released`
+   * when one was given up, `absent` when there was none, `not-owner` when another
+   * deployment holds one (left alone), `failed` when the release errored. After
+   * `failed` or `not-owner` the claim stays and blocks other deployments until
+   * `bgagent platform integrations release` is run.
+   */
+  readonly claim: ClaimOutcome;
+}
+
+export type ClaimOutcome = ReleaseResult | 'failed';
+
+/** Folds the results of the workspace and slug claim releases into one outcome. */
+function combineClaimOutcomes(results: readonly ClaimOutcome[]): ClaimOutcome {
+  for (const outcome of ['failed', 'not-owner', 'released'] as const) {
+    if (results.includes(outcome)) return outcome;
+  }
+  return 'absent';
 }
 
 /**
@@ -403,30 +421,16 @@ export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayPr
     // `bgagent/<deployment>/linear/<slug>` first (#1085), then the account-wide
     // legacy name. A `setup` that died before finishing the row leaves either.
     const deployment = deploymentId();
-    const secretCandidates = oauthSecretArn
-      ? [oauthSecretArn]
-      : [
-        ...(deployment === undefined ? [] : [scopedSecretName(deployment, 'linear', slug)]),
-        `${OAUTH_SECRET_NAME_PREFIX}${slug}`,
-      ];
-    let secretId = secretCandidates[0];
+    const secretCandidates = await secretCandidatesFor(deployment, oauthSecretArn, linearWorkspaceId, slug, requestId);
+    let secretId = secretCandidates[0]?.id ?? `${OAUTH_SECRET_NAME_PREFIX}${slug}`;
     let secret: RemoveWorkspaceResponseBody['secret'];
     try {
       let deleted = false;
       for (const candidate of secretCandidates) {
-        secretId = candidate;
-        try {
-          await sm.send(new DeleteSecretCommand({
-            SecretId: candidate,
-            // No recovery window — the workspace is being torn down and the
-            // registry row is the audit record. Leaving a scheduled-deletion
-            // secret around would block a same-slug re-onboarding.
-            ForceDeleteWithoutRecovery: true,
-          }));
+        secretId = candidate.id;
+        if (await deleteCandidate(candidate)) {
           deleted = true;
           break;
-        } catch (candidateErr) {
-          if ((candidateErr as { name?: string }).name !== 'ResourceNotFoundException') throw candidateErr;
         }
       }
       if (!deleted) {
@@ -498,24 +502,13 @@ export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayPr
     }
 
     // Give the workspace up (#1085), so that any deployment can connect it
-    // again. The claim is keyed by the Linear workspace id. Best effort: a claim
-    // left behind is released with `bgagent platform integrations release`.
-    if (deployment !== undefined) {
-      try {
-        const released = await releaseClaim(sm, 'linear', linearWorkspaceId, deployment);
-        // Setup with the Identity vault also claims the slug before consent.
-        const releasedSlug = await releaseClaim(sm, 'linear', linearSlugClaimId(slug), deployment);
-        logger.info('Linear installation claim', {
-          request_id: requestId, linear_workspace_id: linearWorkspaceId, result: released, slug_result: releasedSlug,
-        });
-      } catch (releaseErr) {
-        logger.warn('Failed to release the Linear installation claim', {
-          request_id: requestId,
-          linear_workspace_id: linearWorkspaceId,
-          error: releaseErr instanceof Error ? releaseErr.message : String(releaseErr),
-        });
-      }
-    }
+    // again. The claim is keyed by the Linear workspace id. Setup with the
+    // Identity vault also claims the slug before consent. Best effort: a claim
+    // left behind is released with `bgagent platform integrations release`, and
+    // the response says which outcome this was.
+    const claim = deployment === undefined
+      ? 'absent'
+      : await releaseWorkspaceClaims(deployment, linearWorkspaceId, slug, requestId);
 
     logger.info('Linear workspace removed', {
       request_id: requestId,
@@ -535,6 +528,7 @@ export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayPr
       linear_workspace_id: linearWorkspaceId,
       status: purge ? 'purged' : 'revoked',
       secret,
+      claim,
       ...(providerName && { provider_name: providerName }),
     } satisfies RemoveWorkspaceResponseBody, requestId);
   } catch (err) {
@@ -548,6 +542,115 @@ export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayPr
     });
     return errorResponse(500, ErrorCode.INTERNAL_ERROR, 'Internal server error.', requestId);
   }
+}
+
+interface SecretCandidate {
+  readonly id: string;
+  /** The account-wide legacy name, whose owner is not proven. */
+  readonly legacy: boolean;
+}
+
+/** The secret ids to try, in order. A recorded ARN is the only one; otherwise the names. */
+async function secretCandidatesFor(
+  deployment: string | undefined,
+  oauthSecretArn: string | undefined,
+  linearWorkspaceId: string,
+  slug: string,
+  requestId: string,
+): Promise<SecretCandidate[]> {
+  if (oauthSecretArn) return [{ id: oauthSecretArn, legacy: false }];
+  const candidates: SecretCandidate[] = [];
+  if (deployment !== undefined) candidates.push({ id: scopedSecretName(deployment, 'linear', slug), legacy: false });
+  // The legacy name is account-wide: it may hold another deployment's
+  // credential. Try it only when no other deployment claims the workspace.
+  // Without a deployment id nothing is scoped (pre-#1085 behaviour), so the
+  // legacy name is this deployment's own secret.
+  if (await legacySecretIsOurs(deployment, linearWorkspaceId, slug, requestId)) {
+    candidates.push({ id: `${OAUTH_SECRET_NAME_PREFIX}${slug}`, legacy: deployment !== undefined });
+  }
+  return candidates;
+}
+
+/** Deletes one candidate. `false` when there is nothing under that id. */
+async function deleteCandidate(candidate: SecretCandidate): Promise<boolean> {
+  try {
+    await sm.send(new DeleteSecretCommand({
+      SecretId: candidate.id,
+      // No recovery window for the deployment's own secret: the workspace is
+      // being torn down and the registry row is the audit record. Leaving a
+      // scheduled-deletion secret around would block a same-slug
+      // re-onboarding. The legacy name is shared by the account and its owner
+      // is not proven, so it keeps the normal recovery window and a wrong
+      // delete can be undone.
+      ...(candidate.legacy ? {} : { ForceDeleteWithoutRecovery: true }),
+    }));
+    return true;
+  } catch (err) {
+    const name = (err as { name?: string }).name;
+    const alreadyScheduled = candidate.legacy && name === 'InvalidRequestException'
+      && /scheduled for deletion/i.test((err as Error).message ?? '');
+    if (name !== 'ResourceNotFoundException' && !alreadyScheduled) throw err;
+    return false;
+  }
+}
+
+/** Releases the workspace and slug claims; never throws. */
+async function releaseWorkspaceClaims(
+  deployment: string,
+  linearWorkspaceId: string,
+  slug: string,
+  requestId: string,
+): Promise<ClaimOutcome> {
+  const outcomes: ClaimOutcome[] = [];
+  for (const id of [linearWorkspaceId, linearSlugClaimId(slug)]) {
+    try {
+      outcomes.push(await releaseClaim(sm, 'linear', id, deployment));
+    } catch (releaseErr) {
+      outcomes.push('failed');
+      logger.warn('Failed to release the Linear installation claim; run '
+        + `'bgagent platform integrations release linear ${linearWorkspaceId}' (and for 'slug=${slug}') to free it`, {
+        request_id: requestId,
+        linear_workspace_id: linearWorkspaceId,
+        claim_id: id,
+        error: releaseErr instanceof Error ? releaseErr.message : String(releaseErr),
+      });
+    }
+  }
+  const claim = combineClaimOutcomes(outcomes);
+  logger.info('Linear installation claim', { request_id: requestId, linear_workspace_id: linearWorkspaceId, claim });
+  return claim;
+}
+
+/**
+ * Whether the account-wide legacy secret name may be tried for this workspace:
+ * the workspace claim and the slug claim must each be absent or owned by this
+ * deployment. Without a deployment id nothing is scoped, so the legacy name is
+ * the only name there is. A claim that cannot be read counts as not ours.
+ */
+async function legacySecretIsOurs(
+  deployment: string | undefined,
+  linearWorkspaceId: string,
+  slug: string,
+  requestId: string,
+): Promise<boolean> {
+  if (deployment === undefined) return true;
+  for (const id of [linearWorkspaceId, linearSlugClaimId(slug)]) {
+    try {
+      const existing = await readClaim(sm, 'linear', id);
+      if (existing !== null && existing.deployment !== deployment) {
+        logger.warn('Linear remove-workspace skipped the legacy secret name: another deployment claims the workspace', {
+          request_id: requestId, claim_id: id, claim_owner: existing.deployment,
+        });
+        return false;
+      }
+    } catch (err) {
+      logger.warn('Linear remove-workspace skipped the legacy secret name: the claim could not be read', {
+        request_id: requestId, claim_id: id, error: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    }
+  }
+  return true;
 }
 
 /**

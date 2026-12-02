@@ -40,6 +40,7 @@ jest.mock('ulid', () => ({ ulid: jest.fn(() => 'REQ-ULID') }));
 process.env.LINEAR_WORKSPACE_REGISTRY_TABLE_NAME = 'LinearRegistry';
 
 import { handler } from '../../src/handlers/linear-remove-workspace';
+import { logger } from '../../src/handlers/shared/logger';
 
 const ADMIN = 'cognito-admin-sub';
 
@@ -1034,5 +1035,104 @@ describe('linear-remove-workspace in a deployment (#1085)', () => {
     expect(result.statusCode).toBe(200);
     expect(deletedIds()).toEqual(['bgagent/abca-a/linear/acme', 'bgagent-linear-oauth-acme']);
     expect((JSON.parse(result.body) as { data: { secret: string } }).data.secret).toBe('deleted');
+  });
+
+  const notFound = () => Promise.reject(Object.assign(new Error('missing'), { name: 'ResourceNotFoundException' }));
+  const bodyOf = (r: { body: string }) => (JSON.parse(r.body) as { data: { claim: string; secret: string } }).data;
+  const claimsRouter = (owners: Record<string, string | undefined>, extra?: (c: { _type: string; input: { SecretId?: string } }) => Promise<unknown> | undefined) =>
+    (c: { _type: string; input: { SecretId?: string } }) => {
+      const custom = extra?.(c);
+      if (custom) return custom;
+      if (c._type === 'GetSecretValue') {
+        const owner = owners[c.input.SecretId as string];
+        return owner ? Promise.resolve({ SecretString: claimOwnedBy(owner) }) : notFound();
+      }
+      return Promise.resolve({});
+    };
+  const noScopedSecret = (c: { _type: string; input: { SecretId?: string } }) => (
+    c._type === 'DeleteSecret' && c.input.SecretId === 'bgagent/abca-a/linear/acme' ? notFound() : undefined);
+
+  test.each([
+    ['workspace claim owned by another deployment', { [CLAIM]: 'abca-b' }],
+    ['slug claim owned by another deployment', { [SLUG_CLAIM]: 'abca-b' }],
+  ])('without a recorded ARN, never tries the legacy name when the %s', async (_label, owners) => {
+    routeDdb({ registryRow: activeRow({ oauth_secret_arn: undefined }) });
+    smSend.mockImplementation(claimsRouter(owners, noScopedSecret));
+    const result = await handler(makeEvent({ slug: 'acme', userId: ADMIN }));
+    expect(result.statusCode).toBe(200);
+    expect(deletedIds()).toEqual(['bgagent/abca-a/linear/acme']);
+    expect(bodyOf(result).secret).toBe('absent');
+  });
+
+  test('without a recorded ARN, never tries the legacy name when a claim cannot be read', async () => {
+    routeDdb({ registryRow: activeRow({ oauth_secret_arn: undefined }) });
+    smSend.mockImplementation((c: { _type: string; input: { SecretId?: string } }) => noScopedSecret(c)
+      ?? (c._type === 'GetSecretValue'
+        ? Promise.reject(Object.assign(new Error('denied'), { name: 'AccessDeniedException' }))
+        : Promise.resolve({})));
+    const result = await handler(makeEvent({ slug: 'acme', userId: ADMIN }));
+    expect(result.statusCode).toBe(200);
+    expect(deletedIds()).toEqual(['bgagent/abca-a/linear/acme']);
+  });
+
+  test('the legacy name is tried when both claims are ours, with the normal recovery window', async () => {
+    routeDdb({ registryRow: activeRow({ oauth_secret_arn: undefined }) });
+    smSend.mockImplementation(claimsRouter({ [CLAIM]: 'abca-a', [SLUG_CLAIM]: 'abca-a' }, noScopedSecret));
+    const result = await handler(makeEvent({ slug: 'acme', userId: ADMIN }));
+    expect(bodyOf(result).secret).toBe('deleted');
+    const legacy = smSend.mock.calls.map(([c]) => c)
+      .find((c) => c._type === 'DeleteSecret' && c.input.SecretId === 'bgagent-linear-oauth-acme');
+    expect(legacy.input).toEqual({ SecretId: 'bgagent-linear-oauth-acme' });
+    const own = smSend.mock.calls.map(([c]) => c)
+      .find((c) => c._type === 'DeleteSecret' && c.input.SecretId === 'bgagent/abca-a/linear/acme');
+    expect(own.input.ForceDeleteWithoutRecovery).toBe(true);
+  });
+
+  test('a legacy secret already scheduled for deletion counts as absent', async () => {
+    routeDdb({ registryRow: activeRow({ oauth_secret_arn: undefined }) });
+    smSend.mockImplementation(claimsRouter({}, (c) => {
+      if (c._type !== 'DeleteSecret') return undefined;
+      return c.input.SecretId === 'bgagent-linear-oauth-acme'
+        ? Promise.reject(Object.assign(new Error('secret is scheduled for deletion'), { name: 'InvalidRequestException' }))
+        : notFound();
+    }));
+    const result = await handler(makeEvent({ slug: 'acme', userId: ADMIN }));
+    expect(result.statusCode).toBe(200);
+    expect(bodyOf(result).secret).toBe('absent');
+  });
+
+  test('reports claim: released', async () => {
+    routeDdb();
+    smSend.mockImplementation(claimsRouter({ [CLAIM]: 'abca-a' }));
+    expect(bodyOf(await handler(makeEvent({ slug: 'acme', userId: ADMIN }))).claim).toBe('released');
+  });
+
+  test('reports claim: absent', async () => {
+    routeDdb();
+    smSend.mockImplementation(claimsRouter({}));
+    expect(bodyOf(await handler(makeEvent({ slug: 'acme', userId: ADMIN }))).claim).toBe('absent');
+  });
+
+  test('reports claim: not-owner when another deployment holds it', async () => {
+    routeDdb();
+    smSend.mockImplementation(claimsRouter({ [CLAIM]: 'abca-b' }));
+    expect(bodyOf(await handler(makeEvent({ slug: 'acme', userId: ADMIN }))).claim).toBe('not-owner');
+  });
+
+  test('reports claim: failed, and the warning names the release command', async () => {
+    routeDdb();
+    smSend.mockImplementation((c: { _type: string }) => (
+      c._type === 'GetSecretValue'
+        ? Promise.reject(Object.assign(new Error('throttled'), { name: 'ThrottlingException' }))
+        : Promise.resolve({})));
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    try {
+      const result = await handler(makeEvent({ slug: 'acme', userId: ADMIN }));
+      expect(result.statusCode).toBe(200);
+      expect(bodyOf(result).claim).toBe('failed');
+      expect(warn.mock.calls.some(([m]) => String(m).includes('bgagent platform integrations release linear ws-uuid-1'))).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
