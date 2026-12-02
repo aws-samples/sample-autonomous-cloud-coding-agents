@@ -21,6 +21,7 @@ import { execFileSync, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import * as ts from 'typescript';
 import { cliVersion } from '../src/version';
 
 /**
@@ -66,11 +67,11 @@ function commit(): string {
   return git('rev-parse', '--short=12', 'HEAD');
 }
 
-function writeBuildInfo(): { info: { version?: string; commit?: string }; out: string } {
+function writeBuildInfo(env: NodeJS.ProcessEnv = GIT_ENV): { info: { version?: string; commit?: string }; out: string } {
   const r = spawnSync(process.execPath, [path.join(cliDir, 'scripts', 'write-build-info.mjs')], {
     encoding: 'utf-8',
     timeout: 20_000,
-    env: GIT_ENV,
+    env,
   });
   expect(r.status).toBe(0);
   const info = JSON.parse(fs.readFileSync(path.join(cliDir, 'lib', 'build-info.json'), 'utf-8'));
@@ -78,6 +79,12 @@ function writeBuildInfo(): { info: { version?: string; commit?: string }; out: s
 }
 
 describe('write-build-info.mjs (#913)', () => {
+  test('the compile script runs it before tsc, which writes lib/ even when type checking fails', () => {
+    // Run after a failing tsc, it would be skipped and leave the previous commit beside new code.
+    const { scripts } = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf-8'));
+    expect(scripts.compile).toBe('node scripts/write-build-info.mjs && tsc --build tsconfig.json');
+  });
+
   test('records the version and the 12-character commit, and cliVersion reads it back', () => {
     const sha = commit();
 
@@ -103,6 +110,40 @@ describe('write-build-info.mjs (#913)', () => {
 
     fs.writeFileSync(path.join(cliDir, 'package.json'), '{"version":"1.2.3","x":1}\n');
     expect(writeBuildInfo().info.commit).toBe(`${sha}-dirty`);
+  });
+
+  test('a changed tsconfig.json is dirty: it changes what is compiled', () => {
+    fs.writeFileSync(path.join(cliDir, 'tsconfig.json'), '{}\n');
+    const sha = commit();
+    fs.writeFileSync(path.join(cliDir, 'tsconfig.json'), '{"compilerOptions":{}}\n');
+
+    expect(writeBuildInfo().info.commit).toBe(`${sha}-dirty`);
+  });
+
+  test('without git on PATH, records the version alone and says why', () => {
+    commit();
+    const nodeOnly = path.join(root, 'node-only');
+    fs.mkdirSync(nodeOnly);
+    fs.symlinkSync(process.execPath, path.join(nodeOnly, 'node'));
+
+    const { info, out } = writeBuildInfo({ ...GIT_ENV, PATH: nodeOnly });
+    expect(info).toEqual({ version: '1.2.3' });
+    expect(out).toContain('write-build-info: no commit recorded (');
+  });
+
+  test('writes the file the compiled cliVersion() reads by default', () => {
+    // Compiled, version.ts runs from cli/lib/ and reads its default paths from there; a move
+    // on either side would silently drop the commit from --version.
+    const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'version.ts'), 'utf-8');
+    const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, esModuleInterop: true } });
+    fs.mkdirSync(path.join(cliDir, 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(cliDir, 'lib', 'version.js'), outputText);
+    const sha = commit();
+
+    writeBuildInfo();
+    // eslint-disable-next-line @typescript-eslint/no-require-imports -- the module the test just compiled
+    const compiled = require(path.join(cliDir, 'lib', 'version.js')) as typeof import('../src/version');
+    expect(compiled.cliVersion()).toBe(`1.2.3 (${sha})`);
   });
 
   test('a new, untracked source file is dirty: it gets compiled', () => {

@@ -25,12 +25,13 @@ import * as path from 'path';
  * it cannot be read or does not hold an object, so callers can say why without throwing.
  */
 function readJson(file: string): { version?: unknown; commit?: unknown } | Error | undefined {
-  if (!fs.existsSync(file)) return undefined;
   try {
+    // Read, not existsSync first: that hides an unreadable file as a missing one.
     const value: unknown = JSON.parse(fs.readFileSync(file, 'utf-8'));
     if (typeof value === 'object' && value !== null && !Array.isArray(value)) return value;
     return new Error('not a JSON object');
   } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     return err instanceof Error ? err : new Error(String(err));
   }
 }
@@ -44,8 +45,9 @@ const CLI_FILES = {
 /**
  * What `bgagent --version` prints: the version and commit the compile recorded in
  * `lib/build-info.json` (`cli/scripts/write-build-info.mjs`), so a bug report names
- * the commit it was built from. Without that file (a plain `tsc` build), the
- * `package.json` version, read rather than copied so the two cannot drift (#913).
+ * the commit it was built from. Without that file (a CLI never built by the `compile`
+ * script), the `package.json` version, read rather than copied so the two cannot drift
+ * (#913). A plain `tsc` rebuild leaves an earlier file, and its commit, in place.
  *
  * It never throws: it runs at start-up, before any command, so an unreadable file is
  * reported in the version string instead of stopping the CLI.

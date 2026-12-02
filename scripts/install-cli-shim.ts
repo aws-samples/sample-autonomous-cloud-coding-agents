@@ -29,9 +29,10 @@
  * cli/README.md): a fork's PR checked out for review, or a directory another
  * user planted in a shared parent, must not run with the operator's credentials. To
  * use another checkout or worktree, run `mise run bgagent:install --force` from its repo
- * root. It finds that checkout's Node with `mise which` (no directory change, no
- * install, no trust prompt) and keeps the caller's working directory, so relative
- * paths such as `--attachment` resolve where the user typed them.
+ * root. It finds that checkout's Node with `mise which node`, run in a subshell that
+ * changes to the checkout (no install, no trust prompt), so the caller's working
+ * directory is kept and relative paths such as `--attachment` resolve where the user
+ * typed them.
  *
  *   mise run bgagent:install          compile the CLI, then write the command
  *   mise run bgagent:install --force  replace another checkout's bgagent, or a file
@@ -82,13 +83,23 @@ BGAGENT_INVOKED_AS=bgagent
 export BGAGENT_INVOKED_AS
 # The Node that checkout pins, found in a subshell: the caller's working directory stays,
 # so relative paths resolve where they were typed. Without mise, plain node; with mise but
-# without that Node, plain node too, and a line saying so (it may be outside engines).
+# without a usable answer, plain node too, and a line saying why (it may be outside engines).
+nl='
+'
 node_bin=
 if command -v mise >/dev/null 2>&1; then
-  node_bin=$(cd "$INSTALLED" 2>/dev/null && mise which node 2>/dev/null) || {
+  if out=$(cd "$INSTALLED" && mise which node 2>&1); then
+    # The path is the last line: mise may print a notice before it.
+    node_bin=\${out##*"$nl"}
+  fi
+  if [ -z "$node_bin" ] || [ ! -x "$node_bin" ]; then
+    echo "bgagent: mise has no Node for $INSTALLED (\${out%%"$nl"*}); run: mise install, in $INSTALLED. Using node from PATH" >&2
     node_bin=
-    echo "bgagent: mise has no Node for $INSTALLED (run: mise install, in $INSTALLED); using node from PATH" >&2
-  }
+  fi
+fi
+if [ -z "$node_bin" ] && ! command -v node >/dev/null 2>&1; then
+  echo "bgagent: no Node found: install mise and run: mise install, in $INSTALLED (or put Node on PATH)" >&2
+  exit 127
 fi
 exec "\${node_bin:-node}" "$INSTALLED/cli/lib/bin/bgagent.js" "$@"
 `;
@@ -108,13 +119,20 @@ function installedCheckout(content: string): string | undefined {
 const DIRECTORY = Symbol('directory');
 
 /**
+ * What is at the target path: undefined for nothing (write without --force), DIRECTORY,
+ * null for something that is not a readable regular file (needs --force), else the content.
+ * Compare with `=== undefined` / `=== null`: an empty file's content is falsy too.
+ */
+type Existing = string | null | typeof DIRECTORY | undefined;
+
+/**
  * What is at the target path: undefined when nothing is, DIRECTORY for a directory, null
  * when it is not a regular file (a symlink, even a dangling one) or cannot be read, else its
  * content. lstat, so a symlink is never followed: writing through one would overwrite what
  * it points to. An unreadable file is not this installer's (it writes 0755), and the rename
  * of --force replaces it all the same.
  */
-function readExisting(target: string): string | null | typeof DIRECTORY | undefined {
+function readExisting(target: string): Existing {
   let stat: fs.Stats;
   try {
     stat = fs.lstatSync(target);
@@ -139,9 +157,20 @@ type Plan =
   | { readonly action: 'keep'; readonly ours: boolean; readonly reason: string }
   | { readonly action: 'refuse'; readonly reason: string };
 
+/** True only when the checkout is not there: one that cannot be read (EACCES) is not called gone. */
+function isGone(checkout: string): boolean {
+  try {
+    fs.statSync(path.join(checkout, 'cli', 'package.json'));
+    return false;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ENOTDIR';
+  }
+}
+
 /** What to do with what is already at the target path. `force` wins over `keepExisting`. */
 function planInstall(
-  existing: string | null | typeof DIRECTORY | undefined,
+  existing: Existing,
   checkout: string,
   options: { readonly force: boolean; readonly keepExisting: boolean; readonly executable: boolean },
 ): Plan {
@@ -154,7 +183,7 @@ function planInstall(
   }
   const other = existing === null ? undefined : installedCheckout(existing);
   if (other === checkout) return { action: 'write', reason: 'updated' };
-  const gone = other !== undefined && !fs.existsSync(path.join(other, 'cli', 'package.json'));
+  const gone = other !== undefined && isGone(other);
   const what =
     other === undefined
       ? 'a bgagent that this installer did not write'
@@ -176,15 +205,20 @@ function writeAtomic(binDir: string, target: string, content: string): void {
   const fd = fs.openSync(tmp, flags, 0o700);
   try {
     try {
-      fs.writeSync(fd, content);
+      // writeFileSync on a descriptor loops until all is written; writeSync may write less.
+      fs.writeFileSync(fd, content);
       fs.fchmodSync(fd, 0o755);
     } finally {
       fs.closeSync(fd);
     }
     fs.renameSync(tmp, target);
   } catch (err) {
-    // Never leave an executable temporary file behind.
-    fs.rmSync(tmp, { force: true });
+    // Never leave an executable temporary file behind, and report the first error, not this one's.
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // The original error says what went wrong.
+    }
     throw err;
   }
 }
@@ -214,7 +248,8 @@ function sameFile(a: string, b: string): boolean {
 
 /**
  * True when `checkout` is a linked worktree: its `.git` is a file (`gitdir: …`) where a main
- * checkout's is a directory. `mise run install` runs in every new worktree, often a throwaway
+ * checkout's is a directory. A submodule's, or a clone's made with --separate-git-dir, is a file
+ * too, and is treated the same: `mise run install` does not pin the command to it. `mise run install` runs in every new worktree, often a throwaway
  * issue worktree or a fork's PR under review: the command must not get pinned to one of
  * those. Read from the file system, so a missing or broken git cannot make a worktree look
  * like a main checkout. Outside git (a tarball), false.
@@ -222,6 +257,10 @@ function sameFile(a: string, b: string): boolean {
 function isLinkedWorktree(checkout: string): boolean {
   const dotGit = path.join(checkout, '.git');
   return fs.existsSync(dotGit) && fs.lstatSync(dotGit).isFile();
+}
+
+function hasControlCharacter(value: string): boolean {
+  return [...value].some(c => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f);
 }
 
 function main(argv: readonly string[], env: NodeJS.ProcessEnv): number {
@@ -232,30 +271,41 @@ function main(argv: readonly string[], env: NodeJS.ProcessEnv): number {
     console.error(`install-cli-shim: unknown argument ${unknown.join(' ')} (use --force or --keep-existing)`);
     return 2;
   }
+  // `mise run install`: lenient (exit 0 over anything but a bug in this script) and cautious.
+  // --force wins over --keep-existing, here and at every exit below.
   const automatic = keepExisting && !force;
+  const failed = automatic ? 0 : 1;
   if (automatic && env.CI && env.CI !== 'false' && env.CI !== '0') {
     console.log('bgagent: CI is set; not writing the bgagent command (run `mise run bgagent:install` to write it).');
     return 0;
   }
   const checkout = fs.realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
   // A control character (a newline, say) would break reading the path back from the script.
-  if ([...checkout].some(c => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f)) {
+  if (hasControlCharacter(checkout)) {
     console.error('bgagent: the checkout path contains a control character; move the checkout and run this again.');
-    return keepExisting ? 0 : 1;
+    return failed;
   }
   if (automatic && isLinkedWorktree(checkout)) {
     console.log(
-      'bgagent: this is a linked worktree; not writing the bgagent command. Run ' +
+      'bgagent: this is a linked worktree (its .git is a file); not writing the bgagent command. Run ' +
         '`mise run bgagent:install --force` from its repo root to make bgagent run this worktree.',
     );
     return 0;
   }
-  // Absolute: a relative directory would be written relative to wherever mise ran this,
-  // and would make a PATH entry that changes meaning with the working directory.
-  const binDir = path.resolve(env.BGAGENT_BIN_DIR || path.join(os.homedir(), '.local', 'bin'));
-  const target = path.join(binDir, 'bgagent');
+  if (env.BGAGENT_BIN_DIR && (hasControlCharacter(env.BGAGENT_BIN_DIR) || env.BGAGENT_BIN_DIR.includes(path.delimiter))) {
+    // Either would garble the PATH line printed below.
+    console.error(`bgagent: BGAGENT_BIN_DIR holds a control character or a '${path.delimiter}'; set it to a plain directory.`);
+    return failed;
+  }
 
+  let binDir: string;
+  let target: string;
   try {
+    // Absolute: a relative directory would be written relative to wherever mise ran this,
+    // and would make a PATH entry that changes meaning with the working directory. Inside
+    // the try: without HOME, os.homedir() reads the passwd entry, and throws without one.
+    binDir = path.resolve(env.BGAGENT_BIN_DIR || path.join(os.homedir(), '.local', 'bin'));
+    target = path.join(binDir, 'bgagent');
     const existing = readExisting(target);
     const executable = (() => {
       try {
@@ -269,7 +319,7 @@ function main(argv: readonly string[], env: NodeJS.ProcessEnv): number {
     if (plan.action === 'refuse') {
       console.error(`bgagent: not writing ${target}: ${plan.reason}.`);
       // During `mise run install` a missing command is not worth failing the install over.
-      return keepExisting ? 0 : 1;
+      return failed;
     }
     if (plan.action === 'write') {
       fs.mkdirSync(binDir, { recursive: true });
@@ -286,7 +336,7 @@ function main(argv: readonly string[], env: NodeJS.ProcessEnv): number {
         '`mise run bgagent:install` from the repo root, or run `node cli/lib/bin/bgagent.js` there.',
     );
     // During `mise run install` a missing command is not worth failing the install over.
-    return keepExisting ? 0 : 1;
+    return failed;
   }
   const first = firstOnPath(env.PATH);
   if (first === undefined) {

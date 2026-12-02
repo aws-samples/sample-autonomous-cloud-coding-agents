@@ -22,9 +22,15 @@ import * as os from 'os';
 import * as path from 'path';
 import { cliVersion } from '../src/version';
 
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+
 /** A throwaway cli/ with lib/build-info.json and package.json; returns the two paths. */
 function cliDir(contents: { packageJson?: string; buildInfo?: string }): { buildInfo: string; packageJson: string } {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bgagent-version-'));
+  roots.push(root);
   fs.mkdirSync(path.join(root, 'lib'));
   const files = { buildInfo: path.join(root, 'lib', 'build-info.json'), packageJson: path.join(root, 'package.json') };
   if (contents.packageJson !== undefined) fs.writeFileSync(files.packageJson, contents.packageJson);
@@ -64,9 +70,10 @@ describe('cliVersion (#913)', () => {
   });
 
   test('by default reads the CLI package.json beside the compiled directory', () => {
-    // Under ts-jest the module runs from src/, whose sibling is the same package.json as lib/'s.
+    // Under ts-jest the module runs from src/, whose sibling is the same package.json as lib/'s,
+    // and src/ holds no build-info.json: the version alone, exactly.
     const { version } = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf-8'));
-    expect(cliVersion().startsWith(version)).toBe(true);
+    expect(cliVersion()).toBe(version);
   });
 });
 

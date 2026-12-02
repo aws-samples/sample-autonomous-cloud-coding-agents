@@ -87,7 +87,6 @@ Recommend appropriate limits based on task complexity:
 
 **Via CLI (preferred):**
 ```bash
-# From the repo root
 bgagent submit \
   --repo owner/repo \
   --issue 42 \

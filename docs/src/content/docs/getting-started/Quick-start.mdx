@@ -61,9 +61,9 @@ mise run build
 
 :::note[ABCA CLI commands in this guide]
 
-The ABCA CLI is not published to npm; it runs from your checkout. `mise run install` (Step 1) writes the `bgagent` command, which runs the CLI that `mise run build` compiled, so the **ABCA CLI** tabs below call `bgagent <command> …` from any directory.
+The ABCA CLI is not published to npm; it runs from your checkout. `mise run install` (Step 1) writes the `bgagent` command, which runs the CLI that `mise run build` compiled, so the **ABCA CLI** tabs below call `bgagent <command> …` from any directory, except `bgagent setup`: it deploys the checkout you run it in, so run it from the repo root.
 
-- If `bgagent` is not found, add the `export PATH=…` line that `mise run install` printed to your shell profile and open a new shell. If `mise run install` printed nothing about `bgagent`, run `mise run bgagent:install` from the repo root.
+- If `bgagent` is not found, add the `export PATH=…` line that `mise run install` printed to your shell profile and open a new shell. If `mise run install` said it left another `bgagent` in place, or that this is a linked worktree, run `mise run bgagent:install --force` from the repo root to make `bgagent` run this checkout.
 - If it says the CLI is not built, run `mise //cli:compile` in the checkout the message names.
 - If an older guide had you add `alias bgagent=…` to your shell profile, remove it: the alias would run instead of the command.
 - Without the command, `node cli/lib/bin/bgagent.js <command> …` from the repo root does the same.
@@ -125,6 +125,8 @@ Fine-grained tokens only work for repos you own (or orgs that have opted in). If
 ## Step 3 - Deploy
 
 `bgagent setup` deploys the platform: API Gateway, Lambda functions (orchestrator, task CRUD, webhooks), DynamoDB tables, AgentCore Runtime, VPC with network isolation, Cognito user pool, and CloudWatch dashboards. Docker (or Finch) must be running, because the deploy builds the agent image locally.
+
+From the root of your ABCA checkout:
 
 ```bash
 REGION=us-east-1  # your deployment region

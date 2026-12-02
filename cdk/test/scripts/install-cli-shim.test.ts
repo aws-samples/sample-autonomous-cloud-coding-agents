@@ -21,12 +21,13 @@
  * Tests for `scripts/install-cli-shim.ts`, which writes the `bgagent` command (#913),
  * and for the sh script it writes.
  *
- * HOW: the installer is copied into throwaway ABCA checkouts (marker files plus a
- * stand-in `cli/lib/bin/bgagent.js` that prints what it was run with, including its
- * working directory) and spawned with `BGAGENT_BIN_DIR` and `HOME` in temp
- * directories, so nothing touches `~/.local/bin`. The written script then runs under
- * `sh` with a PATH that holds only links to node and git, so no `mise` is on it except a
- * stand-in placed on purpose: the script needs nothing else (the rest are sh builtins).
+ * HOW: the installer is copied into throwaway ABCA checkouts (a `cli/package.json`, which
+ * is how the installer tells a pinned checkout still exists, plus a stand-in
+ * `cli/lib/bin/bgagent.js` that prints what it was run with, including its working
+ * directory) and spawned with `BGAGENT_BIN_DIR` and `HOME` in temp directories, so nothing
+ * touches `~/.local/bin`. The written script then runs under `sh` with a PATH that holds
+ * only a link to node, so no `mise` is on it except a stand-in placed on purpose: the
+ * script needs nothing else (the rest are sh builtins).
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -37,7 +38,6 @@ import * as path from 'node:path';
 const REPO_ROOT = path.resolve(__dirname, '../../..');
 const SCRIPT_REL = 'scripts/install-cli-shim.ts';
 const TIMEOUT_MS = 20_000;
-const GIT = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf-8' }).trim();
 /**
  * The environment without any GIT_* variable. Under a git hook (the pre-push hook runs this
  * suite), GIT_DIR and friends point at the developer's repository: inherited, the fixture's
@@ -60,11 +60,10 @@ let tmp: string;
 let basePath: string;
 beforeEach(() => {
   tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'abca-cli-shim-')));
-  // Only node and git: a mise installed beside either is not on PATH.
+  // Only node: a mise installed beside it is not on PATH.
   const tools = path.join(tmp, 'tools');
   fs.mkdirSync(tools);
   fs.symlinkSync(process.execPath, path.join(tools, 'node'));
-  fs.symlinkSync(GIT, path.join(tools, 'git'));
   basePath = tools;
 });
 afterEach(() => {
@@ -76,7 +75,6 @@ function checkout(name: string, { built = true } = {}): string {
   const root = path.join(tmp, name);
   const files: Record<string, string> = {
     'cli/package.json': '{"name":"@abca/cli"}\n',
-    'contracts/deployment-capabilities.json': '{}\n',
     [SCRIPT_REL]: fs.readFileSync(path.join(REPO_ROOT, SCRIPT_REL), 'utf-8'),
   };
   if (built) files['cli/lib/bin/bgagent.js'] = FAKE_CLI;
@@ -298,22 +296,27 @@ describe('installer', () => {
     const lenient = install(a, ['--keep-existing']);
     expect(lenient.status).toBe(0);
     expect(lenient.out).toContain('it is a directory');
+    // --force wins over --keep-existing: an explicit install that did nothing fails.
+    expect(install(a, ['--keep-existing', '--force']).status).toBe(1);
     expect(fs.lstatSync(shimPath()).isDirectory()).toBe(true);
   });
 
-  test('--force replaces a bgagent it cannot read', () => {
-    if (process.getuid?.() === 0) return; // root reads a mode-000 file
-    const a = checkout('a');
-    fs.mkdirSync(binDir(), { recursive: true });
-    fs.writeFileSync(shimPath(), '#!/bin/sh\necho someone else\n');
-    fs.chmodSync(shimPath(), 0o000);
+  // Root reads a mode-000 file, so there is nothing to check as root: the test is only
+  // defined for other users (CI's runner is one), never one that passes without checking.
+  if (process.getuid?.() !== 0) {
+    test('--force replaces a bgagent it cannot read', () => {
+      const a = checkout('a');
+      fs.mkdirSync(binDir(), { recursive: true });
+      fs.writeFileSync(shimPath(), '#!/bin/sh\necho someone else\n');
+      fs.chmodSync(shimPath(), 0o000);
 
-    const refused = install(a);
-    expect(refused.status).toBe(1);
-    expect(refused.out).toContain('a bgagent that this installer did not write');
-    expect(install(a, ['--force']).status).toBe(0);
-    expect(content()).toContain(`INSTALLED='${a}'`);
-  });
+      const refused = install(a);
+      expect(refused.status).toBe(1);
+      expect(refused.out).toContain('a bgagent that this installer did not write');
+      expect(install(a, ['--force']).status).toBe(0);
+      expect(content()).toContain(`INSTALLED='${a}'`);
+    });
+  }
 
   test('a symlink at the target is kept by mise run install, and not followed', () => {
     const a = checkout('a');
@@ -350,7 +353,20 @@ describe('installer', () => {
     const r = install(odd);
     expect(r.status).toBe(1);
     expect(r.out).toContain('control character');
+    expect(install(odd, ['--keep-existing']).status).toBe(0);
+    expect(install(odd, ['--keep-existing', '--force']).status).toBe(1);
     expect(fs.existsSync(shimPath())).toBe(false);
+  });
+
+  test('refuses a BGAGENT_BIN_DIR that would garble the PATH line', () => {
+    const a = checkout('a');
+    for (const dir of [`${tmp}/a${path.delimiter}b`, `${tmp}/a\u001b[31mb`]) {
+      const r = install(a, [], { BGAGENT_BIN_DIR: dir });
+      expect(r.status).toBe(1);
+      expect(r.out).toContain('BGAGENT_BIN_DIR holds a control character');
+      expect(install(a, ['--keep-existing'], { BGAGENT_BIN_DIR: dir }).status).toBe(0);
+      expect(fs.existsSync(path.join(dir, 'bgagent'))).toBe(false);
+    }
   });
 
   test('a write that fails fails the task, except during mise run install', () => {
@@ -425,11 +441,14 @@ describe('installer', () => {
 
     const r = install(a, [], {}, path.join(link, SCRIPT_REL));
     expect(r.status).toBe(0);
-    expect(fs.existsSync(shimPath())).toBe(true);
+    // The real path, not the link: installs through either are the same checkout.
+    expect(content()).toContain(`INSTALLED='${a}'`);
+    expect(install(a).out).toContain('already installed');
   });
 
-  test('rejects an unknown argument', () => {
+  test('rejects an unknown argument, and writes nothing', () => {
     expect(install(checkout('a'), ['--frce']).status).toBe(2);
+    expect(fs.existsSync(shimPath())).toBe(false);
   });
 });
 
@@ -447,6 +466,16 @@ describe('the bgagent command', () => {
     expect(r.ran.cwd).toBe(elsewhere);
     expect(r.ran.args).toEqual(['submit', '--attachment', 'shot.png']);
     expect(r.stderr).toBe('');
+  });
+
+  test('passes every argument through unchanged: spaces, empty ones, quotes and $(…)', () => {
+    const a = checkout('a');
+    install(a);
+    const args = ['submit', '--task', 'fix the login bug', '', "it's $(touch pwned) `id` \"x\""];
+
+    const r = runShim(tmp, args);
+    expect(r.ran.args).toEqual(args);
+    expect(fs.existsSync(path.join(tmp, 'pwned'))).toBe(false);
   });
 
   test('never runs code from the checkout or directory it is run in', () => {
@@ -489,7 +518,7 @@ describe('the bgagent command', () => {
     expect(runShim(tmp).ran.invokedAs).toBe('bgagent');
   });
 
-  test('uses the node mise resolves in the checkout, without changing directory', () => {
+  test('uses the node mise resolves in the checkout, and keeps the caller\'s directory', () => {
     const a = checkout('a');
     install(a);
     const fakeBin = path.join(tmp, 'fake-mise');
@@ -498,8 +527,9 @@ describe('the bgagent command', () => {
     const pinnedNode = path.join(fakeBin, 'pinned-node');
     fs.writeFileSync(pinnedNode, `#!/bin/sh\n: > "${tmp}/pinned-node-ran"\nexec "${process.execPath}" "$@"\n`);
     fs.chmodSync(pinnedNode, 0o755);
-    // `mise which node` run in the installed checkout: records where it ran, answers that node.
-    fs.writeFileSync(path.join(fakeBin, 'mise'), `#!/bin/sh\necho "$PWD $*" > "${tmp}/mise-args"\necho "${pinnedNode}"\n`);
+    // `mise which node` run in the installed checkout: records where it ran, and answers that
+    // node after a notice, as mise may print one first.
+    fs.writeFileSync(path.join(fakeBin, 'mise'), `#!/bin/sh\necho "$PWD $*" > "${tmp}/mise-args"\necho "mise WARN a notice"\necho "${pinnedNode}"\n`);
     fs.chmodSync(path.join(fakeBin, 'mise'), 0o755);
     const elsewhere = path.join(tmp, 'elsewhere');
     fs.mkdirSync(elsewhere);
@@ -522,8 +552,35 @@ describe('the bgagent command', () => {
     const r = runShim(tmp, [], { PATH: `${fakeBin}${path.delimiter}${basePath}` });
     expect(r.status).toBe(0);
     expect(r.ran.file).toBe(path.join(a, 'cli/lib/bin/bgagent.js'));
-    // Not silently: the node on PATH may be outside the CLI's engines.
-    expect(r.stderr).toContain(`mise has no Node for ${a}`);
+    // Not silently: the node on PATH may be outside the CLI's engines. With mise's reason.
+    expect(r.stderr).toContain(`mise has no Node for ${a} (mise ERROR node is not active)`);
+  });
+
+  test('falls back with a notice when mise answers nothing usable', () => {
+    const a = checkout('a');
+    install(a);
+    const fakeBin = path.join(tmp, 'fake-mise');
+    fs.mkdirSync(fakeBin);
+    for (const answer of ['', `${tmp}/no-such-node`]) {
+      fs.writeFileSync(path.join(fakeBin, 'mise'), `#!/bin/sh\nprintf '%s' '${answer}'\n`);
+      fs.chmodSync(path.join(fakeBin, 'mise'), 0o755);
+
+      const r = runShim(tmp, [], { PATH: `${fakeBin}${path.delimiter}${basePath}` });
+      expect(r.status).toBe(0);
+      expect(r.ran.file).toBe(path.join(a, 'cli/lib/bin/bgagent.js'));
+      expect(r.stderr).toContain(`mise has no Node for ${a}`);
+    }
+  });
+
+  test('says no Node was found when there is neither mise nor node, exit 127', () => {
+    const a = checkout('a');
+    install(a);
+    const empty = path.join(tmp, 'empty-bin');
+    fs.mkdirSync(empty);
+
+    const r = runShim(tmp, [], { PATH: empty });
+    expect(r.status).toBe(127);
+    expect(r.stderr).toContain('bgagent: no Node found');
   });
 
   test('quotes a checkout path with spaces and quotes', () => {
