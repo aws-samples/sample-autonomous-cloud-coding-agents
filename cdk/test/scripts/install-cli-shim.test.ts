@@ -224,6 +224,32 @@ describe('installer', () => {
     expect(content()).toContain(`INSTALLED='${fs.realpathSync(wt)}'`);
   });
 
+  test('a submodule or a --separate-git-dir clone is a checkout of its own; an unreadable .git file is not', () => {
+    // Their .git is a file too, but its gitdir is no worktree: mise run install may pin them.
+    const sub = checkout('sub');
+    fs.writeFileSync(path.join(sub, '.git'), 'gitdir: ../.git/modules/sub\n');
+    expect(install(sub, ['--keep-existing']).out).toContain('installed');
+    expect(content()).toContain(`INSTALLED='${sub}'`);
+    fs.rmSync(shimPath());
+
+    const separate = checkout('separate');
+    execFileSync('git', ['init', '-q', '--separate-git-dir', path.join(tmp, 'separate.git')], {
+      cwd: separate,
+      env: { ...ENV_WITHOUT_GIT, ...GIT_ENV },
+    });
+    expect(fs.lstatSync(path.join(separate, '.git')).isFile()).toBe(true);
+    expect(install(separate, ['--keep-existing']).out).toContain('installed');
+    fs.rmSync(shimPath());
+
+    // In doubt, nothing is pinned.
+    const odd = checkout('odd');
+    fs.writeFileSync(path.join(odd, '.git'), 'not a gitdir line\n');
+    const skipped = install(odd, ['--keep-existing']);
+    expect(skipped.status).toBe(0);
+    expect(skipped.out).toContain('linked worktree');
+    expect(fs.existsSync(shimPath())).toBe(false);
+  });
+
   test('updates an older bgagent of the same checkout without --force', () => {
     const a = checkout('a');
     install(a);
@@ -492,6 +518,27 @@ describe('the bgagent command', () => {
     }
     expect(fs.existsSync(path.join(tmp, 'pwned'))).toBe(false);
   });
+
+  // The fixtures belong to the user running the tests: as root, every file is root's, and a
+  // root-owned stand-in proves nothing. Only defined for other users (CI's runner is one).
+  if (process.getuid?.() !== 0) {
+    test('refuses a checkout or CLI that is no longer the installing user\'s, exit 126', () => {
+      // A checkout deleted from a shared directory and created again by someone else: here
+      // the entry point resolves to a file root owns.
+      const a = checkout('a');
+      install(a);
+      expect(content()).toContain('[ ! -O "$INSTALLED" ]');
+      const entry = path.join(a, 'cli/lib/bin/bgagent.js');
+      fs.rmSync(entry);
+      fs.symlinkSync('/etc/hosts', entry);
+      expect(fs.statSync(entry).uid).toBe(0);
+
+      const r = runShim(tmp);
+      expect(r.status).toBe(126);
+      expect(r.stderr).toContain(`bgagent: ${a} or its CLI is not owned by you; not running it`);
+      expect(r.ran).toBeUndefined();
+    });
+  }
 
   test('says the installed checkout is gone, exit 127', () => {
     const a = checkout('a');

@@ -64,8 +64,24 @@ function shQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-/** The `bgagent` script for a checkout installed at `checkout`. */
-function renderShim(checkout: string): string {
+/**
+ * The `bgagent` script for a checkout installed at `checkout`. With `checkOwner` (the
+ * installing user owned the checkout), it refuses to run a checkout or CLI entry point that
+ * user no longer owns: a checkout deleted from a shared directory such as `/tmp` and created
+ * again there by another user would otherwise run their code with this user's credentials.
+ * Without it (a checkout another user owns, as in a root container on a bind mount, or no
+ * uids on this platform) the script does not check.
+ */
+function renderShim(checkout: string, { checkOwner }: { readonly checkOwner: boolean }): string {
+  const ownerCheck = checkOwner
+    ? `# Installed from a checkout you owned: never run one that is not yours now (deleted and created
+# again by another user, under a shared directory such as /tmp).
+if [ ! -O "$INSTALLED" ] || [ ! -O "$INSTALLED/cli/lib/bin/bgagent.js" ]; then
+  echo "bgagent: $INSTALLED or its CLI is not owned by you; not running it. Run \\\`mise run bgagent:install --force\\\` from the repo root of your checkout" >&2
+  exit 126
+fi
+`
+    : '';
   return `#!/bin/sh
 ${SHIM_MARKER} \`mise run bgagent:install --force\` from another checkout makes it run that one.
 INSTALLED=${shQuote(checkout)}
@@ -78,7 +94,7 @@ if [ ! -f "$INSTALLED/cli/lib/bin/bgagent.js" ]; then
   echo "bgagent: the CLI in $INSTALLED is not built; run: mise //cli:compile (in $INSTALLED)" >&2
   exit 127
 fi
-# setup prints its next steps the way the CLI was launched (cliInvocation).
+${ownerCheck}# setup prints its next steps the way the CLI was launched (cliInvocation).
 BGAGENT_INVOKED_AS=bgagent
 export BGAGENT_INVOKED_AS
 # The Node that checkout pins, found in a subshell: the caller's working directory stays,
@@ -172,11 +188,12 @@ function isGone(checkout: string): boolean {
 function planInstall(
   existing: Existing,
   checkout: string,
+  shim: string,
   options: { readonly force: boolean; readonly keepExisting: boolean; readonly executable: boolean },
 ): Plan {
   if (existing === undefined) return { action: 'write', reason: 'installed' };
   if (existing === DIRECTORY) return { action: 'refuse', reason: 'it is a directory; remove it first' };
-  if (existing === renderShim(checkout)) {
+  if (existing === shim) {
     return options.executable
       ? { action: 'keep', ours: true, reason: 'already installed' }
       : { action: 'write', reason: 'restored its execute permission' };
@@ -247,16 +264,27 @@ function sameFile(a: string, b: string): boolean {
 }
 
 /**
- * True when `checkout` is a linked worktree: its `.git` is a file (`gitdir: …`) where a main
- * checkout's is a directory. A submodule's, or a clone's made with --separate-git-dir, is a file
- * too, and is treated the same: `mise run install` does not pin the command to it. `mise run install` runs in every new worktree, often a throwaway
- * issue worktree or a fork's PR under review: the command must not get pinned to one of
- * those. Read from the file system, so a missing or broken git cannot make a worktree look
- * like a main checkout. Outside git (a tarball), false.
+ * True when `checkout` is a linked worktree. `mise run install` runs in every new worktree,
+ * often a throwaway issue worktree or a fork's PR under review: the command must not get
+ * pinned to one of those. Read from the file system, so a missing or broken git cannot make
+ * a worktree look like a main checkout:
+ * - `.git` a directory (a main checkout), or none (a tarball): false.
+ * - `.git` a file whose `gitdir:` is `<common dir>/worktrees/<name>`: true.
+ * - `.git` a file with another `gitdir:` (a submodule's `.git/modules/<name>`, a clone made
+ *   with --separate-git-dir): false, a checkout of its own.
+ * - `.git` a file that cannot be read or holds no `gitdir:`: true, so in doubt nothing is pinned.
  */
 function isLinkedWorktree(checkout: string): boolean {
   const dotGit = path.join(checkout, '.git');
-  return fs.existsSync(dotGit) && fs.lstatSync(dotGit).isFile();
+  if (!fs.existsSync(dotGit) || !fs.lstatSync(dotGit).isFile()) return false;
+  let content: string;
+  try {
+    content = fs.readFileSync(dotGit, 'utf-8');
+  } catch {
+    return true;
+  }
+  const gitdir = /^gitdir:[ \t]*(.+?)[ \t]*$/m.exec(content)?.[1];
+  return gitdir === undefined || /[\\/]worktrees[\\/][^\\/]+[\\/]?$/.test(gitdir);
 }
 
 function hasControlCharacter(value: string): boolean {
@@ -287,7 +315,7 @@ function main(argv: readonly string[], env: NodeJS.ProcessEnv): number {
   }
   if (automatic && isLinkedWorktree(checkout)) {
     console.log(
-      'bgagent: this is a linked worktree (its .git is a file); not writing the bgagent command. Run ' +
+      'bgagent: this is a linked worktree; not writing the bgagent command. Run ' +
         '`mise run bgagent:install --force` from its repo root to make bgagent run this worktree.',
     );
     return 0;
@@ -315,7 +343,9 @@ function main(argv: readonly string[], env: NodeJS.ProcessEnv): number {
         return false;
       }
     })();
-    const plan = planInstall(existing, checkout, { force, keepExisting, executable });
+    const uid = process.getuid?.();
+    const shim = renderShim(checkout, { checkOwner: uid !== undefined && fs.statSync(checkout).uid === uid });
+    const plan = planInstall(existing, checkout, shim, { force, keepExisting, executable });
     if (plan.action === 'refuse') {
       console.error(`bgagent: not writing ${target}: ${plan.reason}.`);
       // During `mise run install` a missing command is not worth failing the install over.
@@ -323,7 +353,7 @@ function main(argv: readonly string[], env: NodeJS.ProcessEnv): number {
     }
     if (plan.action === 'write') {
       fs.mkdirSync(binDir, { recursive: true });
-      writeAtomic(binDir, target, renderShim(checkout));
+      writeAtomic(binDir, target, shim);
     }
     console.log(`bgagent: ${target}: ${plan.reason}.`);
     // A kept command is another checkout's or not this installer's: no PATH advice for it.
