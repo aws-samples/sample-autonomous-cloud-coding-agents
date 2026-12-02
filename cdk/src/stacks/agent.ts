@@ -94,7 +94,7 @@ import { TraceArtifactsBucket } from '../constructs/trace-artifacts-bucket';
 import { UserConcurrencyTable } from '../constructs/user-concurrency-table';
 import { WebhookTable } from '../constructs/webhook-table';
 import { assertCapabilitiesAvailable } from '../deployment/capabilities';
-import { channelOauthSecretPatterns, DeploymentFeatures, enabledFeatures, resolveDeploymentFeatures } from '../deployment/features';
+import { channelOauthSecretPatterns, DeploymentFeatures, enabledFeatures, resolveAccountLoggingOwner, resolveDeploymentFeatures } from '../deployment/features';
 import { resolveComputeBackends } from '../handlers/shared/compute-backend';
 import { WEBHOOK_METRIC_NAMESPACE, WEBHOOK_SCREENING_FAILED_METRIC } from '../handlers/shared/webhook-screening-metric';
 
@@ -263,6 +263,13 @@ export interface AgentStackProps extends StackProps {
    * topology, so a profile file never leaks into direct construction.
    */
   readonly features?: DeploymentFeatures;
+  /**
+   * Whether this deployment owns the account-level logging settings of its
+   * account and Region: Bedrock model invocation logging and the API Gateway
+   * CloudWatch role (#1085). `main.ts` resolves the profile; omitted, only the
+   * `accountLoggingOwner` context switch applies, and the default is true.
+   */
+  readonly accountLoggingOwner?: boolean;
 }
 
 /**
@@ -298,6 +305,149 @@ function linearAgentSessionsProps(
   };
 }
 
+/**
+ * Whether this deployment owns the account-level logging settings, and the
+ * `cloudWatchRole` its REST APIs pass on. The value is undefined for the owner,
+ * so the RestApi default is what deployments have always had.
+ */
+function resolveAccountLogging(
+  fromProps: boolean | undefined,
+  node: Construct['node'],
+): { readonly owner: boolean; readonly apiGatewayCloudWatchRole: false | undefined } {
+  const owner = fromProps ?? resolveAccountLoggingOwner(node);
+  return { owner, apiGatewayCloudWatchRole: owner ? undefined : false };
+}
+
+/** Construct id of the singleton Lambda that the `AwsCustomResource`s of a stack share. */
+const CUSTOM_RESOURCE_PROVIDER_ID = 'AWS679f53fac002430cb0da5b7982bd2287';
+
+/**
+ * Bedrock model invocation logging. The setting is account-level: one per
+ * account and Region, so the stack that owns it (`accountLoggingOwner`) creates
+ * the log group, the role and the configuration call (#1085).
+ *
+ * The scope is the stack, so the logical ids of existing deployments stay as they were.
+ */
+function addModelInvocationLogging(scope: Stack): void {
+  const invocationLogGroup = new logs.LogGroup(scope, 'ModelInvocationLogGroup', {
+    logGroupName: `/aws/bedrock/model-invocation-logs/${scope.stackName}`,
+    retention: logs.RetentionDays.THREE_MONTHS,
+    removalPolicy: RemovalPolicy.DESTROY,
+  });
+
+  const bedrockLoggingRole = new iam.Role(scope, 'BedrockLoggingRole', {
+    assumedBy: new iam.ServicePrincipal('bedrock.amazonaws.com'),
+  });
+  invocationLogGroup.grantWrite(bedrockLoggingRole);
+
+  // Bedrock model invocation logging is a non-critical observability feature.
+  // ignoreErrorCodesMatching prevents a Bedrock API error from rolling back
+  // the entire stack deployment.
+  const invocationLogging = new cr.AwsCustomResource(scope, 'ModelInvocationLogging', {
+    onCreate: {
+      service: 'Bedrock',
+      action: 'putModelInvocationLoggingConfiguration',
+      parameters: {
+        loggingConfig: {
+          cloudWatchConfig: {
+            logGroupName: invocationLogGroup.logGroupName,
+            roleArn: bedrockLoggingRole.roleArn,
+            // largeDataDeliveryS3Config is OPTIONAL and intentionally omitted:
+            // it only governs S3 delivery of oversized payloads, which this
+            // stack does not use (text logs go to CloudWatch). Sending it with
+            // an empty bucketName fails client-side validation
+            // ("valid min length: 3") — and because the errors below are
+            // swallowed and onUpdate never re-fires (static props), that
+            // failure silently leaves model-invocation logging DISABLED, which
+            // in turn means Bedrock records no requestMetadata — the input
+            // per-task cost attribution depends on.
+          },
+          textDataDeliveryEnabled: true,
+          imageDataDeliveryEnabled: false,
+          embeddingDataDeliveryEnabled: false,
+        },
+      },
+      physicalResourceId: cr.PhysicalResourceId.of('bedrock-invocation-logging'),
+      // Scope the ignore to genuine service-side errors (e.g. a concurrent
+      // account-level change). Do NOT use '.*' — that also hides client-side
+      // ValidationExceptions like the empty-bucket bug above, turning a
+      // deploy-time misconfiguration into silently-absent logging.
+      ignoreErrorCodesMatching: 'ThrottlingException|ServiceUnavailableException|InternalServerException',
+    },
+    // onUpdate re-applies the same config to handle drift (e.g., if another
+    // stack or manual action changed the account-level logging config).
+    onUpdate: {
+      service: 'Bedrock',
+      action: 'putModelInvocationLoggingConfiguration',
+      parameters: {
+        loggingConfig: {
+          cloudWatchConfig: {
+            logGroupName: invocationLogGroup.logGroupName,
+            roleArn: bedrockLoggingRole.roleArn,
+          },
+          textDataDeliveryEnabled: true,
+          imageDataDeliveryEnabled: false,
+          embeddingDataDeliveryEnabled: false,
+        },
+      },
+      physicalResourceId: cr.PhysicalResourceId.of('bedrock-invocation-logging'),
+      ignoreErrorCodesMatching: 'ThrottlingException|ServiceUnavailableException|InternalServerException',
+    },
+    // onDelete intentionally omitted — model invocation logging is account-level;
+    // deleting one stack should not disable logging that another stack relies on.
+    policy: cr.AwsCustomResourcePolicy.fromStatements([
+      new iam.PolicyStatement({
+        actions: [
+          'bedrock:PutModelInvocationLoggingConfiguration',
+          'bedrock:DeleteModelInvocationLoggingConfiguration',
+        ],
+        resources: ['*'],
+      }),
+      // PutModelInvocationLoggingConfiguration hands bedrockLoggingRole to the
+      // Bedrock service (so Bedrock can write to the log group), which requires
+      // the caller to hold iam:PassRole on that role. Scoped to the one role —
+      // not a wildcard. (Previously masked by the empty-bucket validation error
+      // that ignoreErrorCodesMatching: '.*' swallowed; now that the call
+      // actually reaches Bedrock, this is required.)
+      new iam.PolicyStatement({
+        actions: ['iam:PassRole'],
+        resources: [bedrockLoggingRole.roleArn],
+      }),
+    ]),
+  });
+
+  NagSuppressions.addResourceSuppressions(invocationLogging, [
+    {
+      id: 'AwsSolutions-IAM5',
+      reason: 'Bedrock model invocation logging configuration APIs are account-level and do not support resource-level permissions',
+    },
+  ], true);
+}
+
+/**
+ * The account-level logging settings a deployment configures. Call it after every
+ * other consumer of `AwsCustomResource` exists: with no Blueprint definitions or
+ * DNS, the model logging creates the shared provider, and a deployment that does
+ * not own the setting may have none.
+ */
+function addAccountLevelLogging(scope: Stack, owner: boolean): void {
+  if (owner) addModelInvocationLogging(scope);
+  if (!scope.node.tryFindChild(CUSTOM_RESOURCE_PROVIDER_ID)) return;
+  NagSuppressions.addResourceSuppressionsByPath(scope, [
+    `${scope.stackName}/${CUSTOM_RESOURCE_PROVIDER_ID}/ServiceRole/Resource`,
+    `${scope.stackName}/${CUSTOM_RESOURCE_PROVIDER_ID}/Resource`,
+  ], [
+    {
+      id: 'AwsSolutions-IAM4',
+      reason: 'AwsCustomResource singleton Lambda uses AWS managed AWSLambdaBasicExecutionRole — required by CDK custom-resources framework',
+    },
+    {
+      id: 'AwsSolutions-L1',
+      reason: 'AwsCustomResource singleton Lambda runtime is managed by the CDK custom-resources framework',
+    },
+  ]);
+}
+
 export class AgentStack extends Stack {
   /** The REST API and its Cognito user pool; the operator console stack signs users in against these. */
   public readonly taskApi: TaskApi;
@@ -320,6 +470,7 @@ export class AgentStack extends Stack {
     // The single feature selection every optional module below keys off (ADR-024).
     const features = props.features ?? resolveDeploymentFeatures(this.node);
     assertCapabilitiesAvailable(features, this.region);
+    const { owner: accountLoggingOwner, apiGatewayCloudWatchRole } = resolveAccountLogging(props.accountLoggingOwner, this.node);
     // Epic orchestration feedback is seeded only by Linear and Jira. The
     // orchestration table and live reconciler stay core: the reconciler also
     // owns the per-task budget rollup.
@@ -680,6 +831,8 @@ export class AgentStack extends Stack {
     // --- Task API (REST API + Cognito + Lambda handlers) ---
     const taskApi = this.taskApi = new TaskApi(this, 'TaskApi', {
       metricsLogGroup,
+      // A deployment that does not own the account's API Gateway logging role leaves it alone.
+      cloudWatchRole: apiGatewayCloudWatchRole,
       nudgeRateLimitPerMinute: NUDGE_RATE_LIMIT_PER_MINUTE,
       taskTable: taskTable.table,
       taskEventsTable: taskEventsTable.table,
@@ -720,6 +873,7 @@ export class AgentStack extends Stack {
       ? new RegistryApi(this, 'RegistryApi', {
         agentRegistryId: agentRegistry.registryId,
         userPool: taskApi.userPool,
+        cloudWatchRole: apiGatewayCloudWatchRole,
       })
       : undefined;
 
@@ -2323,116 +2477,8 @@ export class AgentStack extends Stack {
       });
     }
 
-    // --- Bedrock model invocation logging (account-level) ---
-    const invocationLogGroup = new logs.LogGroup(this, 'ModelInvocationLogGroup', {
-      logGroupName: `/aws/bedrock/model-invocation-logs/${this.stackName}`,
-      retention: logs.RetentionDays.THREE_MONTHS,
-      removalPolicy: RemovalPolicy.DESTROY,
-    });
-
-    const bedrockLoggingRole = new iam.Role(this, 'BedrockLoggingRole', {
-      assumedBy: new iam.ServicePrincipal('bedrock.amazonaws.com'),
-    });
-    invocationLogGroup.grantWrite(bedrockLoggingRole);
-
-    // Bedrock model invocation logging is a non-critical observability feature.
-    // ignoreErrorCodesMatching prevents a Bedrock API error from rolling back
-    // the entire stack deployment.
-    const invocationLogging = new cr.AwsCustomResource(this, 'ModelInvocationLogging', {
-      onCreate: {
-        service: 'Bedrock',
-        action: 'putModelInvocationLoggingConfiguration',
-        parameters: {
-          loggingConfig: {
-            cloudWatchConfig: {
-              logGroupName: invocationLogGroup.logGroupName,
-              roleArn: bedrockLoggingRole.roleArn,
-              // largeDataDeliveryS3Config is OPTIONAL and intentionally omitted:
-              // it only governs S3 delivery of oversized payloads, which this
-              // stack does not use (text logs go to CloudWatch). Sending it with
-              // an empty bucketName fails client-side validation
-              // ("valid min length: 3") — and because the errors below are
-              // swallowed and onUpdate never re-fires (static props), that
-              // failure silently leaves model-invocation logging DISABLED, which
-              // in turn means Bedrock records no requestMetadata — the input
-              // per-task cost attribution depends on.
-            },
-            textDataDeliveryEnabled: true,
-            imageDataDeliveryEnabled: false,
-            embeddingDataDeliveryEnabled: false,
-          },
-        },
-        physicalResourceId: cr.PhysicalResourceId.of('bedrock-invocation-logging'),
-        // Scope the ignore to genuine service-side errors (e.g. a concurrent
-        // account-level change). Do NOT use '.*' — that also hides client-side
-        // ValidationExceptions like the empty-bucket bug above, turning a
-        // deploy-time misconfiguration into silently-absent logging.
-        ignoreErrorCodesMatching: 'ThrottlingException|ServiceUnavailableException|InternalServerException',
-      },
-      // onUpdate re-applies the same config to handle drift (e.g., if another
-      // stack or manual action changed the account-level logging config).
-      onUpdate: {
-        service: 'Bedrock',
-        action: 'putModelInvocationLoggingConfiguration',
-        parameters: {
-          loggingConfig: {
-            cloudWatchConfig: {
-              logGroupName: invocationLogGroup.logGroupName,
-              roleArn: bedrockLoggingRole.roleArn,
-            },
-            textDataDeliveryEnabled: true,
-            imageDataDeliveryEnabled: false,
-            embeddingDataDeliveryEnabled: false,
-          },
-        },
-        physicalResourceId: cr.PhysicalResourceId.of('bedrock-invocation-logging'),
-        ignoreErrorCodesMatching: 'ThrottlingException|ServiceUnavailableException|InternalServerException',
-      },
-      // onDelete intentionally omitted — model invocation logging is account-level;
-      // deleting one stack should not disable logging that another stack relies on.
-      policy: cr.AwsCustomResourcePolicy.fromStatements([
-        new iam.PolicyStatement({
-          actions: [
-            'bedrock:PutModelInvocationLoggingConfiguration',
-            'bedrock:DeleteModelInvocationLoggingConfiguration',
-          ],
-          resources: ['*'],
-        }),
-        // PutModelInvocationLoggingConfiguration hands bedrockLoggingRole to the
-        // Bedrock service (so Bedrock can write to the log group), which requires
-        // the caller to hold iam:PassRole on that role. Scoped to the one role —
-        // not a wildcard. (Previously masked by the empty-bucket validation error
-        // that ignoreErrorCodesMatching: '.*' swallowed; now that the call
-        // actually reaches Bedrock, this is required.)
-        new iam.PolicyStatement({
-          actions: ['iam:PassRole'],
-          resources: [bedrockLoggingRole.roleArn],
-        }),
-      ]),
-    });
-
-    // Apply after all consumers exist: with no Blueprint definitions, DNS or
-    // model logging creates the shared AwsCustomResource provider instead.
-    NagSuppressions.addResourceSuppressionsByPath(this, [
-      `${this.stackName}/AWS679f53fac002430cb0da5b7982bd2287/ServiceRole/Resource`,
-      `${this.stackName}/AWS679f53fac002430cb0da5b7982bd2287/Resource`,
-    ], [
-      {
-        id: 'AwsSolutions-IAM4',
-        reason: 'AwsCustomResource singleton Lambda uses AWS managed AWSLambdaBasicExecutionRole — required by CDK custom-resources framework',
-      },
-      {
-        id: 'AwsSolutions-L1',
-        reason: 'AwsCustomResource singleton Lambda runtime is managed by the CDK custom-resources framework',
-      },
-    ]);
-
-    NagSuppressions.addResourceSuppressions(invocationLogging, [
-      {
-        id: 'AwsSolutions-IAM5',
-        reason: 'Bedrock model invocation logging configuration APIs are account-level and do not support resource-level permissions',
-      },
-    ], true);
+    // --- Account-level logging: Bedrock model invocation logging, owned by one deployment per account and Region ---
+    addAccountLevelLogging(this, accountLoggingOwner);
 
     new CfnOutput(this, 'ApiUrl', {
       value: taskApi.api.url,
@@ -2445,6 +2491,13 @@ export class AgentStack extends Stack {
         description: 'URL of the agent asset registry API (#246) — the CLI targets this for `bgagent registry` commands',
       });
     }
+
+    // Whether this deployment configures the account-level logging settings; `bgagent
+    // setup` and `bgagent platform doctor` read it to say which deployment owns them.
+    new CfnOutput(this, 'AccountLoggingOwner', {
+      value: String(accountLoggingOwner),
+      description: 'Whether this deployment owns the account-level logging settings of its account and Region: Bedrock model invocation logging and the API Gateway CloudWatch role (#1085)',
+    });
 
     // Authoritative record of the optional modules in this stack; `bgagent
     // setup` preselects from it so a rerun never proposes an accidental removal.

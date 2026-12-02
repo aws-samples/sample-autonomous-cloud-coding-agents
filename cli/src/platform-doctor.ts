@@ -24,6 +24,13 @@ import {
   DescribeUserPoolCommand,
 } from '@aws-sdk/client-cognito-identity-provider';
 import { ScanCommand } from '@aws-sdk/lib-dynamodb';
+import {
+  AccountLoggingState,
+  ApiGatewayAccountRole,
+  BedrockInvocationLogging,
+  readAccountLogging,
+  type AccountLoggingRead,
+} from './account-logging';
 import { documentClient } from './dynamo-clients';
 import { isGithubTokenConfigured } from './github-token';
 import {
@@ -112,6 +119,8 @@ export interface RunPlatformDoctorOptions {
    * operator should choose rather than have a read-only-looking command do.
    */
   readonly linearVerifyRefresh?: LinearRefreshVerifier;
+  /** Reads the account-level logging settings; tests supply a fake, production reads AWS. */
+  readonly accountLogging?: (region: string) => Promise<AccountLoggingState>;
 }
 
 /** Smoke-check deployed platform readiness (operator AWS credentials). */
@@ -131,6 +140,7 @@ export async function runPlatformDoctor(
     BedrockModelIds: bedrockModelIds,
     LinearVaultWorkloadName: linearVaultWorkloadName,
     LinearProjectMappingTableName: linearProjectMappingTableName,
+    AccountLoggingOwner: accountLoggingOwnerOutput,
   } = await getStackOutputs(region, stackName, [
     'ApiUrl',
     'UserPoolId',
@@ -145,6 +155,8 @@ export async function runPlatformDoctor(
     // Its absence is the signal that no workspace here is vault-managed.
     'LinearVaultWorkloadName',
     'LinearProjectMappingTableName',
+    // Absent on stacks that predate the setting; those own the account-level logging.
+    'AccountLoggingOwner',
   ]);
 
   const checks: DoctorCheckResult[] = [];
@@ -163,6 +175,9 @@ export async function runPlatformDoctor(
       options.lambdaMicrovmClientFactory,
     ));
   }
+  checks.push(...await checkAccountLogging(
+    options.accountLogging ?? readAccountLogging, region, stackName, accountLoggingOwnerOutput !== 'false',
+  ));
   checks.push(await checkLinearAuth(
     region, linearRegistryTableName, options.linearProbe, options.linearVerifyRefresh,
     linearVaultWorkloadName,
@@ -172,6 +187,124 @@ export async function runPlatformDoctor(
   checks.push(await checkJiraAppIdentity(region, jiraRegistryTableName));
 
   return checks;
+}
+
+/** Where the operator reads how account-level logging is handed from one deployment to another. */
+const ACCOUNT_LOGGING_GUIDE = 'docs/guides/DEPLOYMENT_GUIDE.md#account-level-logging';
+
+function bedrockLoggingCheck(
+  read: AccountLoggingRead<BedrockInvocationLogging>,
+  stackName: string,
+  thisOwns: boolean,
+): DoctorCheckResult {
+  const id = 'bedrock_invocation_logging';
+  const label = 'Bedrock model invocation logging owner';
+  if (!read.ok) {
+    return {
+      id,
+      label,
+      status: 'warn',
+      detail: `${read.reason}. The check did not complete, so the owner is unknown. Re-run with credentials `
+        + 'holding bedrock:GetModelInvocationLoggingConfiguration and logs:DescribeLogGroups.',
+    };
+  }
+  const { value } = read;
+  const problem = (detail: string): DoctorCheckResult => ({ id, label, status: 'warn', detail: `${detail} See ${ACCOUNT_LOGGING_GUIDE}.` });
+  if (!value.configured) {
+    return problem(
+      'Model invocation logging is not configured in this account and Region, so Bedrock records no request metadata '
+      + 'and per-task cost attribution has no input. No deployment owns it.',
+    );
+  }
+  if (value.logGroupExists === false) {
+    return problem(
+      `The configuration points at log group ${value.logGroupName}, which does not exist: Bedrock cannot deliver `
+      + `logs.${value.stackName ? ` It belonged to deployment ${value.stackName}.` : ''}`,
+    );
+  }
+  if (!value.stackName) {
+    return problem(
+      `The configuration points at ${value.logGroupName}, which no ABCA deployment created, so no deployment owns it.`,
+    );
+  }
+  if (value.stackExists === false) {
+    return problem(
+      `Deployment ${value.stackName} owns it, but that stack no longer exists. Its log group `
+      + `${value.logGroupExists ? 'is still there' : 'could not be checked'}; no live deployment owns the setting.`,
+    );
+  }
+  const owner = value.stackName === stackName ? 'This deployment' : `Deployment ${value.stackName}`;
+  const taken = thisOwns && value.stackName !== stackName
+    ? ` This deployment is configured as an owner, but the setting was last taken over by ${value.stackName}.`
+    : '';
+  return {
+    id,
+    label,
+    status: 'pass',
+    detail: `${owner} owns it; log group ${value.logGroupName} exists${value.stackExists === undefined ? ' (stack not verified)' : ''}.${taken}`,
+  };
+}
+
+function apiGatewayRoleCheck(read: AccountLoggingRead<ApiGatewayAccountRole>, stackName: string): DoctorCheckResult {
+  const id = 'apigateway_account_role';
+  const label = 'API Gateway CloudWatch role owner';
+  if (!read.ok) {
+    return {
+      id,
+      label,
+      status: 'warn',
+      detail: `${read.reason}. The check did not complete, so the owner is unknown. Re-run with credentials `
+        + 'holding apigateway:GET on /account.',
+    };
+  }
+  const { value } = read;
+  const problem = (detail: string): DoctorCheckResult => ({ id, label, status: 'warn', detail: `${detail} See ${ACCOUNT_LOGGING_GUIDE}.` });
+  if (!value.roleArn) {
+    return problem(
+      'No CloudWatch role is set for API Gateway in this account and Region, so no deployment owns it and a deploy that '
+      + 'enables method logging fails.',
+    );
+  }
+  if (!value.stackName) {
+    return problem(`The account role ${value.roleArn} was not created by an ABCA deployment, so no deployment owns it.`);
+  }
+  if (value.stackExists === false) {
+    return problem(
+      `The account role belongs to deployment ${value.stackName}, which no longer exists. The role is retained, so API `
+      + 'logging still works, but no live deployment owns it.',
+    );
+  }
+  return {
+    id,
+    label,
+    status: 'pass',
+    detail: `${value.stackName === stackName ? 'This deployment' : `Deployment ${value.stackName}`} owns the account role ${value.roleArn}.`,
+  };
+}
+
+/**
+ * Report who owns the two account-level logging settings and warn when nobody does. A
+ * read that cannot complete is a warning, not a verdict: the settings may be fine.
+ */
+async function checkAccountLogging(
+  read: (region: string) => Promise<AccountLoggingState>,
+  region: string,
+  stackName: string,
+  thisOwns: boolean,
+): Promise<DoctorCheckResult[]> {
+  let state: AccountLoggingState;
+  try {
+    state = await read(region);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    return ['bedrock_invocation_logging', 'apigateway_account_role'].map(id => ({
+      id,
+      label: id === 'bedrock_invocation_logging' ? 'Bedrock model invocation logging owner' : 'API Gateway CloudWatch role owner',
+      status: 'warn' as const,
+      detail: `${reason}. The check did not complete, so the owner is unknown.`,
+    }));
+  }
+  return [bedrockLoggingCheck(state.bedrock, stackName, thisOwns), apiGatewayRoleCheck(state.apiGateway, stackName)];
 }
 
 /**

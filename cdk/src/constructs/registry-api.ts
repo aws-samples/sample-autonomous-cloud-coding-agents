@@ -59,6 +59,12 @@ export interface RegistryApiProps extends NestedStackProps {
   readonly userPool: cognito.IUserPool;
   /** API Gateway stage name; matches the main API (default `v1`). */
   readonly stageName?: string;
+  /**
+   * Create the API Gateway account-level CloudWatch role. One role serves every API of an
+   * account and Region, so only the deployment that owns the setting creates it (#1085).
+   * Default true: the RestApi default.
+   */
+  readonly cloudWatchRole?: boolean;
 }
 
 /**
@@ -152,6 +158,7 @@ export class RegistryApi extends NestedStack {
     });
     this.api = new apigw.RestApi(this, 'Api', {
       restApiName: `${Stack.of(this).stackName}-registry`,
+      cloudWatchRole: props.cloudWatchRole,
       description: 'ABCA agent asset registry API (#246).',
       deployOptions: {
         stageName: props.stageName ?? 'v1',

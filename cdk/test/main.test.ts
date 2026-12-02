@@ -18,6 +18,8 @@
  */
 
 import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { App, CfnResource, NestedStack, STACK_RESOURCE_LIMIT_CONTEXT, Stack } from 'aws-cdk-lib';
 import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
 import {
@@ -246,5 +248,34 @@ describe('buildApp — custom resource SDK', () => {
     const customs = Object.values(Template.fromStack(stackOf(await app())).findResources('Custom::AWS'));
     expect(customs.length).toBeGreaterThan(0);
     expect(customs.map(custom => custom.Properties.InstallLatestAwsSdk)).toEqual(customs.map(() => false));
+  });
+});
+
+describe('buildApp — account-level logging owner (#1085)', () => {
+  const MINIMAL = { slack: false, linear: false, jira: false, deployPreviewScreenshots: false, agentRegistry: false, toolGateway: false };
+  let profileRoot: string;
+  beforeEach(() => { profileRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'abca-main-profile-')); });
+  afterEach(() => { fs.rmSync(profileRoot, { recursive: true, force: true }); });
+
+  const outputs = async (options: BuildAppOptions = {}) =>
+    Template.fromStack(stackOf(await app({ profileRoot, ...options }))).toJSON().Outputs;
+
+  it('reads the setting from the profile: a non-owner creates no account-level logging', async () => {
+    fs.writeFileSync(path.join(profileRoot, 'abca.deployment.json'), JSON.stringify({ schemaVersion: 1, features: MINIMAL, accountLoggingOwner: false }));
+    const built = await app({ profileRoot });
+    const template = Template.fromStack(stackOf(built));
+    expect(template.toJSON().Outputs.AccountLoggingOwner.Value).toBe('false');
+    expect(Object.keys(template.findResources('AWS::ApiGateway::Account'))).toEqual([]);
+    expect(JSON.stringify(template.toJSON())).not.toContain('putModelInvocationLoggingConfiguration');
+  });
+
+  it('owns the settings without a profile, as every deployment did before', async () => {
+    expect((await outputs()).AccountLoggingOwner.Value).toBe('true');
+  });
+
+  it('lets context override the profile', async () => {
+    fs.writeFileSync(path.join(profileRoot, 'abca.deployment.json'), JSON.stringify({ schemaVersion: 1, features: MINIMAL, accountLoggingOwner: false }));
+    const built = await app({ profileRoot, appProps: { context: { accountLoggingOwner: 'true' } } });
+    expect(Template.fromStack(stackOf(built)).toJSON().Outputs.AccountLoggingOwner.Value).toBe('true');
   });
 });

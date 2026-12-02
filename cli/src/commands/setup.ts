@@ -32,10 +32,19 @@ import {
 } from '@aws-sdk/client-cloudformation';
 import { GetCallerIdentityCommand, STSClient } from '@aws-sdk/client-sts';
 import { Command } from 'commander';
+import {
+  AccountLoggingState,
+  describeApiGatewayOwner,
+  describeBedrockOwner,
+  otherLiveOwner,
+  readAccountLogging,
+} from '../account-logging';
 import { clearCredentials, getConfigDir, saveConfig, tryLoadConfig } from '../config';
 import { debug } from '../debug';
 import { Capability, CAPABILITY_CATALOG, isAvailableIn } from '../deployment-capabilities';
 import {
+  ACCOUNT_LOGGING_OWNER_CONTEXT,
+  ACCOUNT_LOGGING_OWNER_OUTPUT,
   ComputeBackend,
   DEPLOYMENT_FEATURES,
   DEPLOYMENT_PROFILE_FILE,
@@ -81,7 +90,8 @@ const FEATURE_CONTEXT_KEYS: Readonly<Record<DeploymentFeature, string>> = {
 
 /** Context the wizard owns; `--context` must not set it. */
 const RESERVED_CONTEXT_KEYS = new Set([
-  'stackName', 'deploymentProfile', 'compute_types', 'compute_type', ...Object.values(FEATURE_CONTEXT_KEYS),
+  'stackName', 'deploymentProfile', 'compute_types', 'compute_type', ACCOUNT_LOGGING_OWNER_CONTEXT,
+  ...Object.values(FEATURE_CONTEXT_KEYS),
 ]);
 
 /** Lifts the Lambda MicroVMs Region check at synthesis. */
@@ -145,6 +155,11 @@ export interface SetupDeps {
   readonly hasToolGateway: (region: string, stackName: string) => Promise<boolean>;
   /** The identity the AWS credentials resolve to (STS GetCallerIdentity); throws when they are invalid. */
   readonly callerIdentity: (region: string) => Promise<CallerIdentity>;
+  /**
+   * Who owns Bedrock model invocation logging and the API Gateway CloudWatch role in this account
+   * and Region (#1085). Absent: setup does not look. A rejection is reported, not fatal.
+   */
+  readonly accountLogging?: (region: string) => Promise<AccountLoggingState>;
   /** ABCA application stacks in the Region (root stacks with the Task API outputs). */
   readonly listDeployments: (region: string) => Promise<DeploymentSummary[]>;
   /** Rejects with a cancellation CliError when input closes (EOF, Ctrl-C). */
@@ -180,6 +195,8 @@ export interface SetupOptions {
   readonly deploy?: boolean;
   readonly acceptDataLoss?: boolean;
   readonly repoRoot?: string;
+  /** `true` or `false`: whether this deployment owns the account-level logging settings (#1085). */
+  readonly accountLoggingOwner?: string;
 }
 
 export function setupCancelled(): CliError {
@@ -217,9 +234,14 @@ export function conflictingContextOverrides(
   repoRoot: string,
   selection: DeploymentFeatures,
   compute?: readonly ComputeBackend[],
+  accountLoggingOwner?: boolean,
 ): string[] {
   const conflicts: string[] = [];
   for (const { source, context } of persistentContext(repoRoot)) {
+    const ownerContext = context[ACCOUNT_LOGGING_OWNER_CONTEXT];
+    if (accountLoggingOwner !== undefined && ownerContext !== undefined && String(ownerContext) !== String(accountLoggingOwner)) {
+      conflicts.push(`${source} sets ${ACCOUNT_LOGGING_OWNER_CONTEXT}=${String(ownerContext)}`);
+    }
     // Context beats the profile at synth, so a stale compute selection would win silently.
     const configured = context.compute_types ?? context.compute_type;
     if (compute && configured !== undefined
@@ -561,6 +583,97 @@ async function confirmDataLoss(deps: SetupDeps, opts: SetupOptions, stackName: s
   return (await deps.ask(`  Type the stack name (${stackName}) to confirm: `)).trim() === stackName;
 }
 
+/** `--account-logging-owner true|false`; anything else fails rather than being read as false. */
+function parseAccountLoggingOwnerOption(value: string | undefined): boolean | undefined {
+  if (value === undefined) return undefined;
+  if (value === 'true' || value === 'false') return value === 'true';
+  throw new CliError(`--account-logging-owner must be true or false, got '${value}'.`);
+}
+
+/**
+ * Decide, and report, whether this deployment owns the account-level logging settings of its
+ * account and Region: Bedrock model invocation logging and the API Gateway CloudWatch role (#1085).
+ *
+ * Precedence: the flag, then the deployment's profile, then what the deployed stack publishes
+ * (a stack from before the setting owns them), then, for a new deployment, whether another live
+ * deployment already owns them: a second owner would take the settings over and break the first
+ * when it is retired. A deployment that does not own them needs the account's API Gateway role
+ * to exist, or its deploy fails when API Gateway enables method logging.
+ */
+async function chooseAccountLogging(
+  deps: SetupDeps,
+  opts: SetupOptions,
+  ui: Ui,
+  region: string,
+  stackName: string,
+  existing: ExistingStack | null,
+  profile: DeploymentProfile | undefined,
+  deploying: boolean,
+): Promise<boolean> {
+  const { style } = ui;
+  const requested = parseAccountLoggingOwnerOption(opts.accountLoggingOwner);
+  let state: AccountLoggingState | undefined;
+  let unread: string | undefined;
+  if (deps.accountLogging) {
+    try {
+      state = await deps.accountLogging(region);
+    } catch (err) {
+      unread = err instanceof Error ? err.message : String(err);
+    }
+  }
+  const deployed = existing ? existing.outputs.get(ACCOUNT_LOGGING_OWNER_OUTPUT) !== 'false' : undefined;
+  const other = state ? otherLiveOwner(state, stackName) : undefined;
+  const owner = requested ?? profile?.accountLoggingOwner ?? deployed ?? other === undefined;
+
+  ui.line();
+  ui.line(`  ${style.bold('Account-level logging')} ${style.dim(`(shared by every deployment in this account and ${region})`)}`);
+  if (state) {
+    ui.line(`  ${style.dim('Bedrock invocation logging  ')}${describeBedrockOwner(state.bedrock)}`);
+    ui.line(`  ${style.dim('API Gateway logging role    ')}${describeApiGatewayOwner(state.apiGateway)}`);
+  } else if (unread) {
+    ui.line(`  ${style.dim(`Could not read the current owners (${unread}).`)}`);
+  }
+  if (owner) {
+    ui.line(`  ${style.green('✓')} This deployment owns them${other ? ` ${style.yellow(`and takes them over from ${other}`)}` : ''}.`);
+    if (other) {
+      ui.line(`  ${style.dim(`${other} keeps running, but its Bedrock invocation logs stop and its API Gateway logging uses this deployment's role.`)}`);
+      ui.line(`  ${style.dim('If that is not intended, pass --account-logging-owner false.')}`);
+    }
+  } else {
+    ui.line(`  ${style.green('✓')} This deployment leaves them alone (accountLoggingOwner=false)${other ? `: ${other} owns them` : ''}.`);
+    if (other && requested === undefined && profile?.accountLoggingOwner === undefined && deployed === undefined) {
+      ui.line(`  ${style.dim('Pass --account-logging-owner true to take them over instead.')}`);
+    }
+    if (!other) {
+      ui.line(`  ${style.yellow('⚠')} No live deployment owns them, so nothing keeps them configured.`);
+    }
+    if (deployed === true) {
+      ui.line(`  ${style.yellow('⚠')} This deployment owned them. Hand them to another deployment first, or Bedrock logging points at a deleted log group.`);
+    }
+    if (state?.apiGateway.ok && !state.apiGateway.value.roleArn) {
+      const message = 'No API Gateway CloudWatch role is set in this account and Region, and this deployment does not create one, '
+        + 'so API Gateway cannot enable method logging and the deploy fails. Deploy the owner first, or pass --account-logging-owner true.';
+      if (deploying) throw new CliError(message);
+      ui.line(`  ${style.yellow('⚠')} ${message}`);
+    }
+  }
+  return owner;
+}
+
+/**
+ * The profile setup writes. It names `accountLoggingOwner` only when the value departs from the
+ * default or the file already named it, so profiles of existing deployments do not change.
+ */
+function profileToWrite(
+  features: DeploymentFeatures,
+  compute: readonly ComputeBackend[],
+  accountLoggingOwner: boolean,
+  current: DeploymentProfile | undefined,
+): DeploymentProfile {
+  const named = !accountLoggingOwner || current?.accountLoggingOwner !== undefined;
+  return { features, compute, ...(named ? { accountLoggingOwner } : {}) };
+}
+
 /** Interactive or scripted `bgagent setup` (ADR-024). */
 // eslint-disable-next-line complexity -- predates the ceiling (132 when it landed); must not grow
 export async function runSetup(opts: SetupOptions, deps: SetupDeps): Promise<void> {
@@ -655,7 +768,7 @@ export async function runSetup(opts: SetupOptions, deps: SetupDeps): Promise<voi
   ui.field('Stack', `${stackName} ${style.dim(existing ? `(existing · ${existing.status})` : '(new installation)')}`);
   if (additional) {
     ui.line(`  ${style.dim('This adds a separate deployment alongside the existing one(s); they share only the CDK bootstrap.')}`);
-    ui.line(`  ${style.dim('Bedrock model-invocation logging is account-wide: the most recent deployment configures it.')}`);
+    ui.line(`  ${style.dim('Account-level logging (Bedrock invocation logs, API Gateway role) has one owner per account and Region; see below.')}`);
   }
   if (extraContext.size > 0) ui.field('Context', [...extraContext].map(([key, value]) => `${key}=${value}`).join(' '));
   if (deployedFeatures) {
@@ -709,6 +822,7 @@ export async function runSetup(opts: SetupOptions, deps: SetupDeps): Promise<voi
     compute = [...(profile?.compute ?? ['agentcore'])];
   }
   assertComputeAvailable(region, compute, extraContext, repoRoot);
+  const accountLoggingOwner = await chooseAccountLogging(deps, opts, ui, region, stackName, existing, profile, deploying);
 
   // 6. Features, validated against the Region whatever their source.
   let selection: DeploymentFeatures;
@@ -723,7 +837,7 @@ export async function runSetup(opts: SetupOptions, deps: SetupDeps): Promise<voi
   if (unavailable.length > 0) throw new CliError(unavailable.join('\n'));
 
   const removed = enabledFeatures(deployedFeatures ?? MINIMAL_DEPLOYMENT_FEATURES).filter(f => !selection[f]);
-  const chosen: DeploymentProfile = { features: selection, compute };
+  const chosen = profileToWrite(selection, compute, accountLoggingOwner, profile);
   const preparation = deploying ? planAccountPreparation(bootstrap, compute) : { steps: [], computeTypes: [], standardBootstrap: false };
   printReview(ui, selection, removed, { backends: compute, deployed: deployedCompute }, preparation.steps);
   if (preparation.standardBootstrap) {
@@ -732,7 +846,7 @@ export async function runSetup(opts: SetupOptions, deps: SetupDeps): Promise<voi
     ui.line(`  ${style.dim('and skips the deploy\'s least-privilege bootstrap check (ABCA_SKIP_BOOTSTRAP_PREFLIGHT=1).')}`);
   }
 
-  const conflicts = conflictingContextOverrides(repoRoot, selection, compute);
+  const conflicts = conflictingContextOverrides(repoRoot, selection, compute, accountLoggingOwner);
   if (conflicts.length > 0) {
     throw new CliError(`CDK context overrides the selected profile:\n- ${conflicts.join('\n- ')}\nRemove them, then rerun setup.`);
   }
@@ -1059,6 +1173,7 @@ function defaultDeps(): SetupDeps {
       }));
       await waitUntilStackUpdateComplete({ client: cf, maxWaitTime: BOOTSTRAP_UPDATE_TIMEOUT_S }, { StackName: BOOTSTRAP_STACK });
     },
+    accountLogging: readAccountLogging,
     now: () => Date.now(),
   };
 }
@@ -1073,6 +1188,7 @@ export function makeSetupCommand(deps: () => SetupDeps = defaultDeps): Command {
     .option('--features <list>', `Comma-separated features to enable (${DEPLOYMENT_FEATURES.join(', ')}) or none`)
     .option('--compute <list>', 'Compute backends for a new installation: agentcore, ecs or agentcore,ecs (first is the default)')
     .option('-c, --context <key=value>', 'Extra CDK context for diff and deploy, e.g. networkTopology=split (repeatable)', collect)
+    .option('--account-logging-owner <true|false>', 'Whether this deployment owns Bedrock invocation logging and the API Gateway logging role (default: true, false next to another live owner)')
     .option('--yes', 'Skip confirmation prompts (non-interactive)')
     .option('--accept-data-loss', 'With --yes or without a terminal, allow removing state-bearing resources')
     .option('--no-deploy', 'Only write abca.deployment.json')

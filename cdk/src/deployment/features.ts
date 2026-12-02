@@ -74,7 +74,17 @@ export interface DeploymentProfile {
    * `compute_types` / `compute_type` context behaviour (AgentCore by default).
    */
   readonly compute?: readonly ComputeBackend[];
+  /**
+   * Whether this deployment owns the account-level logging settings of its
+   * account and Region: Bedrock model invocation logging and the API Gateway
+   * CloudWatch role. Optional: absent means true, the behaviour of every
+   * deployment that predates the setting (#1085).
+   */
+  readonly accountLoggingOwner?: boolean;
 }
+
+/** Context switch for `accountLoggingOwner`; it takes precedence over the profile. */
+const ACCOUNT_LOGGING_OWNER_CONTEXT = 'accountLoggingOwner';
 
 /** Validate a parsed `abca.deployment.json`; unknown keys are rejected so typos fail closed. */
 export function parseDeploymentProfile(raw: unknown, source: string): DeploymentProfile {
@@ -84,7 +94,7 @@ export function parseDeploymentProfile(raw: unknown, source: string): Deployment
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) fail('expected a JSON object');
   const record = raw as Record<string, unknown>;
   for (const key of Object.keys(record)) {
-    if (key !== 'schemaVersion' && key !== 'features' && key !== 'compute') fail(`unknown top-level key '${key}'`);
+    if (key !== 'schemaVersion' && key !== 'features' && key !== 'compute' && key !== 'accountLoggingOwner') fail(`unknown top-level key '${key}'`);
   }
   if (typeof record.schemaVersion === 'number' && record.schemaVersion > DEPLOYMENT_PROFILE_SCHEMA_VERSION) {
     fail(`schemaVersion ${record.schemaVersion} was written by a newer ABCA; upgrade this checkout`);
@@ -108,7 +118,11 @@ export function parseDeploymentProfile(raw: unknown, source: string): Deployment
     if (typeof value !== 'boolean') fail(`features.${feature} must be true or false`);
     result[feature] = value as boolean;
   }
-  if (record.compute === undefined) return { features: result };
+  if (record.accountLoggingOwner !== undefined && typeof record.accountLoggingOwner !== 'boolean') {
+    fail('accountLoggingOwner must be true or false');
+  }
+  const owner = record.accountLoggingOwner === undefined ? {} : { accountLoggingOwner: record.accountLoggingOwner as boolean };
+  if (record.compute === undefined) return { features: result, ...owner };
   const compute = record.compute;
   if (!Array.isArray(compute) || compute.length === 0) fail('compute must be a non-empty array of agentcore, ecs or lambda-microvm');
   const backends: ComputeBackend[] = [];
@@ -120,7 +134,7 @@ export function parseDeploymentProfile(raw: unknown, source: string): Deployment
     }
   }
   if (new Set(backends).size !== backends.length) fail('compute lists a backend more than once');
-  return { features: result, compute: backends };
+  return { features: result, compute: backends, ...owner };
 }
 
 /** Stack the shared `abca.deployment.json` belongs to; mirrors `DEFAULT_STACK_NAME` in the CLI. */
@@ -197,6 +211,15 @@ export function resolveDeploymentFeatures(node: Node, profile?: DeploymentFeatur
     throw new Error('enableLinearIdentityVault requires the linear feature; enable Linear or drop the vault switch');
   }
   return result;
+}
+
+/**
+ * Whether this deployment owns the account-level logging settings (#1085).
+ * Precedence: the `accountLoggingOwner` context switch, then the profile, then
+ * true, so a deployment without the setting behaves as before.
+ */
+export function resolveAccountLoggingOwner(node: Node, profileValue?: boolean): boolean {
+  return contextBoolean(node, ACCOUNT_LOGGING_OWNER_CONTEXT) ?? profileValue ?? true;
 }
 
 /** Linear and Jira OAuth bundle names written by `bgagent linear|jira setup`, outside CloudFormation. */

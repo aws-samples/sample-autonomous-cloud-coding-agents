@@ -240,7 +240,7 @@ The wizard works in this order:
 
 Commit `abca.deployment.json`. Each additional deployment from the same checkout gets its own `abca.deployment.<stackName>.json`, so deploying one never changes another's features. Synthesis uses only the file matching `-c stackName=…`: the default stack `backgroundagent-dev` uses `abca.deployment.json`, and any other stack without its own file keeps the legacy topology rather than inheriting the default stack's features. Every synthesis reads the profile, including `mise //cdk:synth`, `mise //cdk:deploy` and the CI build.
 
-Deployments in one account share only the CDK bootstrap, with one exception: Bedrock model-invocation logging is an account-wide setting, configured by whichever deployment was deployed last.
+Deployments in one account and Region share the CDK bootstrap and two account-level logging settings: Bedrock model-invocation logging and the API Gateway CloudWatch role. Each setting has one owner. By default every deployment owns them, so the one deployed last takes them over. [Account-level logging](#account-level-logging) says how to name one owner and how to retire it.
 
 ### Profile file and precedence
 
@@ -259,7 +259,7 @@ Deployments in one account share only the CDK bootstrap, with one exception: Bed
 }
 ```
 
-Every feature must be listed explicitly. `compute` is optional: the ordered list of backends, first = repository default. It applies unless `compute_types` or `compute_type` context is set, so a later plain `mise //cdk:deploy` keeps the backends `bgagent setup` deployed. Without it, today's compute context rules apply. Unknown keys, a different `schemaVersion` or a non-boolean value fail synthesis. For each feature, the first source that sets it wins:
+Every feature must be listed explicitly. `accountLoggingOwner` is optional (`true` or `false`, default `true`): whether the deployment owns the account-level logging settings of its account and Region ([Account-level logging](#account-level-logging)). The `accountLoggingOwner` context switch overrides it (`-c accountLoggingOwner=false`). `compute` is optional: the ordered list of backends, first = repository default. It applies unless `compute_types` or `compute_type` context is set, so a later plain `mise //cdk:deploy` keeps the backends `bgagent setup` deployed. Without it, today's compute context rules apply. Unknown keys, a different `schemaVersion` or a non-boolean value fail synthesis. For each feature, the first source that sets it wins:
 
 1. the per-feature context switch (for example `-c enableSlack=true`);
 2. the profile;
@@ -303,6 +303,62 @@ mise //cdk:deploy -- --all -c operatorConsole=true
 `--all` is required because the app now has more than one stack. The deploy task builds the bundle (`mise //web:bundle`) first. Open the `ConsoleUrl` stack output and sign in with the same Cognito user as the `bgagent` CLI.
 
 The static app shell is public, like any single-page app on a CDN. It holds no data or secrets. Every request for data goes to the REST API, which requires a Cognito ID token. The console stack also deploys a small console-only API for the issue picker. It lists the open issues of onboarded repositories, using the stored GitHub token on the server side; the browser never receives the token. That API requires a Cognito ID token on every route, and its CORS rules allow only the console's own address. To sign in from a local `vite` dev server against a deployed stack, add `-c operatorConsoleDevOrigins=http://localhost:5173`. Bootstrap policy bundle 1.8.0 or later is required for the managed-login domain; `mise //cdk:preflight` reports a stale bundle.
+
+## Account-level logging
+
+Two settings belong to an account and Region, not to a deployment:
+
+| Setting | Created by the owner | What depends on it |
+|---------|----------------------|--------------------|
+| Bedrock model-invocation logging | Log group `/aws/bedrock/model-invocation-logs/<stack>` (three-month retention, deleted with the stack), `BedrockLoggingRole`, and a custom resource that calls `PutModelInvocationLoggingConfiguration` | Per-task cost attribution: Bedrock records `requestMetadata` only while logging is on ([Cost attribution](./COST_ATTRIBUTION.md)) |
+| API Gateway CloudWatch role | `AWS::ApiGateway::Account` and its role, for the Task API and the registry API | Method logging of every REST API in the account and Region |
+
+The account holds one value of each, so only one deployment can own them. Before this setting existed every deployment set both, and the last one deployed won. Deleting that deployment then left the Bedrock configuration pointing at a deleted log group, silently, for the deployments that remained.
+
+### Naming the owner
+
+`accountLoggingOwner` is a deploy-time setting, `true` by default, so existing deployments behave as before. Set it in the profile file (`abca.deployment.json` or `abca.deployment.<stack>.json`):
+
+```json
+{ "schemaVersion": 1, "features": { "...": false }, "accountLoggingOwner": false }
+```
+
+A deployment with `accountLoggingOwner: false` creates none of the log group, the role, the custom resource or the API Gateway account role, and both of its REST APIs set `cloudWatchRole: false`. It still writes API access logs to its own log groups, and it relies on the owner's account role for method logging. The stack output `AccountLoggingOwner` (`true` or `false`) records the value; a stack from before the setting has no output and owns the settings.
+
+API Gateway method logging needs a CloudWatch role in the account. When no role is set, API Gateway rejects the stage and the deploy fails. `bgagent setup` checks first: it refuses to deploy a non-owner into an account and Region where no role is set, and tells you to deploy the owner first or pass `--account-logging-owner true`.
+
+### What `bgagent setup` and `bgagent platform doctor` report
+
+`bgagent setup` reads `GetModelInvocationLoggingConfiguration` and `apigateway:GetAccount`, then prints which deployment owns each setting and whether that stack still exists. The Bedrock owner comes from the log group name (`/aws/bedrock/model-invocation-logs/<stack>`). The API Gateway owner comes from the stack that holds the role.
+
+- A new deployment in an account and Region where another live ABCA deployment owns the settings defaults to `accountLoggingOwner: false`, says so, and writes it to its profile. Pass `--account-logging-owner true` to take the settings over instead.
+- With no live owner, a new deployment owns them.
+- An existing deployment keeps the value in its profile, or else the value its stack published.
+- Setting an owner to `false` warns you to hand the settings to another deployment first, because the stack then deletes its log group.
+
+`bgagent platform doctor` repeats the report as two checks and warns when:
+
+- Bedrock logging points at a log group that does not exist, or at a stack that no longer exists;
+- Bedrock logging is not configured, or points at a log group that no ABCA deployment created;
+- the API Gateway role belongs to a deleted stack (the role is retained, so logging still works), is not an ABCA role, or is not set.
+
+The reads need `bedrock:GetModelInvocationLoggingConfiguration`, `apigateway:GET` on `/account`, `logs:DescribeLogGroups`, and `cloudformation:DescribeStacks` and `DescribeStackResources`. A read that is denied is a warning, not a verdict. The bootstrap policies already allow the first two for the CloudFormation execution role, so no re-bootstrap is needed.
+
+### Retiring a deployment
+
+If the deployment you retire does not own the settings, nothing needs handing over. If it does:
+
+1. **Pick the successor**: another live deployment in the same account and Region.
+2. **Hand over.** In the successor's profile set `accountLoggingOwner` to `true` (or remove the key) and deploy it, for example `bgagent setup --stack-name <successor> --account-logging-owner true`. A successor that was a non-owner creates its log group, role and custom resource, and its first deploy points Bedrock and API Gateway at them. A successor that already owned its own copies changes nothing in CloudFormation, so re-apply Bedrock logging yourself with the `put-model-invocation-logging-configuration` command in [Cost attribution](./COST_ATTRIBUTION.md), using the successor's log group and `BedrockLoggingRole`, and set the API Gateway role with `aws apigateway update-account --patch-operations op=replace,path=/cloudwatchRoleArn,value=<successor role ARN>`.
+3. **Verify delivery under the successor before removing anything.**
+   - `bgagent platform doctor --stack-name <successor>` shows the successor as the owner of both settings, with no warning.
+   - `aws bedrock get-model-invocation-logging-configuration` names `/aws/bedrock/model-invocation-logs/<successor>`, and `aws apigateway get-account` shows the successor's role.
+   - Run a task, then check that new records with `requestMetadata` arrive: `aws logs tail /aws/bedrock/model-invocation-logs/<successor> --since 10m`.
+4. **Move the log readers.** Dashboards, Logs Insights queries, metric filters and subscription filters that read `/aws/bedrock/model-invocation-logs/<retiring>` read nothing new from now on. Point them at the successor's log group. History stays in the old group.
+5. **Settle retention.** The old log group has three-month retention and is deleted with its stack. Export what you need to keep first. The successor's group starts empty and has the same retention.
+6. **Delete the retiring stack**, then run `bgagent platform doctor` on the successor again. The API Gateway role of a deleted owner is retained in the account, but the successor's role replaced it in step 2.
+
+Retiring an owner without these steps leaves Bedrock logging pointing at a deleted log group (no per-task cost data until another deployment takes it over) and an API Gateway role no live deployment manages.
 
 ## Bedrock inference geography
 

@@ -49,7 +49,7 @@ A profile, and what parsing it gives.
 
 - `profile`: the parsed content of the file, any JSON value.
 - `expected.profile`: what `parseDeploymentProfile` returns: `features`, and
-  `compute` when the profile has it.
+  `compute` and `accountLoggingOwner` when the profile has them.
 - `expected.error`: the detail of the failure. Both parsers must throw exactly
   `Invalid deployment profile <source>: <expected.error>`; in the CLI the error
   is a `CliError`.
@@ -119,7 +119,8 @@ that changes in one copy fails a case.
     `cdk/src/deployment/capabilities.ts` and `isAvailableIn` in
     `cli/src/deployment-capabilities.ts` are separate code over the same
     catalog data.
-  - The context keys `compute_types`, `compute_type` and `deploymentProfile`:
+  - The context keys `compute_types`, `compute_type`, `deploymentProfile` and
+    `accountLoggingOwner`:
     at synthesis they take precedence over the profile, and the CLI's conflict
     check relies on those names and on that precedence.
   - A switch value given as a one-element array (`["true"]`): the CLI compares

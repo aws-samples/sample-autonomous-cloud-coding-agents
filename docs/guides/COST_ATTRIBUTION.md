@@ -109,7 +109,7 @@ These steps are a one-time operator responsibility (CDK does not automate org-le
 
 ## Querying per-call detail (invocation logs)
 
-> **Model-invocation logging must be ON in the agent's Region, or there is no `requestMetadata` to query.** Bedrock records request metadata **only** when account-level model-invocation logging is enabled in the Region where the call is made. The stack provisions this automatically (a custom resource pointing at the `/aws/bedrock/model-invocation-logs/<stack>` log group), but it is **account- and Region-scoped**, so confirm it after deploy — especially if logging was previously disabled, or the stack Region differs from where you expect calls.
+> **Model-invocation logging must be ON in the agent's Region, or there is no `requestMetadata` to query.** Bedrock records request metadata **only** when account-level model-invocation logging is enabled in the Region where the call is made. The deployment that owns the account-level logging settings provisions this automatically (a custom resource pointing at the `/aws/bedrock/model-invocation-logs/<stack>` log group; see [Account-level logging](./DEPLOYMENT_GUIDE.md#account-level-logging)), but it is **account- and Region-scoped**, so confirm it after deploy with `bgagent platform doctor`, which names the owner — especially if logging was previously disabled, or the stack Region differs from where you expect calls.
 >
 > Verify it is on:
 > ```

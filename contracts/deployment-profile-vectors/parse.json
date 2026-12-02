@@ -22,6 +22,31 @@
       "expected": { "profile": { "features": { "slack": false, "linear": false, "jira": false, "deployPreviewScreenshots": false, "agentRegistry": false, "toolGateway": false }, "compute": ["agentcore", "ecs", "lambda-microvm"] } }
     },
     {
+      "name": "account-logging-owner-off",
+      "profile": { "schemaVersion": 1, "features": { "slack": false, "linear": false, "jira": false, "deployPreviewScreenshots": false, "agentRegistry": false, "toolGateway": false }, "accountLoggingOwner": false },
+      "expected": { "profile": { "features": { "slack": false, "linear": false, "jira": false, "deployPreviewScreenshots": false, "agentRegistry": false, "toolGateway": false }, "accountLoggingOwner": false } }
+    },
+    {
+      "name": "account-logging-owner-on-with-compute",
+      "profile": { "schemaVersion": 1, "features": { "slack": false, "linear": false, "jira": false, "deployPreviewScreenshots": false, "agentRegistry": false, "toolGateway": false }, "compute": ["ecs"], "accountLoggingOwner": true },
+      "expected": { "profile": { "features": { "slack": false, "linear": false, "jira": false, "deployPreviewScreenshots": false, "agentRegistry": false, "toolGateway": false }, "compute": ["ecs"], "accountLoggingOwner": true } }
+    },
+    {
+      "name": "account-logging-owner-not-boolean",
+      "profile": { "schemaVersion": 1, "features": { "slack": false, "linear": false, "jira": false, "deployPreviewScreenshots": false, "agentRegistry": false, "toolGateway": false }, "accountLoggingOwner": "false" },
+      "expected": { "error": "accountLoggingOwner must be true or false" }
+    },
+    {
+      "name": "account-logging-owner-null",
+      "profile": { "schemaVersion": 1, "features": { "slack": false, "linear": false, "jira": false, "deployPreviewScreenshots": false, "agentRegistry": false, "toolGateway": false }, "accountLoggingOwner": null },
+      "expected": { "error": "accountLoggingOwner must be true or false" }
+    },
+    {
+      "name": "account-logging-owner-error-reported-before-compute",
+      "profile": { "schemaVersion": 1, "features": { "slack": false, "linear": false, "jira": false, "deployPreviewScreenshots": false, "agentRegistry": false, "toolGateway": false }, "accountLoggingOwner": 0, "compute": [] },
+      "expected": { "error": "accountLoggingOwner must be true or false" }
+    },
+    {
       "name": "array-instead-of-object",
       "profile": [],
       "expected": { "error": "expected a JSON object" }

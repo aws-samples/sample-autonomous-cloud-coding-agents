@@ -29,7 +29,7 @@ import {
 } from './constructs/agentcore-azs';
 import { buildAppId, DeploymentIdAspect, SolutionUaAspect } from './constructs/solution-ua-aspect';
 import { assertCapabilitiesAvailable } from './deployment/capabilities';
-import { readDeploymentProfile, resolveDeploymentFeatures } from './deployment/features';
+import { readDeploymentProfile, resolveAccountLoggingOwner, resolveDeploymentFeatures } from './deployment/features';
 import { resolveComputeBackends } from './handlers/shared/compute-backend';
 import { AgentStack } from './stacks/agent';
 import { DEFAULT_CONSOLE_ASSET_DIRECTORY, OperatorConsoleStack } from './stacks/console';
@@ -119,6 +119,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<App> {
   // switches still override individual features.
   const profile = readDeploymentProfile(app.node, options.profileRoot);
   const features = resolveDeploymentFeatures(app.node, profile?.features);
+  const accountLoggingOwner = resolveAccountLoggingOwner(app.node, profile?.accountLoggingOwner);
   // The profile's compute selection applies unless context chooses explicitly,
   // so a plain `mise //cdk:deploy` keeps the backends `bgagent setup` deployed.
   if (profile?.compute && app.node.tryGetContext('compute_types') === undefined
@@ -169,6 +170,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<App> {
       network,
       blueprints,
       features,
+      accountLoggingOwner,
       description: 'ABCA Development Stack (uksb-wt64nei4u6)',
     },
   );

@@ -98,6 +98,13 @@ const allOf = (statements: object[]) => statements.length === 1 ? statements[0] 
  */
 export interface TaskApiProps {
   /**
+   * Create the API Gateway account-level CloudWatch role (`AWS::ApiGateway::Account`).
+   * One role serves every API of an account and Region, so only the deployment that owns
+   * the setting creates it (#1085). Default true: the RestApi default.
+   */
+  readonly cloudWatchRole?: boolean;
+
+  /**
    * The DynamoDB task table.
    */
   readonly taskTable: dynamodb.ITable;
@@ -466,6 +473,7 @@ export class TaskApi extends Construct {
 
     this.api = new apigw.RestApi(this, 'Api', {
       restApiName: 'TaskApi',
+      cloudWatchRole: props.cloudWatchRole,
       deployOptions: {
         stageName,
         throttlingRateLimit: 60,

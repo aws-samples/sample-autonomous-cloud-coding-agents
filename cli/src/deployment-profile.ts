@@ -33,6 +33,10 @@ export const DEPLOYMENT_PROFILE_FILE = 'abca.deployment.json';
 const DEPLOYMENT_PROFILE_SCHEMA_VERSION = 1;
 /** Stack output listing deployed features; absent on stacks that predate profiles. */
 export const DEPLOYMENT_FEATURES_OUTPUT = 'DeploymentFeatures';
+/** Stack output saying whether the deployment owns the account-level logging settings; absent on older stacks. */
+export const ACCOUNT_LOGGING_OWNER_OUTPUT = 'AccountLoggingOwner';
+/** Context switch that overrides the profile's `accountLoggingOwner`; mirrors `ACCOUNT_LOGGING_OWNER_CONTEXT` in CDK. */
+export const ACCOUNT_LOGGING_OWNER_CONTEXT = 'accountLoggingOwner';
 
 /** Mirrors `ComputeBackend` in `cdk/src/handlers/shared/compute-backend.ts`. */
 export const COMPUTE_BACKENDS = ['agentcore', 'ecs', 'lambda-microvm'] as const;
@@ -42,6 +46,11 @@ export type ComputeBackend = typeof COMPUTE_BACKENDS[number];
 export interface DeploymentProfile {
   readonly features: DeploymentFeatures;
   readonly compute?: readonly ComputeBackend[];
+  /**
+   * Whether the deployment owns the account-level logging settings of its account and
+   * Region (Bedrock model invocation logging, the API Gateway CloudWatch role). Absent means true.
+   */
+  readonly accountLoggingOwner?: boolean;
 }
 
 export const MINIMAL_DEPLOYMENT_FEATURES: DeploymentFeatures = {
@@ -74,7 +83,7 @@ export function parseDeploymentProfile(raw: unknown, source: string): Deployment
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) fail('expected a JSON object');
   const record = raw as Record<string, unknown>;
   for (const key of Object.keys(record)) {
-    if (key !== 'schemaVersion' && key !== 'features' && key !== 'compute') fail(`unknown top-level key '${key}'`);
+    if (key !== 'schemaVersion' && key !== 'features' && key !== 'compute' && key !== 'accountLoggingOwner') fail(`unknown top-level key '${key}'`);
   }
   if (typeof record.schemaVersion === 'number' && record.schemaVersion > DEPLOYMENT_PROFILE_SCHEMA_VERSION) {
     fail(`schemaVersion ${record.schemaVersion} was written by a newer ABCA; upgrade this checkout`);
@@ -94,7 +103,11 @@ export function parseDeploymentProfile(raw: unknown, source: string): Deployment
     if (typeof value !== 'boolean') fail(`features.${feature} must be true or false`);
     result[feature] = value as boolean;
   }
-  if (record.compute === undefined) return { features: result };
+  if (record.accountLoggingOwner !== undefined && typeof record.accountLoggingOwner !== 'boolean') {
+    fail('accountLoggingOwner must be true or false');
+  }
+  const owner = record.accountLoggingOwner === undefined ? {} : { accountLoggingOwner: record.accountLoggingOwner as boolean };
+  if (record.compute === undefined) return { features: result, ...owner };
   if (!Array.isArray(record.compute) || record.compute.length === 0) {
     fail('compute must be a non-empty array of agentcore, ecs or lambda-microvm');
   }
@@ -105,7 +118,7 @@ export function parseDeploymentProfile(raw: unknown, source: string): Deployment
     }
   }
   if (new Set(compute).size !== compute.length) fail('compute lists a backend more than once');
-  return { features: result, compute: compute as ComputeBackend[] };
+  return { features: result, compute: compute as ComputeBackend[], ...owner };
 }
 
 export function serializeDeploymentProfile(profile: DeploymentProfile): string {
@@ -114,6 +127,7 @@ export function serializeDeploymentProfile(profile: DeploymentProfile): string {
     schemaVersion: DEPLOYMENT_PROFILE_SCHEMA_VERSION,
     features: ordered,
     ...(profile.compute ? { compute: profile.compute } : {}),
+    ...(profile.accountLoggingOwner === undefined ? {} : { accountLoggingOwner: profile.accountLoggingOwner }),
   }, null, 2)}\n`;
 }
 

@@ -37,10 +37,12 @@
     "typescript": "^6.0.3"
   },
   "dependencies": {
+    "@aws-sdk/client-api-gateway": "3.1166.0",
     "@aws-sdk/client-bedrock": "3.1166.0",
     "@aws-sdk/client-bedrock-agentcore": "3.1166.0",
     "@aws-sdk/client-bedrock-agentcore-control": "3.1166.0",
     "@aws-sdk/client-cloudformation": "3.1166.0",
+    "@aws-sdk/client-cloudwatch-logs": "3.1166.0",
     "@aws-sdk/client-cognito-identity-provider": "3.1166.0",
     "@aws-sdk/client-dynamodb": "3.1166.0",
     "@aws-sdk/client-lambda-microvms": "^3.1166.0",

@@ -20,6 +20,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import type { AccountLoggingState } from '../../src/account-logging';
 import {
   cliInvocation,
   conflictingContextOverrides,
@@ -889,4 +890,130 @@ test('identityLabel names the role or user behind the credentials', () => {
   expect(identityLabel('arn:aws:sts::123456789012:assumed-role/Admin/session')).toBe('Admin (assumed role)');
   expect(identityLabel('arn:aws:iam::123456789012:user/ops')).toBe('ops (IAM user)');
   expect(identityLabel('arn:aws:iam::123456789012:root')).toBe('account root');
+});
+
+describe('account-level logging owner (#1085)', () => {
+  const GROUP = '/aws/bedrock/model-invocation-logs/';
+  const ROLE = 'arn:aws:iam::123456789012:role/backgroundagent-dev-TaskApiCloudWatchRole1A2B-X';
+  /** What the account holds when `backgroundagent-dev` owns both settings and still exists. */
+  const OWNED_BY_DEV: AccountLoggingState = {
+    region: 'us-east-1',
+    bedrock: { ok: true, value: { configured: true, logGroupName: `${GROUP}backgroundagent-dev`, stackName: 'backgroundagent-dev', logGroupExists: true, stackExists: true } },
+    apiGateway: { ok: true, value: { roleArn: ROLE, stackName: 'backgroundagent-dev', stackExists: true } },
+  };
+  const NOBODY: AccountLoggingState = {
+    region: 'us-east-1',
+    bedrock: { ok: true, value: { configured: false } },
+    apiGateway: { ok: true, value: {} },
+  };
+  const DEV = stack({ DeploymentFeatures: 'none', ComputeTypes: 'agentcore' });
+  const read = (state: AccountLoggingState | Error) => ({
+    accountLogging: async () => { if (state instanceof Error) throw state; return state; },
+  });
+  const additional = (opts: SetupOptions = {}, d: Partial<SetupDeps> = {}) =>
+    runSetup({ region: 'us-east-1', stackName: 'backgroundagent-dev-b', features: 'none', yes: true, ...opts },
+      deps({ interactive: false, describeStack: stacks({ 'backgroundagent-dev': DEV }), ...d }));
+  const profileOf = (stackName: string) =>
+    JSON.parse(fs.readFileSync(path.join(root, `abca.deployment.${stackName}.json`), 'utf-8'));
+
+  test('reports who owns each setting', async () => {
+    await additional({ deploy: false }, read(OWNED_BY_DEV));
+    expect(text()).toContain('Bedrock invocation logging  backgroundagent-dev');
+    expect(text()).toContain('API Gateway logging role    backgroundagent-dev');
+  });
+
+  test('reports an owner whose stack no longer exists', async () => {
+    const gone: AccountLoggingState = {
+      ...OWNED_BY_DEV,
+      bedrock: { ok: true, value: { configured: true, logGroupName: `${GROUP}retired`, stackName: 'retired', stackExists: false } },
+    };
+    await additional({ deploy: false, accountLoggingOwner: 'true' }, read(gone));
+    expect(text()).toContain('retired (stack no longer exists)');
+  });
+
+  test('defaults an additional deployment next to a live owner to not owning, and says so', async () => {
+    await additional({ deploy: false }, read(OWNED_BY_DEV));
+    expect(profileOf('backgroundagent-dev-b').accountLoggingOwner).toBe(false);
+    expect(text()).toContain('This deployment leaves them alone (accountLoggingOwner=false): backgroundagent-dev owns them');
+    expect(text()).toContain('--account-logging-owner true');
+  });
+
+  test('--account-logging-owner true overrides that default and names who it takes over from', async () => {
+    await additional({ deploy: false, accountLoggingOwner: 'true' }, read(OWNED_BY_DEV));
+    expect(profileOf('backgroundagent-dev-b').accountLoggingOwner).toBeUndefined();
+    expect(text()).toContain('takes them over from backgroundagent-dev');
+  });
+
+  test('a new deployment owns the settings when no live deployment does', async () => {
+    await additional({ deploy: false }, read(NOBODY));
+    expect(profileOf('backgroundagent-dev-b').accountLoggingOwner).toBeUndefined();
+    expect(text()).toContain('This deployment owns them');
+  });
+
+  test('does not write the setting for an ordinary first installation, so the profile does not change', async () => {
+    await setup({ features: 'none', deploy: false }, deps({ interactive: false, ...read(NOBODY) }));
+    expect(profileFile()).not.toHaveProperty('accountLoggingOwner');
+  });
+
+  test('a failed read is reported and the deployment keeps the default', async () => {
+    await additional({ deploy: false }, read(new Error('AccessDenied')));
+    expect(text()).toContain('Could not read the current owners (AccessDenied)');
+    expect(profileOf('backgroundagent-dev-b').accountLoggingOwner).toBeUndefined();
+  });
+
+  test('keeps what the deployed stack published when rerun', async () => {
+    const d = deps({
+      interactive: false,
+      describeStack: stacks({ 'backgroundagent-dev': stack({ DeploymentFeatures: 'none', ComputeTypes: 'agentcore', AccountLoggingOwner: 'false' }) }),
+      ...read(OWNED_BY_DEV),
+    });
+    await setup({ features: 'none', deploy: false }, d);
+    expect(profileFile().accountLoggingOwner).toBe(false);
+  });
+
+  test('a stack that predates the output owns the settings, and a rerun does not change that', async () => {
+    await setup({ features: 'none', deploy: false }, deps({
+      interactive: false, describeStack: stacks({ 'backgroundagent-dev': DEV }), ...read(OWNED_BY_DEV),
+    }));
+    expect(profileFile()).not.toHaveProperty('accountLoggingOwner');
+  });
+
+  test('warns before an owner hands the settings away', async () => {
+    await setup({ features: 'none', deploy: false, accountLoggingOwner: 'false' }, deps({
+      interactive: false, describeStack: stacks({ 'backgroundagent-dev': DEV }), ...read(OWNED_BY_DEV),
+    }));
+    expect(text()).toContain('This deployment owned them. Hand them to another deployment first');
+    expect(text()).toContain('No live deployment owns them');
+  });
+
+  test('refuses to deploy a non-owner into an account without an API Gateway role', async () => {
+    await expect(additional({ accountLoggingOwner: 'false' }, read(NOBODY))).rejects.toThrow(/No API Gateway CloudWatch role is set/);
+    expect(runs).toEqual([]);
+  });
+
+  test('only warns about the missing role when it just writes the profile', async () => {
+    await additional({ deploy: false, accountLoggingOwner: 'false' }, read(NOBODY));
+    expect(text()).toContain('No API Gateway CloudWatch role is set');
+    expect(profileOf('backgroundagent-dev-b').accountLoggingOwner).toBe(false);
+  });
+
+  test('writes the setting into the profile the diff and the deploy use', async () => {
+    await additional({}, read(OWNED_BY_DEV));
+    const candidate = runs[0].args[runs[0].args.length - 1].replace('deploymentProfile=', '');
+    expect(candidate).toContain('abca.deployment.json');
+    expect(profileOf('backgroundagent-dev-b').accountLoggingOwner).toBe(false);
+  });
+
+  test('rejects a flag value that is not true or false', async () => {
+    await expect(additional({ accountLoggingOwner: 'yes' }, read(NOBODY))).rejects.toThrow(/--account-logging-owner must be true or false/);
+  });
+
+  test('refuses persistent context that contradicts the choice', async () => {
+    fs.writeFileSync(path.join(root, 'cdk', 'cdk.context.json'), JSON.stringify({ accountLoggingOwner: 'true' }));
+    await expect(additional({ accountLoggingOwner: 'false' }, read(OWNED_BY_DEV))).rejects.toThrow(/cdk\/cdk.context.json sets accountLoggingOwner=true/);
+  });
+
+  test('reserves the context key for the wizard', async () => {
+    await expect(additional({ context: ['accountLoggingOwner=false'] }, read(NOBODY))).rejects.toThrow(/accountLoggingOwner/);
+  });
 });

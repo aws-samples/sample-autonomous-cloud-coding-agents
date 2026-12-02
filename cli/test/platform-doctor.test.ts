@@ -47,6 +47,15 @@ jest.mock('../src/dynamo-clients', () => ({
   documentClient: () => ({ send: (...args: unknown[]) => ddbSendMock(...args) }),
 }));
 
+// The account-level logging reads have their own tests; here they must not reach AWS.
+jest.mock('../src/account-logging', () => ({
+  readAccountLogging: async (region: string) => ({
+    region,
+    bedrock: { ok: true, value: { configured: false } },
+    apiGateway: { ok: true, value: {} },
+  }),
+}));
+
 const bedrockSendMock = jest.fn();
 jest.mock('@aws-sdk/client-bedrock', () => ({
   BedrockClient: jest.fn(() => ({ send: (...args: unknown[]) => bedrockSendMock(...args) })),

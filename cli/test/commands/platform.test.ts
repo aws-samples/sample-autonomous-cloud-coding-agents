@@ -43,6 +43,14 @@ jest.mock('@aws-sdk/client-bedrock', () => {
   };
 });
 
+// The account-level logging reads have their own tests; they must not reach AWS or count as model calls here.
+jest.mock('../../src/account-logging', () => ({
+  readAccountLogging: async (region: string) => ({
+    region,
+    bedrock: { ok: true, value: { configured: false } },
+    apiGateway: { ok: true, value: {} },
+  }),
+}));
 jest.mock('@aws-sdk/client-lambda-microvms', () => {
   const actual = jest.requireActual('@aws-sdk/client-lambda-microvms');
   return {

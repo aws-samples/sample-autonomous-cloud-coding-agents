@@ -30,6 +30,7 @@ import {
   MINIMAL_DEPLOYMENT_FEATURES,
   parseDeploymentProfile,
   readDeploymentProfile,
+  resolveAccountLoggingOwner,
   resolveDeploymentFeatures,
 } from '../../src/deployment/features';
 
@@ -173,5 +174,35 @@ describe('resolveDeploymentFeatures', () => {
     expect(() => resolveDeploymentFeatures(node({ enableLinearIdentityVault: true }), MINIMAL_DEPLOYMENT_FEATURES))
       .toThrow(/enableLinearIdentityVault requires the linear feature/);
     expect(resolveDeploymentFeatures(node({ enableLinearIdentityVault: true })).linear).toBe(true);
+  });
+});
+
+describe('accountLoggingOwner (#1085)', () => {
+  test('the profile carries it next to compute', () => {
+    expect(parseDeploymentProfile(profileJson({}, { accountLoggingOwner: false, compute: ['ecs'] }), 'p'))
+      .toEqual({ features: MINIMAL_DEPLOYMENT_FEATURES, compute: ['ecs'], accountLoggingOwner: false });
+  });
+
+  test('a profile without it parses to a profile without it, so the default applies', () => {
+    expect(parseDeploymentProfile(profileJson({}), 'p')).not.toHaveProperty('accountLoggingOwner');
+  });
+
+  test('defaults to owning the settings', () => {
+    expect(resolveAccountLoggingOwner(new App().node)).toBe(true);
+  });
+
+  test('the profile value applies when context does not set it', () => {
+    expect(resolveAccountLoggingOwner(new App().node, false)).toBe(false);
+  });
+
+  test.each([[false, true, 'true'], [true, false, 'false'], [true, false, false]])(
+    'context beats the profile (profile %p, context %p)', (profile, expected, context) => {
+      expect(resolveAccountLoggingOwner(new App({ context: { accountLoggingOwner: context } }).node, profile)).toBe(expected);
+    },
+  );
+
+  test('a context value that is not a boolean fails synthesis', () => {
+    expect(() => resolveAccountLoggingOwner(new App({ context: { accountLoggingOwner: 'no' } }).node))
+      .toThrow("accountLoggingOwner must be true or false, got 'no'");
   });
 });
