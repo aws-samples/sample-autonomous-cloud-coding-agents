@@ -64,7 +64,10 @@ const COMPONENTS: ReadonlyArray<readonly [string, readonly string[]]> = [
     'TaskOrchestrator', 'ConcurrencyMaintenance', 'OrchestrationReconciler', 'StrandedOrchestrationReconciler',
     'IterationHeartbeat', 'FanOutConsumer', 'ApprovalMetricsPublisherConsumer',
   ]],
-  ['Monitoring & alerts', ['TaskDashboard', 'OperationalAlerts', 'BudgetAlerts', 'ModelInvocationLogGroup', 'BedrockLoggingRole', 'ModelInvocationLogging']],
+  ['Monitoring & alerts', [
+    'TaskDashboard', 'OperationalAlerts', 'BudgetAlerts', 'MetricsLogGroup',
+    'ModelInvocationLogGroup', 'BedrockLoggingRole', 'ModelInvocationLogging',
+  ]],
   ['Slack', ['SlackIntegration']],
   ['Linear', ['LinearIntegration', 'LinearIdentityVault', 'LinearVaultConsentPageStack']],
   ['Jira', ['JiraIntegration']],
