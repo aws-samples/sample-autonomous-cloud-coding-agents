@@ -384,6 +384,7 @@ def _run_task_background(
     attachments: list[dict] | None = None,
     resolved_assets: list[dict] | None = None,
     microvm_id: str = "",
+    memory_used: dict | None = None,
 ) -> None:
     """Run the agent task in a background thread."""
     global _background_pipeline_failed
@@ -482,6 +483,7 @@ def _run_task_background(
             user_id=user_id,
             attachments=attachments,
             resolved_assets=resolved_assets,
+            memory_used=memory_used,
         )
         _background_pipeline_failed = False
     except Exception as e:
@@ -547,6 +549,9 @@ def _extract_invocation_params(inp: dict, request: Request) -> dict:
     # Registry assets (#246) resolved by the orchestrator; forwarded verbatim to
     # the pipeline, which applies the per-kind loaders (mcp_server → .mcp.json).
     resolved_assets = inp.get("resolved_assets") or []
+    # Memory kernel PoC: what the kernel served, a payload key of its own (not
+    # part of hydrated_context). Validated, fail-soft, by build_config.
+    memory_used = inp.get("memory_used")
     # Cedar HITL (§7.3) — per-task approval defaults + seeded allowlist.
     # Both are forwarded verbatim to the pipeline; the engine
     # validates shape at construction time and raises on bad input.
@@ -658,6 +663,7 @@ def _extract_invocation_params(inp: dict, request: Request) -> dict:
         "merge_branches": merge_branches,
         "cedar_policies": cedar_policies,
         "resolved_assets": resolved_assets,
+        "memory_used": memory_used,
         "approval_timeout_s": approval_timeout_s,
         "initial_approvals": initial_approvals,
         "initial_approval_gate_count": initial_approval_gate_count,

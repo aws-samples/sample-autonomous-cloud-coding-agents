@@ -69,7 +69,8 @@ def build_system_prompt(
         log("WARN", "System prompt contains {pr_number} placeholder but no pr_number in config")
         system_prompt = system_prompt.replace("{pr_number}", "(unknown)")
 
-    return _append_task_sections(system_prompt, config, overrides)
+    system_prompt = _append_task_sections(system_prompt, config, overrides)
+    return system_prompt + _memory_debrief_section(config)
 
 
 def build_repoless_system_prompt(
@@ -94,6 +95,19 @@ def build_repoless_system_prompt(
         "{memory_context}", _render_memory_context(hydrated_context)
     )
     return _append_task_sections(system_prompt, config, overrides)
+
+
+def _memory_debrief_section(config: TaskConfig) -> str:
+    """Memory kernel PoC: the run proposes memory only through its debrief.
+
+    Only with the kernel on (``config.memory_used`` present), and not for
+    read-only workflows: they may not write files (Cedar hard-deny).
+    """
+    if config.memory_used is None or config.read_only:
+        return ""
+    from task_debrief import debrief_prompt_section
+
+    return debrief_prompt_section(config.task_id)
 
 
 def _append_task_sections(system_prompt: str, config: TaskConfig, overrides: str) -> str:

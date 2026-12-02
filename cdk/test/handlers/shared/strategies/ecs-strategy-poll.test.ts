@@ -56,6 +56,7 @@ jest.mock('../../../../src/handlers/shared/orchestrator', () => ({
   loadBlueprintConfig: async () => ({ compute_type: 'ecs', runtime_arn: '' }),
   loadTask: async () => ({ task_id: 'TASK001', user_id: 'user-1', repo: 'org/repo', status: 'SUBMITTED' }),
   pollTaskStatus: (...a: unknown[]) => mockPollTaskStatus(...a),
+  recordSessionStart: async () => ({ outcome: 'transitioned' }),
   transitionTask: async () => undefined,
 }));
 jest.mock('../../../../src/handlers/shared/preflight', () => ({

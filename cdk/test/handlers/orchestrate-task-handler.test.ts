@@ -42,13 +42,15 @@ jest.mock('../../src/handlers/shared/jira-feedback', () => ({
   reportIssueFailure: (...a: unknown[]) => mockReportJiraFailure(...a),
 }));
 
-// The table behind the real `pollTaskStatus`, which the last describe puts in place
-// of its stub. `from` is a plain function: `resetAllMocks` would empty a jest.fn().
+// The table behind the real `pollTaskStatus` and `recordSessionStart`, which two
+// describes put in place of their stubs. `from` and the commands are plain
+// functions: `resetAllMocks` would empty a jest.fn().
 const mockDdbSend = jest.fn();
 jest.mock('@aws-sdk/client-dynamodb', () => ({ DynamoDBClient: jest.fn() }));
 jest.mock('@aws-sdk/lib-dynamodb', () => ({
   DynamoDBDocumentClient: { from: () => ({ send: (...a: unknown[]) => mockDdbSend(...a) }) },
-  GetCommand: jest.fn(),
+  GetCommand: function GetCommand(input: unknown) { return { _type: 'Get', input }; },
+  UpdateCommand: function UpdateCommand(input: unknown) { return { _type: 'Update', input }; },
 }));
 
 const mockAdmissionControl = jest.fn();
@@ -61,10 +63,13 @@ const mockLoadTask = jest.fn();
 const mockLogWarn = jest.fn();
 const mockPollTaskStatus = jest.fn();
 const mockQueueTask = jest.fn();
+const mockRecordSessionStart = jest.fn();
 const mockTransitionTask = jest.fn();
 jest.mock('../../src/handlers/shared/orchestrator', () => ({
   admissionControl: (...a: unknown[]) => mockAdmissionControl(...a),
-  buildComputeMetadata: () => ({}),
+  // Real, so the handle a replayed step rebuilds from the row is the one it recorded.
+  buildComputeMetadata: jest.requireActual('../../src/handlers/shared/orchestrator').buildComputeMetadata,
+  recordedSessionHandle: jest.requireActual('../../src/handlers/shared/orchestrator').recordedSessionHandle,
   emitTaskEvent: (...a: unknown[]) => mockEmitTaskEvent(...a),
   envelopeFor: () => ({
     log: { info: jest.fn(), warn: (...a: unknown[]) => mockLogWarn(...a), error: jest.fn() },
@@ -78,6 +83,7 @@ jest.mock('../../src/handlers/shared/orchestrator', () => ({
   pollTaskStatus: (...a: unknown[]) => mockPollTaskStatus(...a),
   queueTask: (...a: unknown[]) => mockQueueTask(...a),
   transitionTask: (...a: unknown[]) => mockTransitionTask(...a),
+  recordSessionStart: (...a: unknown[]) => mockRecordSessionStart(...a),
 }));
 
 jest.mock('../../src/handlers/shared/preflight', () => ({
@@ -86,11 +92,12 @@ jest.mock('../../src/handlers/shared/preflight', () => ({
 
 const mockStartSession = jest.fn();
 const mockPollSession = jest.fn();
+const mockStopSession = jest.fn();
 jest.mock('../../src/handlers/shared/compute-strategy', () => ({
   resolveComputeStrategy: () => ({
     startSession: (...a: unknown[]) => mockStartSession(...a),
     pollSession: (...a: unknown[]) => mockPollSession(...a),
-    stopSession: jest.fn(),
+    stopSession: (...a: unknown[]) => mockStopSession(...a),
   }),
 }));
 jest.mock('../../src/handlers/shared/strategies/ecs-strategy', () => ({ deleteEcsPayload: jest.fn() }));
@@ -103,6 +110,7 @@ import { retryPresets, type DurableExecutionHandler } from '@aws/durable-executi
 import { TaskStatus, type TaskStatusType } from '../../src/constructs/task-status';
 import { handler as exportedHandler } from '../../src/handlers/orchestrate-task';
 import type { PollState } from '../../src/handlers/shared/orchestrator';
+import { fakeTaskRow } from './fake-task-row';
 
 // The mock at the top of this file makes `withDurableExecution` return the function it is
 // given, so the export is the raw durable handler here: it takes the task event and a
@@ -199,6 +207,11 @@ beforeEach(() => {
   });
   mockFailTask.mockImplementation(async (_id: string, from: TaskStatusType) => {
     if (taskStatus === from) taskStatus = TaskStatus.FAILED;
+  });
+  // Its first write is the HYDRATING to RUNNING transition; most tests see it there.
+  mockRecordSessionStart.mockImplementation(async (taskId: string, attrs: unknown) => {
+    await mockTransitionTask(taskId, TaskStatus.HYDRATING, TaskStatus.RUNNING, attrs);
+    return { outcome: 'transitioned' };
   });
 });
 
@@ -328,6 +341,103 @@ describe('start-session step', () => {
       expect.stringContaining('session_started'),
       expect.objectContaining({ session_id: handle.sessionId }),
     );
+  });
+});
+
+describe('start-session step on a task that names a session', () => {
+  // The real `recordSessionStart` over one task row; every other helper reads and
+  // moves the same row.
+  const { recordSessionStart } = jest.requireActual<typeof import('../../src/handlers/shared/orchestrator')>(
+    '../../src/handlers/shared/orchestrator',
+  );
+  const SESSION_B = { ...HANDLE, sessionId: 'session-2' };
+  const ECS_SESSION_B = { ...ECS_HANDLE, sessionId: `${ECS_TASK_ARN}-2`, taskArn: `${ECS_TASK_ARN}-2` };
+  let fake: ReturnType<typeof fakeTaskRow>;
+
+  beforeEach(() => {
+    fake = fakeTaskRow({ task_id: 'TASK001', user_id: 'user-1', repo: 'org/repo', status: TaskStatus.SUBMITTED });
+    mockDdbSend.mockImplementation(fake.send);
+    mockRecordSessionStart.mockImplementation(recordSessionStart);
+    mockLoadTask.mockImplementation(async () => structuredClone(fake.row));
+    mockHydrateAndTransition.mockImplementation(async () => {
+      fake.row.status = TaskStatus.HYDRATING;
+      return { repo_url: 'org/repo', task_id: 'TASK001' };
+    });
+    mockFailTask.mockImplementation(async (_id: string, from: TaskStatusType) => {
+      if (fake.row.status === from) fake.row.status = TaskStatus.FAILED;
+    });
+  });
+
+  /** Runs the handler; start-session runs twice when `replayStart`, the first result lost. */
+  async function run(replayStart: boolean) {
+    const { ctx } = fakeContext();
+    const results: Record<string, unknown> = {};
+    const context = {
+      ...ctx,
+      step: async (name: string, fn: () => Promise<unknown>, opts?: Parameters<typeof ctx.step>[2]) => {
+        if (replayStart && name === 'start-session') await fn(); // committed, checkpoint lost
+        results[name] = await ctx.step(name, fn, opts);
+        return results[name];
+      },
+    };
+    await handler({ task_id: 'TASK001' }, context as never);
+    return results['start-session'];
+  }
+
+  test.each([
+    ['agentcore', HANDLE, SESSION_B],
+    ['ecs', ECS_HANDLE, ECS_SESSION_B],
+  ])('an %s step replayed after its write committed reuses the recorded session', async (computeType, first, second) => {
+    mockLoadBlueprintConfig.mockResolvedValue({ compute_type: computeType, runtime_arn: RUNTIME_ARN });
+    mockStartSession.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+
+    const result = await run(true);
+
+    expect(mockStartSession).toHaveBeenCalledTimes(1);
+    expect(result).toEqual(first);
+    expect(fake.row).toMatchObject({ status: TaskStatus.RUNNING, session_id: first.sessionId });
+    expect(mockStopSession).not.toHaveBeenCalled();
+    expect(mockFailTask).not.toHaveBeenCalled();
+    expect(mockFinalizeTask).toHaveBeenCalledTimes(1);
+  });
+
+  test('a session started while another run recorded its own is stopped, and the recorded one kept', async () => {
+    // Another execution of this step recorded session-1 while this one was
+    // starting session-2: the strong read before the start still saw HYDRATING.
+    mockStartSession.mockImplementation(async () => {
+      Object.assign(fake.row, {
+        status: TaskStatus.RUNNING,
+        session_id: HANDLE.sessionId,
+        compute_type: 'agentcore',
+        compute_metadata: { runtimeArn: RUNTIME_ARN },
+        agent_runtime_arn: RUNTIME_ARN,
+      });
+      return SESSION_B;
+    });
+
+    const result = await run(false);
+
+    expect(result).toEqual(HANDLE);
+    expect(fake.row.session_id).toBe(HANDLE.sessionId);
+    expect(mockStopSession).toHaveBeenCalledTimes(1);
+    expect(mockStopSession).toHaveBeenCalledWith(SESSION_B);
+    expect(mockEmitTaskEvent.mock.calls.map(call => call[1])).not.toContain('session_started');
+    expect(mockFinalizeTask).toHaveBeenCalledTimes(1);
+  });
+
+  test('a session started for a task that was cancelled meanwhile is stopped, and the task finalized', async () => {
+    mockStartSession.mockImplementation(async () => {
+      fake.row.status = TaskStatus.CANCELLED;
+      return HANDLE;
+    });
+
+    const result = await run(false);
+
+    expect(result).toBeNull();
+    expect(fake.row.session_id).toBeUndefined();
+    expect(mockStopSession).toHaveBeenCalledWith(HANDLE);
+    expect(mockFailTask).not.toHaveBeenCalled();
+    expect(mockFinalizeTask).toHaveBeenCalledTimes(1);
   });
 });
 

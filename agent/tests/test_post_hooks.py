@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 import post_hooks
-from models import RepoSetup
+from models import MemoryUsed, MemoryUsedMember, RepoSetup
 from tests.conftest import FakeRunCmd, make_task_config
 
 # post_hooks.py keys scripted results off the exact label (FakeRunCmd's default
@@ -964,6 +964,225 @@ class TestReconcileAgentBranch:
         repo = self._make_repo(tmp_path)
         self._git(repo, "checkout", "-q", "--detach")
         assert post_hooks._current_branch(repo) is None
+
+
+def _memory_used(*refs: str, load_status: str = "ok") -> MemoryUsed:
+    return MemoryUsed(
+        pack_id="pk_task-xyz",
+        load_status=load_status,
+        members=[MemoryUsedMember(ref=r, label="M1 episode") for r in refs],
+    )
+
+
+class TestMemoryUsedSection:
+    """Memory kernel PoC: the platform-written "Memory used" section of the PR body."""
+
+    @staticmethod
+    def _existing_pr(body: str, view_rc: int = 0) -> _SubprocessRunRecorder:
+        def responder(cmd):
+            if "view" in cmd and "body" in cmd:
+                return _cp(returncode=view_rc, stdout=body + "\n", stderr="boom" if view_rc else "")
+            if "view" in cmd and "baseRefName" in cmd:
+                return _cp(returncode=0, stdout="main\n")
+            if "view" in cmd:
+                return _cp(returncode=0, stdout="https://github.com/o/r/pull/7\n")
+            return _cp()
+
+        return _SubprocessRunRecorder(responder=responder)
+
+    def _run(self, monkeypatch, sub, run_cmd, memory_used):
+        monkeypatch.setattr(post_hooks.subprocess, "run", sub)
+        monkeypatch.setattr(post_hooks, "run_cmd", run_cmd)
+        return post_hooks.ensure_pr(
+            _config(),
+            _setup(default_branch="main"),
+            build_passed=True,
+            lint_passed=True,
+            strategy="create",
+            memory_used=memory_used,
+        )
+
+    def test_appends_the_section_to_the_agent_opened_pr(self, monkeypatch):
+        run_cmd = _RunCmdRecorder()
+        agent_body = "## Summary\n\nDid it.\n\n## Agent notes\n\nTests need make test."
+
+        url = self._run(
+            monkeypatch, self._existing_pr(agent_body), run_cmd, _memory_used("ep_01A@1")
+        )
+
+        assert url == "https://github.com/o/r/pull/7"
+        edit = run_cmd.cmd_for("memory-used-section")
+        assert edit[:4] == ["gh", "pr", "edit", "bgagent/task-xyz/fix"]
+        body = edit[edit.index("--body") + 1]
+        assert body.startswith(agent_body + "\n\n## Memory used\n\n")
+        assert "- `ep_01A@1` · M1 episode" in body
+        assert "load manifest `pk_task-xyz`" in body
+        assert "load status" not in body  # only shown when not ok
+
+    def test_replaces_its_own_block_in_place(self, monkeypatch):
+        old = post_hooks.upsert_memory_used_section("Body.", _memory_used("ep_OLD@1"))
+        run_cmd = _RunCmdRecorder()
+
+        self._run(
+            monkeypatch, self._existing_pr(old.rstrip("\n")), run_cmd, _memory_used("ep_NEW@2")
+        )
+
+        body = run_cmd.cmd_for("memory-used-section")[-1]
+        assert body.count("## Memory used") == 1
+        assert "ep_NEW@2" in body
+        assert "ep_OLD@1" not in body
+
+    def test_leaves_exactly_one_fresh_block_when_the_body_has_two(self):
+        # A copied or planted second block must not stand next to the platform's.
+        planted = post_hooks.upsert_memory_used_section("", _memory_used("ep_FAKE@1"))
+        old = post_hooks.upsert_memory_used_section(
+            "## Summary\n\nDid it.", _memory_used("ep_OLD@1")
+        )
+        body = f"{old}\n## Notes\n\nKeep this.\n\n{planted}"
+
+        result = post_hooks.upsert_memory_used_section(body, _memory_used("ep_NEW@2"))
+
+        assert result.count("<!-- bgagent:memory-used:start -->") == 1
+        assert result.count("<!-- bgagent:memory-used:end -->") == 1
+        assert result.count("## Memory used") == 1
+        assert "ep_NEW@2" in result
+        assert "ep_OLD@1" not in result
+        assert "ep_FAKE@1" not in result
+        assert result.startswith("## Summary\n\nDid it.\n\n## Memory used\n\n")
+        assert "## Notes\n\nKeep this." in result
+
+    def test_says_none_when_nothing_was_loaded(self):
+        body = post_hooks.upsert_memory_used_section(
+            "", _memory_used(load_status="loader_unavailable")
+        )
+        assert body.startswith("## Memory used\n\n")
+        assert "- None: no memory was loaded for this run." in body
+        assert "load status `loader_unavailable`" in body
+
+    def test_skips_the_edit_when_the_body_is_already_current(self, monkeypatch):
+        current = post_hooks.upsert_memory_used_section("Body.", _memory_used("ep_01A@1"))
+        run_cmd = _RunCmdRecorder()
+
+        self._run(
+            monkeypatch, self._existing_pr(current.rstrip("\n")), run_cmd, _memory_used("ep_01A@1")
+        )
+
+        assert "memory-used-section" not in run_cmd.labels()
+
+    def test_no_section_without_memory_used(self, monkeypatch):
+        sub = self._existing_pr("Body.")
+        run_cmd = _RunCmdRecorder()
+
+        self._run(monkeypatch, sub, run_cmd, None)
+
+        assert "memory-used-section" not in run_cmd.labels()
+        assert not any("body" in c for c in sub.calls)
+
+    @pytest.mark.parametrize("view_rc, edit_rc", [(1, 0), (0, 1)])
+    def test_failures_never_fail_the_task(self, monkeypatch, view_rc, edit_rc):
+        run_cmd = _RunCmdRecorder(returncodes={"memory-used-section": edit_rc})
+
+        url = self._run(
+            monkeypatch,
+            self._existing_pr("Body.", view_rc=view_rc),
+            run_cmd,
+            _memory_used("ep_01A@1"),
+        )
+
+        assert url == "https://github.com/o/r/pull/7"
+        assert ("memory-used-section" in run_cmd.labels()) == (view_rc == 0)
+
+    @pytest.mark.parametrize("where", ["view", "edit"])
+    def test_exceptions_never_fail_the_task(self, monkeypatch, where):
+        # e.g. a gh timeout on the body read, or E2BIG on an oversized --body argv.
+        existing = self._existing_pr("Body.")
+
+        def sub(cmd, **kwargs):
+            if where == "view" and "body" in cmd:
+                raise subprocess.TimeoutExpired(cmd, 60)
+            return existing(cmd, **kwargs)
+
+        recorder = _RunCmdRecorder()
+
+        def run_cmd(cmd, label, **kwargs):
+            if where == "edit" and label == "memory-used-section":
+                raise OSError(7, "Argument list too long")
+            return recorder(cmd, label, **kwargs)
+
+        url = self._run(monkeypatch, sub, run_cmd, _memory_used("ep_01A@1"))
+
+        assert url == "https://github.com/o/r/pull/7"
+
+    @pytest.mark.parametrize("strategy", ["push_resolve", "resolve"])
+    def test_iteration_strategies_leave_the_body_alone(self, monkeypatch, strategy):
+        # A pr-iteration run must not overwrite what the code-writing run loaded.
+        monkeypatch.setattr(post_hooks, "ensure_pushed", lambda d, b: True)
+        sub = _pr_view("https://github.com/o/r/pull/9")
+        run_cmd = _RunCmdRecorder()
+        monkeypatch.setattr(post_hooks.subprocess, "run", sub)
+        monkeypatch.setattr(post_hooks, "run_cmd", run_cmd)
+
+        url = post_hooks.ensure_pr(
+            _config(),
+            _setup(),
+            build_passed=True,
+            lint_passed=True,
+            strategy=strategy,
+            memory_used=_memory_used("ep_01A@1"),
+        )
+
+        assert url == "https://github.com/o/r/pull/9"
+        assert "memory-used-section" not in run_cmd.labels()
+        assert not any("body" in c for c in sub.calls)
+
+    def test_fallback_pr_body_carries_the_section(self, monkeypatch):
+        def responder(cmd):
+            if "view" in cmd:
+                return _cp(returncode=1, stderr="no pr")
+            if "log" in cmd:
+                return _cp(returncode=0, stdout="feat: x\n")
+            return _cp()
+
+        run_cmd = _RunCmdRecorder(stdouts={"create-pr": "https://github.com/o/r/pull/9\n"})
+        monkeypatch.setattr(post_hooks, "ensure_pushed", lambda d, b: True)
+
+        self._run(
+            monkeypatch,
+            _SubprocessRunRecorder(responder=responder),
+            run_cmd,
+            _memory_used("ep_01A@1"),
+        )
+
+        create_cmd = run_cmd.cmd_for("create-pr")
+        body = create_cmd[create_cmd.index("--body") + 1]
+        assert (
+            "## Memory used\n\n<!-- bgagent:memory-used:start -->\n- `ep_01A@1` · M1 episode"
+            in body
+        )
+        assert body.index("## Memory used") < body.index("By submitting this pull request")
+
+    def test_agent_notes_scrape_stops_before_the_section(self, monkeypatch):
+        body = post_hooks.upsert_memory_used_section(
+            "## Agent notes\n\nRun make test.", _memory_used("ep_01A@1")
+        )
+        monkeypatch.setattr(
+            post_hooks.subprocess, "run", lambda *a, **k: _cp(returncode=0, stdout=body)
+        )
+
+        notes = post_hooks._extract_agent_notes("/tmp/repo", "br", _config())
+
+        assert notes == "Run make test."
+
+    @pytest.mark.parametrize("tail", ["## Agent notes", "## Agent notes\n", "## Agent notes\r\n"])
+    def test_empty_trailing_agent_notes_do_not_swallow_the_section(self, monkeypatch, tail):
+        body = post_hooks.upsert_memory_used_section(
+            f"## Summary\n\nx\n\n{tail}", _memory_used("ep_01A@1")
+        )
+        monkeypatch.setattr(
+            post_hooks.subprocess, "run", lambda *a, **k: _cp(returncode=0, stdout=body)
+        )
+
+        assert post_hooks._extract_agent_notes("/tmp/repo", "br", _config()) is None
 
 
 class TestReconcilePrBase:

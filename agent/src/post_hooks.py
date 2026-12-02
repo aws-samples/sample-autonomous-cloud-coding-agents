@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 from shell import log, run_cmd
 
 if TYPE_CHECKING:
-    from models import AgentResult, RepoSetup, TaskConfig
+    from models import AgentResult, MemoryUsed, RepoSetup, TaskConfig
 
 # Default verification commands. A repo that uses mise gets these for free; a
 # non-mise repo sets ``pipeline.buildCommand`` / ``lintCommand`` in its
@@ -655,6 +655,113 @@ def _reconcile_pr_base(repo_dir: str, branch: str, config: TaskConfig, expected_
         )
 
 
+# Memory kernel PoC: the platform owns the block between these markers, so a
+# re-run replaces it in place. The heading sits above the start marker, so the
+# "## Agent notes" scrape (``_extract_agent_notes``) stops before the block.
+_MEMORY_USED_HEADING = "## Memory used"
+_MEMORY_USED_START = "<!-- bgagent:memory-used:start -->"
+_MEMORY_USED_END = "<!-- bgagent:memory-used:end -->"
+_MEMORY_USED_BLOCK = re.compile(
+    re.escape(_MEMORY_USED_START) + r".*?" + re.escape(_MEMORY_USED_END), re.DOTALL
+)
+# A block to remove, with the section heading right above it, if there is one.
+_EXTRA_MEMORY_USED_SECTION = re.compile(
+    r"(?:^" + re.escape(_MEMORY_USED_HEADING) + r"[ \t]*\r?\n\s*)?" + _MEMORY_USED_BLOCK.pattern,
+    re.DOTALL | re.MULTILINE,
+)
+
+
+def render_memory_used_block(memory_used: MemoryUsed) -> str:
+    """The marker-delimited "Memory used" block: ledger refs and labels, never content."""
+    if memory_used.members:
+        lines = [f"- `{m.ref}` · {m.label}" for m in memory_used.members]
+    else:
+        lines = ["- None: no memory was loaded for this run."]
+    status = "" if memory_used.load_status == "ok" else f", load status `{memory_used.load_status}`"
+    return "\n".join(
+        [
+            _MEMORY_USED_START,
+            *lines,
+            "",
+            f"_Written by the platform from load manifest `{memory_used.pack_id}`{status}._",
+            _MEMORY_USED_END,
+        ]
+    )
+
+
+def upsert_memory_used_section(body: str, memory_used: MemoryUsed) -> str:
+    """Leave exactly one platform block in ``body``, written fresh.
+
+    The first block is replaced in place, and every other one is removed with its
+    heading, so a copied or planted block cannot stand next to the platform's
+    listing. Without a block, the section is appended.
+    """
+    block = render_memory_used_block(memory_used)
+    first = _MEMORY_USED_BLOCK.search(body)
+    if first:
+        rest = _EXTRA_MEMORY_USED_SECTION.sub("", body[first.end() :])
+        return f"{body[: first.start()]}{block}{rest}"
+    prefix = f"{body.rstrip()}\n\n" if body.strip() else ""
+    return f"{prefix}{_MEMORY_USED_HEADING}\n\n{block}\n"
+
+
+def _sync_memory_used_section(
+    repo_dir: str, branch: str, config: TaskConfig, memory_used: MemoryUsed | None
+) -> None:
+    """Write the "Memory used" section into an agent-opened PR. Best-effort, never raises.
+
+    A no-op without ``memory_used`` (the memory kernel is off).
+    """
+    if memory_used is None:
+        return
+    try:
+        result = subprocess.run(
+            [
+                "gh",
+                "pr",
+                "view",
+                branch,
+                "--repo",
+                config.repo_url,
+                "--json",
+                "body",
+                "-q",
+                ".body",
+            ],
+            cwd=repo_dir,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if result.returncode != 0:
+            stderr_msg = result.stderr.strip() if result.stderr else "(no stderr)"
+            log("WARN", f"Could not read PR body for the Memory used section: {stderr_msg}")
+            return
+        body = result.stdout.rstrip("\n")
+        new_body = upsert_memory_used_section(body, memory_used)
+        if new_body == body:
+            return
+        edit = run_cmd(
+            ["gh", "pr", "edit", branch, "--repo", config.repo_url, "--body", new_body],
+            label="memory-used-section",
+            cwd=repo_dir,
+            check=False,
+        )
+        if edit.returncode == 0:
+            log("POST", f"Memory used section written ({len(memory_used.members)} record(s))")
+        else:
+            log("WARN", f"Failed to write the Memory used section (gh exit {edit.returncode})")
+    except Exception as e:
+        log("WARN", f"Failed to write the Memory used section: {type(e).__name__}: {e}")
+
+
+def _memory_used_body_section(memory_used: MemoryUsed | None) -> str:
+    """The "Memory used" section of a fallback PR body, or nothing without the kernel."""
+    if memory_used is None:
+        return ""
+    return f"{_MEMORY_USED_HEADING}\n\n{render_memory_used_block(memory_used)}\n\n"
+
+
 def ensure_pr(
     config: TaskConfig,
     setup: RepoSetup,
@@ -662,6 +769,7 @@ def ensure_pr(
     lint_passed: bool,
     agent_result: AgentResult | None = None,
     strategy: str = "create",
+    memory_used: MemoryUsed | None = None,
 ) -> str | None:
     """Realize the PR per the workflow's ``ensure_pr`` strategy.
 
@@ -679,6 +787,9 @@ def ensure_pr(
     branch or PR creation failed. ``build_passed`` and ``lint_passed`` control
     the verification status shown in the PR body; ``build_passed`` is None when
     the build command could not run, and the body then says so instead of PASS.
+    With ``memory_used`` (memory kernel PoC) the ``create`` strategy also writes
+    the "Memory used" section, into the agent-opened PR or the fallback body;
+    other strategies leave the body alone.
     """
     repo_dir = setup.repo_dir
     branch = setup.branch
@@ -726,6 +837,7 @@ def ensure_pr(
         # orchestrator-supplied / detected base if it disagrees (stacked-child
         # + root wrong-base fix).
         _reconcile_pr_base(repo_dir, branch, config, default_branch)
+        _sync_memory_used_section(repo_dir, branch, config, memory_used)
         return pr_url
 
     # Check if there are any commits on this branch beyond the default branch
@@ -798,6 +910,8 @@ def ensure_pr(
             "`pipeline.buildCommand` in this repo's ABCA blueprint (e.g. `npm run build`).\n\n"
         )
 
+    memory_section = _memory_used_body_section(memory_used)
+
     pr_body = (
         f"## Summary\n\n"
         f"{task_source}"
@@ -808,6 +922,7 @@ def ensure_pr(
         f"- `{build_label}` (post-agent): **{build_status}**\n"
         f"- `{lint_label}` (post-agent): **{lint_status}**\n"
         f"{cost_line}\n"
+        f"{memory_section}"
         f"---\n\n"
         f"By submitting this pull request, I confirm that you can use, modify, copy, "
         f"and redistribute this contribution, under the terms of the "
@@ -854,7 +969,9 @@ def _extract_agent_notes(repo_dir: str, branch: str, config: TaskConfig) -> str 
         return None
     # Find "## Agent notes" section
     match = re.search(
-        r"##\s*Agent\s*notes\s*\n(.*?)(?=\n##\s|\Z)",
+        # [ \t\r]* (not \s*) keeps the heading match on its own line, so an
+        # empty section cannot swallow the next one (e.g. "## Memory used").
+        r"##\s*Agent\s*notes[ \t\r]*\n(.*?)(?=\n##\s|\Z)",
         body,
         re.DOTALL | re.IGNORECASE,
     )

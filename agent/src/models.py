@@ -65,6 +65,36 @@ class MemoryContext(BaseModel):
     past_episodes: list[str] = Field(default_factory=list)
 
 
+class MemoryUsedMember(BaseModel):
+    """One record a run loaded: its ledger reference and kernel label, never its content.
+
+    The patterns keep these values inert in the platform-written PR body.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # ``{id}@{version}`` (memory kernel PoC, cdk/src/handlers/shared/memory-kernel/ledger.ts).
+    ref: str = Field(pattern=r"^[a-z]+_[A-Za-z0-9]+@[1-9][0-9]{0,5}$")
+    label: str = Field(pattern=r"^[A-Za-z0-9 ]{1,40}$")
+
+
+class MemoryUsed(BaseModel):
+    """What the memory kernel served this run — mirrors MemoryUsed in memory-kernel/ledger.ts.
+
+    Present only when the stack runs the memory kernel. The orchestrator sends it as
+    the payload's own ``memory_used`` key, never inside ``hydrated_context``: an agent
+    image that predates the kernel ignores an unknown payload key, but its
+    ``HydratedContext`` forbids one and would fail the task. Rendered as the PR's
+    "Memory used" section.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    pack_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
+    load_status: str = Field(pattern=r"^[a-z_]{1,32}$")
+    members: list[MemoryUsedMember] = Field(default_factory=list)
+
+
 # Trust classification for content sources — mirrors ContentTrustLevel in context-hydration.ts.
 # 'trusted': user-supplied input, 'untrusted-external': GitHub-sourced content,
 # 'memory': memory records.
@@ -267,6 +297,11 @@ class TaskConfig(BaseModel):
     # Attachments from the orchestrator payload. Validated as
     # AttachmentConfig models. Empty list for tasks without attachments.
     attachments: list[AttachmentConfig] = Field(default_factory=list)
+    # Memory kernel PoC: what the kernel served this run (the payload's
+    # ``memory_used``). Set only in kernel mode, where it adds the debrief prompt,
+    # the debrief upload and the PR's "Memory used" section, and turns off the V1
+    # memory writes. An invalid value is dropped by build_config.
+    memory_used: MemoryUsed | None = None
 
     @model_validator(mode="after")
     def _validate_trace_requires_user_id(self) -> Self:

@@ -46,6 +46,7 @@ describe('componentForPath', () => {
     // The scheduled maintenance jobs: one nested stack, so one resource of the root stack.
     ['ConcurrencyMaintenance.NestedStack/ConcurrencyMaintenance.NestedStackResource', 'Orchestration'],
     ['Microvm.NestedStack/Microvm.NestedStackResource', 'Agent runtime'],
+    ['MemoryKernelStack.NestedStack/MemoryKernelStack.NestedStackResource', 'Agent runtime'],
     ['AgentPluginsBlueprint/RepoConfigCR', 'Repository onboarding'],
     ['Custom::S3AutoDeleteObjectsCustomResourceProvider/Role', 'Platform helpers'],
   ])('%s → %s', (constructPath, component) => {

@@ -13,7 +13,7 @@ from config import (
     resolve_jira_oauth_token,
     resolve_linear_api_token,
 )
-from models import TaskConfig
+from models import MemoryUsed, MemoryUsedMember, TaskConfig
 
 # Stamps that both `_is_expiring` helpers must treat as malformed. The two with a "Z"
 # that is not the zone suffix pin the explicit `.replace("Z", "+00:00")`: parsed raw
@@ -199,6 +199,57 @@ class TestBuildConfig:
         )
         assert config.task_id
         assert len(config.task_id) == 12
+
+
+class TestMemoryUsed:
+    """Memory kernel PoC: the payload's ``memory_used`` key, validated fail-soft."""
+
+    @staticmethod
+    def _config(**extra) -> TaskConfig:
+        return build_config(
+            repo_url="owner/repo",
+            task_description="fix bug",
+            github_token="ghp_test",
+            aws_region="us-east-1",
+            task_id="test-id",
+            **extra,
+        )
+
+    def test_absent_by_default(self):
+        assert self._config().memory_used is None
+
+    def test_accepts_the_orchestrator_shape(self):
+        config = self._config(
+            memory_used={
+                "pack_id": "pk_01TASK",
+                "load_status": "ok",
+                "members": [{"ref": "ep_01J8F2@1", "label": "M1 episode"}],
+            }
+        )
+        assert config.memory_used == MemoryUsed(
+            pack_id="pk_01TASK",
+            load_status="ok",
+            members=[MemoryUsedMember(ref="ep_01J8F2@1", label="M1 episode")],
+        )
+
+    @pytest.mark.parametrize(
+        "memory_used",
+        [
+            {
+                "pack_id": "pk_1",
+                "load_status": "ok",
+                "members": [{"ref": "ep_01@1", "label": "M2 repo-knowledge"}],
+            },
+            {"pack_id": "pk_1", "load_status": "ok", "extra": 1},
+            "pk_1",
+        ],
+    )
+    def test_an_invalid_value_is_dropped_and_logged_not_the_task(self, memory_used, capfd):
+        # Memory fails open: orchestrator/agent drift must not fail every run.
+        config = self._config(memory_used=memory_used)
+        assert config.memory_used is None
+        assert config.task_description == "fix bug"
+        assert "Ignoring invalid memory_used from the orchestrator" in capfd.readouterr().out
 
 
 class TestResolveLinearApiToken:

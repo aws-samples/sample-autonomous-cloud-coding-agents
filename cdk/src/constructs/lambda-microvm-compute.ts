@@ -32,7 +32,12 @@ import { CHANNEL_OAUTH_SECRET_PATTERNS } from '../deployment/features';
 import { LAMBDA_MICROVM_SUPPORTED_REGIONS, isLambdaMicrovmRegionSupported } from '../handlers/shared/microvm-regions';
 import { AgentMemory } from './agent-memory';
 import { AgentSessionRole } from './agent-session-role';
-import { inferenceProfileId, resolveBedrockGeoRegion, resolveBedrockModelIds } from './bedrock-models';
+import {
+  defaultBedrockProjectArn,
+  inferenceProfileId,
+  resolveBedrockGeoRegion,
+  resolveBedrockModelIds,
+} from './bedrock-models';
 
 /**
  * Fallback expiry for /run payloads and private launch references. Finalization
@@ -779,6 +784,8 @@ export class LambdaMicrovmCompute extends Construct {
         }),
       );
     }
+    // Newer models also authorize each call against the account's default project.
+    bedrockResources.push(defaultBedrockProjectArn(this));
     this.executionRole.addToPrincipalPolicy(new iam.PolicyStatement({
       actions: [
         'bedrock:InvokeModel',

@@ -32,6 +32,7 @@ import { CHANNEL_OAUTH_SECRET_PATTERNS } from '../deployment/features';
 import { AgentMemory } from './agent-memory';
 import { AgentSessionRole } from './agent-session-role';
 import {
+  defaultBedrockProjectArn,
   PLATFORM_DEFAULT_AUX_MODEL_ID,
   PLATFORM_DEFAULT_MODEL_ID,
   inferenceProfileId,
@@ -694,6 +695,8 @@ export class EcsAgentCluster extends Construct {
         }),
       );
     }
+    // Newer models also authorize each call against the account's default project.
+    bedrockResources.push(defaultBedrockProjectArn(this));
     taskRole.addToPrincipalPolicy(new iam.PolicyStatement({
       actions: [
         'bedrock:InvokeModel',

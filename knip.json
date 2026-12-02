@@ -1,7 +1,8 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "ignore": [
-    ".semgrep/**"
+    ".semgrep/**",
+    "poc/**"
   ],
   "ignoreBinaries": [
     "mise",

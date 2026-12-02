@@ -1,15 +1,20 @@
 """Unit tests for models.py — Pydantic models (the TaskType enum was removed in #248)."""
 
+from typing import Self
+
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from models import (
     SUPPORTED_HYDRATED_CONTEXT_VERSION,
     AgentResult,
+    ContentTrustLevel,
     GitHubIssue,
     HydratedContext,
     IssueComment,
     MemoryContext,
+    MemoryUsed,
+    MemoryUsedMember,
     RepoSetup,
     TaskConfig,
     TaskResult,
@@ -138,6 +143,134 @@ class TestMemoryContext:
         mc = MemoryContext()
         with pytest.raises(ValidationError):
             mc.repo_knowledge = ["new"]  # ty: ignore[invalid-assignment]
+
+
+class TestMemoryUsed:
+    """Memory kernel PoC: the orchestrator's memory_used shape (memory-kernel/ledger.ts)."""
+
+    def test_accepts_the_orchestrator_shape(self):
+        used = MemoryUsed.model_validate(
+            {
+                "pack_id": "pk_01TASK",
+                "load_status": "ok",
+                "members": [{"ref": "ep_01J8F2@1", "label": "M1 episode"}],
+            }
+        )
+        assert used.members == [MemoryUsedMember(ref="ep_01J8F2@1", label="M1 episode")]
+
+    @pytest.mark.parametrize(
+        "member",
+        [
+            {"ref": "ep_01@1](https://evil)", "label": "M1 episode"},
+            {"ref": "ep_01@0", "label": "M1 episode"},
+            {"ref": "ep_01@1", "label": "**trust me**"},
+            {"ref": "ep_01@1", "label": "M1 episode", "content": "leaked"},
+        ],
+    )
+    def test_rejects_values_that_could_inject_into_the_pr_body(self, member):
+        with pytest.raises(ValidationError):
+            MemoryUsed(pack_id="pk_1", load_status="ok", members=[member])
+
+    def test_rejects_unknown_fields(self):
+        with pytest.raises(ValidationError):
+            MemoryUsed.model_validate({"pack_id": "pk_1", "load_status": "ok", "extra": 1})
+
+    def test_hydrated_context_still_forbids_memory_used(self):
+        # It travels as a payload key of its own; inside hydrated_context it is an
+        # unknown key, rejected as on main.
+        with pytest.raises(ValidationError) as excinfo:
+            HydratedContext.model_validate(
+                {"user_prompt": "x", "memory_used": {"pack_id": "pk_1", "load_status": "ok"}}
+            )
+        assert [(e["loc"], e["type"]) for e in excinfo.value.errors()] == [
+            (("memory_used",), "extra_forbidden")
+        ]
+
+
+class _PreKernelHydratedContext(BaseModel):
+    """``HydratedContext`` as an agent image that predates the memory kernel has it.
+
+    Copied from agent/src/models.py on main at 683925a3, the base of the kernel PoC.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    version: int = 1
+    user_prompt: str
+    issue: GitHubIssue | None = None
+    memory_context: MemoryContext | None = None
+    sources: list[str] = Field(default_factory=list)
+    token_estimate: int = 0
+    truncated: bool = False
+    fallback_error: str | None = None
+    guardrail_blocked: str | None = None
+    resolved_branch_name: str | None = None
+    resolved_base_branch: str | None = None
+    content_trust: dict[str, ContentTrustLevel] | None = None
+
+    @model_validator(mode="after")
+    def version_supported(self) -> Self:
+        if self.version > SUPPORTED_HYDRATED_CONTEXT_VERSION:
+            raise ValueError(
+                f"HydratedContext schema version {self.version} is not supported by this agent "
+                f"(max supported: {SUPPORTED_HYDRATED_CONTEXT_VERSION}). "
+                "Deploy an updated agent container image."
+            )
+        return self
+
+
+# What the orchestrator sends with the memory kernel on, for a task from the CLI
+# (orchestrator.ts hydrateAndTransition, context-hydration.ts); the payload's other
+# keys are left out. The kernel also reports what it served when its loader failed.
+_KERNEL_PAYLOAD = {
+    "hydrated_context": {
+        "version": 1,
+        "user_prompt": "Task ID: T1\nRepository: owner/report\n\n## Task\n\nAdd --since",
+        "memory_context": {
+            "repo_knowledge": [],
+            "past_episodes": ["Run the tests with make check; it sets REPORT_FIXTURES."],
+        },
+        "sources": ["memory", "task_description"],
+        "token_estimate": 42,
+        "truncated": False,
+        "content_trust": {"memory": "memory", "task_description": "trusted"},
+    },
+    "memory_used": {
+        "pack_id": "pk_T1",
+        "load_status": "ok",
+        "members": [{"ref": "ep_01J8F2@1", "label": "M1 episode"}],
+    },
+}
+
+
+class TestPreKernelAgentContract:
+    """Memory kernel PoC (review B5): an older agent image runs a kernel task as V1.
+
+    Its server and its ECS entry read named payload keys only, so it ignores the
+    top-level ``memory_used``; the hydrated context must still validate against
+    its ``HydratedContext``.
+    """
+
+    def test_an_older_agent_accepts_the_kernel_hydrated_context(self):
+        context = _KERNEL_PAYLOAD["hydrated_context"]
+        older = _PreKernelHydratedContext.model_validate(context)
+        assert older.model_dump() == HydratedContext.model_validate(context).model_dump()
+
+    def test_memory_used_inside_the_hydrated_context_failed_an_older_agent(self):
+        # The reviewer's repro: the context as the PoC sent it before this fix.
+        with pytest.raises(ValidationError) as excinfo:
+            _PreKernelHydratedContext.model_validate(
+                {
+                    **_KERNEL_PAYLOAD["hydrated_context"],
+                    "memory_used": _KERNEL_PAYLOAD["memory_used"],
+                }
+            )
+        assert [(e["loc"], e["type"]) for e in excinfo.value.errors()] == [
+            (("memory_used",), "extra_forbidden")
+        ]
+
+    def test_this_agent_reads_memory_used_from_the_payload(self):
+        assert MemoryUsed.model_validate(_KERNEL_PAYLOAD["memory_used"]).pack_id == "pk_T1"
 
 
 class TestHydratedContext:

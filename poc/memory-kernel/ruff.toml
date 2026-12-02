@@ -1,0 +1,9 @@
+# Memory kernel PoC scripts: the agent's ruff settings, plus asserts in tests.
+extend = "../../agent/pyproject.toml"
+
+[lint.per-file-ignores]
+"scripts/test_*.py" = ["S101"]
+"eval/test_*.py" = ["S101", "PLR2004"]
+# The demo repo's trap needs naive local time: its tests pass only under
+# `make check`, which sets TZ=UTC.
+"demo/repo/**" = ["DTZ"]

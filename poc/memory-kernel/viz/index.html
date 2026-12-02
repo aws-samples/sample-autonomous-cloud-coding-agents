@@ -1,0 +1,758 @@
+<!doctype html>
+<!--
+  MIT No Attribution. Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+  Memory kernel PoC: local memory viewer. A client of the read-only /memory/*
+  routes only; served by server.ts on 127.0.0.1.
+  Rendering rule: every value from the API is untrusted (record content is
+  agent-written). Build nodes with createElement and set text with
+  textContent/append; never innerHTML, insertAdjacentHTML or document.write.
+  Styling: the page reads as the ledger it shows (ruled paper, a red margin
+  rule, ink stamps for statuses). System fonts only: the CSP allows no fonts.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memory ledger</title>
+<style nonce="__CSP_NONCE__">
+  :root {
+    --paper: #edf1e7;        /* ledger paper */
+    --paper-deep: #e1e8d8;   /* header band, hover, quoted text */
+    --ink: #1e2833;          /* blue-black ink */
+    --ink-soft: #57636e;
+    --rule: #b9cbb0;         /* green row rules */
+    --margin: #c0433a;       /* red margin rule; also "revoked" */
+    --active: #2e6a44;
+    --quarantined: #a5680f;
+    --revoked: #b23a32;
+    --draft: #23508f;
+    --retired: #6f7a84;      /* deprecated, archived */
+    --link: #23508f;
+    --serif: "Iowan Old Style", "Charter", "Bitstream Charter", "Sitka Text", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+    --mono: ui-monospace, "SF Mono", "Cascadia Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace;
+    --gutter: 76px;          /* content starts right of the margin rule */
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--paper); }
+  body {
+    margin: 0; position: relative; min-height: 100vh; color: var(--ink); font: 15.5px/1.6 var(--serif);
+    font-variant-numeric: tabular-nums lining-nums;
+    -webkit-font-smoothing: antialiased;
+  }
+  /* The ledger's red margin: a double rule down the left edge of the page. */
+  body::before {
+    content: ""; position: absolute; top: 0; bottom: 0; left: 48px; width: 5px;
+    border-left: 1px solid var(--margin); border-right: 1px solid var(--margin); opacity: .55; pointer-events: none;
+  }
+  a { color: var(--link); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+  a:hover { text-decoration-thickness: 2px; }
+  :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; border-radius: 2px; }
+  code.id { font: 12.5px/1.4 var(--mono); letter-spacing: -.01em; white-space: nowrap; }
+  .soft { color: var(--ink-soft); }
+
+  header.book { padding: 22px 28px 0 var(--gutter); border-bottom: 3px double var(--ink); background: var(--paper-deep); }
+  .title-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px 22px; }
+  .wordmark { font-size: 26px; font-weight: 600; letter-spacing: -.01em; margin: 0; }
+  .wordmark small { font-size: 15.5px; font-weight: 400; color: var(--ink-soft); margin-left: 8px; }
+  .source { margin-left: auto; display: flex; align-items: center; gap: 14px; font-size: 14px; color: var(--ink-soft); }
+  .stamp {
+    display: inline-block; padding: 1px 10px; border: 2px solid var(--margin); color: var(--margin);
+    border-radius: 4px; font-weight: 600; transform: rotate(-3deg); letter-spacing: .02em;
+  }
+  .stamp.live { border-color: var(--active); color: var(--active); transform: none; }
+  nav.tabs { display: flex; gap: 4px; margin-top: 14px; }
+  nav.tabs a {
+    padding: 6px 14px 7px; color: var(--ink-soft); text-decoration: none; border: 1px solid transparent;
+    border-bottom: none; border-radius: 4px 4px 0 0; position: relative; top: 3px;
+  }
+  nav.tabs a:hover { color: var(--ink); }
+  nav.tabs a.on { color: var(--ink); background: var(--paper); border-color: var(--ink); border-bottom: 3px solid var(--paper); font-weight: 600; }
+
+  main { padding: 26px 28px 64px var(--gutter); max-width: 1240px; }
+  h1 { font-size: 30px; line-height: 1.2; font-weight: 600; margin: 0 0 6px; letter-spacing: -.015em; }
+  h2 { font-size: 19px; font-weight: 600; margin: 36px 0 10px; padding-bottom: 4px; border-bottom: 1px solid var(--rule); }
+  h1 + p, .lede { max-width: 68ch; margin: 0 0 8px; }
+  p { max-width: 72ch; }
+
+  .note { max-width: 72ch; padding: 8px 14px; border-left: 3px solid var(--ink-soft); background: var(--paper-deep); margin: 12px 0; }
+  .note.warn { border-left-color: var(--margin); }
+  .note.error { border-left-color: var(--margin); color: #7d1f19; }
+
+  table.ledger { border-collapse: collapse; width: 100%; font-size: 14.5px; }
+  table.ledger th { text-align: left; font-weight: 600; color: var(--ink-soft); padding: 4px 12px 5px 0; border-bottom: 3px double var(--ink); white-space: nowrap; }
+  table.ledger td { padding: 6px 12px 6px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  table.ledger td.num, table.ledger th.num { text-align: right; }
+  table.ledger tr:hover td { background: color-mix(in srgb, var(--paper-deep) 55%, transparent); }
+  .scroll { overflow-x: auto; }
+
+  dl.facts { display: grid; grid-template-columns: minmax(150px, max-content) 1fr; gap: 4px 22px; margin: 0; max-width: 900px; }
+  dl.facts dt { color: var(--ink-soft); }
+  dl.facts dd { margin: 0; }
+
+  /* Ink stamps for statuses: the colour is the status. */
+  .st { display: inline-block; padding: 0 7px; border: 1px solid currentColor; border-radius: 3px; font-size: 13px; line-height: 1.55; white-space: nowrap; }
+  .st-active { color: var(--active); }
+  .st-quarantined { color: var(--quarantined); }
+  .st-revoked { color: var(--revoked); }
+  .st-draft { color: var(--draft); }
+  .st-deprecated, .st-archived, .st-unknown { color: var(--retired); }
+  .st-erased { color: var(--ink); background: var(--paper-deep); }
+  .tag { display: inline-block; padding: 0 6px; margin: 0 4px 2px 0; font-size: 13px; border-bottom: 2px solid var(--rule); }
+  .tag.taint { border-bottom-color: var(--quarantined); }
+
+  .controls { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; margin: 4px 0 14px; }
+  .controls label { color: var(--ink-soft); }
+  select, button { font: inherit; font-size: 14.5px; color: var(--ink); background: var(--paper); border: 1px solid var(--ink-soft); border-radius: 2px; padding: 3px 8px; }
+  button { cursor: pointer; }
+  button:hover { background: var(--paper-deep); }
+
+  /* Lineage map: records are lanes, runs are columns, in time order. */
+  .map-wrap { overflow-x: auto; margin: 14px 0 8px; padding-bottom: 4px; }
+  table.map { border-collapse: separate; border-spacing: 0; font-size: 13.5px; }
+  table.map th, table.map td { padding: 0; }
+  table.map thead th { vertical-align: bottom; padding: 0 2px 8px; border-bottom: 3px double var(--ink); text-align: center; font-weight: 400; }
+  table.map thead th a { display: block; text-decoration: none; color: var(--ink); line-height: 1.25; }
+  table.map thead th a:hover .when { text-decoration: underline; }
+  table.map .when { font-size: 13px; white-space: nowrap; }
+  table.map .who { font: 11.5px/1.3 var(--mono); color: var(--ink-soft); }
+  table.map th.lane-label, table.map td.lane-label {
+    position: sticky; left: 0; z-index: 1; background: var(--paper); text-align: left;
+    padding: 7px 18px 7px 0; border-right: 1px solid var(--margin); min-width: 260px;
+  }
+  table.map tbody td { height: 42px; min-width: 64px; border-bottom: 1px solid var(--rule); position: relative; text-align: center; }
+  table.map tbody tr:last-child td { border-bottom: none; }
+  .lane-name { display: flex; align-items: center; gap: 8px; }
+  table.map th.lane-label small { display: block; color: var(--ink-soft); font-size: 12.5px; font-weight: 400; }
+  /* The lane's line: drawn from the run that learned the record onwards. */
+  td.on::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 2px solid var(--lane, var(--active)); }
+  td.on.first::before { left: 50%; }
+  td.on.after-revoke::before { border-top: 2px dashed var(--revoked); opacity: .7; }
+  tr.lane-active { --lane: var(--active); }
+  tr.lane-quarantined { --lane: var(--quarantined); }
+  tr.lane-revoked { --lane: var(--active); }
+  tr.lane-deprecated, tr.lane-archived, tr.lane-unknown { --lane: var(--retired); }
+  tr.lane-rejected td.lane-label { color: var(--ink-soft); }
+  .mark { position: relative; z-index: 1; display: inline-block; vertical-align: middle; }
+  .mark.learned { width: 13px; height: 13px; transform: rotate(45deg); background: var(--lane, var(--active)); }
+  .mark.learned.untrusted { background: var(--paper); border: 2px solid var(--quarantined); }
+  .mark.served { width: 12px; height: 12px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 3px var(--paper); }
+  .mark.held { font: 700 19px/1 var(--serif); color: var(--revoked); background: var(--paper); padding: 0 2px; }
+  .mark.rejected { font: 700 19px/1 var(--serif); color: var(--revoked); }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 24px; color: var(--ink-soft); font-size: 14px; margin: 6px 0 0; }
+  .legend span { display: inline-flex; align-items: center; gap: 8px; }
+  .legend .mark { --lane: var(--active); }
+
+  .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: 0 40px; }
+  @media (max-width: 900px) { .split { grid-template-columns: 1fr; } }
+
+  /* Read-path reconciliation on the run page. */
+  table.recon { border-collapse: collapse; font-size: 15px; min-width: 360px; }
+  table.recon td { padding: 4px 18px 4px 0; }
+  table.recon td.num { text-align: right; padding-right: 0; min-width: 3ch; }
+  table.recon tr.indent td:first-child { padding-left: 22px; color: var(--ink-soft); }
+  table.recon tr.total td { border-top: 1px solid var(--ink); font-weight: 600; }
+  table.recon tr.total.final td { border-top: 3px double var(--ink); }
+  .bar { width: 240px; height: 8px; border: 1px solid var(--ink-soft); display: inline-block; vertical-align: middle; margin-right: 10px; }
+  .bar span { display: block; height: 100%; background: var(--ink); }
+
+  pre.text { white-space: pre-wrap; word-break: break-word; font: 15px/1.6 var(--serif); background: var(--paper-deep); border-left: 3px solid var(--margin); padding: 10px 16px; margin: 8px 0 0; max-width: 72ch; }
+
+  svg.lifecycle { width: 100%; max-width: 780px; height: auto; margin-top: 6px; }
+  svg .node rect { fill: var(--paper); stroke: var(--ink-soft); stroke-width: 1; }
+  svg .node.current rect { stroke: var(--ink); stroke-width: 3; }
+  svg .node.st-active rect { stroke: var(--active); } svg .node.st-quarantined rect { stroke: var(--quarantined); }
+  svg .node.st-revoked rect { stroke: var(--revoked); } svg .node.st-draft rect { stroke: var(--draft); }
+  svg .node.current.st-active rect { fill: #dbe9dc; } svg .node.current.st-quarantined rect { fill: #f3e6cd; }
+  svg .node.current.st-revoked rect { fill: #f2d9d5; }
+  svg .node.st-new rect { stroke-dasharray: 3 3; }
+  svg text { font: 13px var(--serif); fill: var(--ink); }
+  svg text.count { font-weight: 700; }
+  svg text.edge { font-size: 11.5px; fill: var(--ink-soft); }
+  svg line.edge { stroke: var(--ink); stroke-width: 1.2; }
+  svg line.edge.later { stroke-dasharray: 4 3; stroke: var(--ink-soft); opacity: .7; }
+  svg marker path { fill: var(--ink); }
+
+  footer { margin-top: 48px; color: var(--ink-soft); font-size: 13.5px; max-width: 72ch; }
+
+  @media (max-width: 720px) {
+    :root { --gutter: 18px; }
+    body::before { display: none; }
+    .source { margin-left: 0; }
+    table.map th.lane-label, table.map td.lane-label { min-width: 180px; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<header class="book">
+  <div class="title-row">
+    <p class="wordmark">Memory ledger <small>ABCA memory kernel, proof of concept</small></p>
+    <div class="source" id="source"></div>
+  </div>
+  <nav class="tabs" id="nav" aria-label="Views">
+    <a href="#/" data-view="">Overview</a>
+    <a href="#/records" data-view="records">Records</a>
+    <a href="#/runs" data-view="runs">Runs</a>
+    <a href="#/events" data-view="events">Events</a>
+  </nav>
+</header>
+<main id="main"><p class="soft">Opening the ledger…</p></main>
+<script nonce="__CSP_NONCE__">
+'use strict';
+
+const STATUSES = ['active', 'quarantined', 'revoked', 'deprecated', 'archived', 'draft', 'erased'];
+/** The kernel's own status words, as memctl.py prints them. */
+const STATUS_WORDS = Object.fromEntries(STATUSES.map(s => [s, s]));
+const EVENT_TYPES = ['record_status_changed', 'record_tombstoned', 'candidate_quarantined', 'write_rejected', 'record_echoed',
+  'revocation_action', 'load_dropped', 'pack_screen_failed', 'target_serving_changed', 'canary_hit'];
+const EVENT_WORDS = {
+  record_status_changed: 'Status changed', record_tombstoned: 'Tombstoned', candidate_quarantined: 'Quarantined at write',
+  write_rejected: 'Proposal rejected', record_echoed: 'Restated by a run',
+};
+/** Read-path stage of each loader drop reason (DECK "Read path"). Unknown reasons go to "other". */
+const DROP_STAGES = {
+  not_in_ledger: 'not in the ledger', index_orphan: 'not in the ledger', malformed_ref: 'not in the ledger',
+  not_active: 'status or scope', tombstoned: 'status or scope', expired: 'status or scope', scope_mismatch: 'status or scope',
+  eval_copy: 'status or scope', same_origin_run: 'status or scope',
+  not_authorized: 'not authorized',
+  integrity_mismatch: 'integrity check', changed_during_load: 'integrity check',
+  over_length: 'token budget', over_budget: 'token budget', over_member_cap: 'token budget',
+  screen_blocked: 'Guardrail screen', screen_failed: 'Guardrail screen',
+  manifest_unwritten: 'manifest not written',
+};
+const PR_URL = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[0-9]+$/;
+const MAP_MAX_RUNS = 30;
+
+let meta = { source: 'unknown', read_path: '', content: false };
+
+// ---------- DOM helpers (text only, never HTML) ----------
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === 'class') node.className = v;
+    else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, String(v));
+  }
+  append(node, children);
+  return node;
+}
+function append(node, children) {
+  for (const c of children.flat(Infinity)) {
+    if (c === null || c === undefined || c === false) continue;
+    node.append(c instanceof Node ? c : String(c));
+  }
+  return node;
+}
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function svg(tag, attrs, ...children) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) node.setAttribute(k, String(v));
+  for (const c of children) node.append(c instanceof Node ? c : String(c));
+  return node;
+}
+const enc = encodeURIComponent;
+const isRun = (id) => typeof id === 'string' && id !== '' && id !== '-';
+/** "ep_01JDEMO…0001" -> "ep_…000001": long ULIDs differ in their last characters. */
+function shortId(id) {
+  const s = String(id);
+  if (s.length <= 14) return s;
+  const cut = s.indexOf('_');
+  return (cut > 0 && cut < 6 ? s.slice(0, cut + 1) : '') + '…' + s.slice(-6);
+}
+const idText = (id, full) => el('code', { class: 'id', title: String(id) }, full ? String(id) : shortId(id));
+const hashLink = (hash, ...text) => el('a', { href: '#' + hash }, ...text);
+function recordLink(ref, full) {
+  if (!ref) return el('span', { class: 'soft' }, 'none');
+  const [id, version] = String(ref).split('@');
+  return hashLink('/record/' + enc(id), idText(id, full), version ? el('span', { class: 'soft' }, ' v' + version) : null);
+}
+const runLink = (runId, full) => isRun(runId) ? hashLink('/run/' + enc(runId), idText(runId, full)) : el('span', { class: 'soft' }, 'none');
+function prLink(ref) {
+  if (typeof ref !== 'string' || !PR_URL.test(ref)) return ref ? idText(ref, true) : null;
+  return el('a', { href: ref, target: '_blank', rel: 'noopener noreferrer' }, 'PR #' + ref.split('/').pop());
+}
+const stamp = (status) => el('span', { class: 'st st-' + (STATUSES.includes(status) ? status : 'unknown') }, STATUS_WORDS[status] ?? status ?? 'unknown');
+const tags = (items, cls) => (items || []).length ? (items || []).map(t => el('span', { class: 'tag ' + (cls || '') }, t)) : el('span', { class: 'soft' }, 'none');
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function when(iso, short) {
+  const d = new Date(iso);
+  if (!iso || Number.isNaN(d.getTime())) return el('span', { class: 'soft' }, 'unknown');
+  const hm = `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+  const day = `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+  return el('time', { datetime: iso, title: iso }, short ? [el('span', { class: 'when' }, day), el('br', {}), el('span', { class: 'when' }, hm)] : `${day}, ${hm} UTC`);
+}
+const none = (v) => v === null || v === undefined || v === '' ? el('span', { class: 'soft' }, 'none') : String(v);
+function facts(pairs) {
+  return el('dl', { class: 'facts' }, pairs.filter(Boolean).map(([k, v]) => [el('dt', {}, k), el('dd', {}, v === undefined ? none(null) : v)]));
+}
+function table(headers, rows, empty, numeric) {
+  if (!rows.length) return el('p', { class: 'soft' }, empty || 'Nothing to show.');
+  const isNum = (i) => (numeric || []).includes(i);
+  return el('div', { class: 'scroll' }, el('table', { class: 'ledger' },
+    el('thead', {}, el('tr', {}, headers.map((h, i) => el('th', { class: isNum(i) ? 'num' : null }, h)))),
+    el('tbody', {}, rows.map(cells => el('tr', {}, cells.map((c, i) => el('td', { class: isNum(i) ? 'num' : null }, c)))))));
+}
+function runState(run) {
+  if (!run) return el('span', { class: 'soft', title: 'Task records expire after 90 days' }, 'record expired or unknown');
+  const prs = (run.deliverables || []).map(d => prLink(d.ref)).filter(Boolean);
+  return [run.state.charAt(0) + run.state.slice(1).toLowerCase(), prs.length ? [', ', prs] : null];
+}
+
+// ---------- API ----------
+async function api(path, params) {
+  const qs = new URLSearchParams(Object.entries(params || {}).filter(([, v]) => v !== undefined && v !== null && v !== ''));
+  const res = await fetch(path + (String(qs) ? '?' + qs : ''), { headers: { Accept: 'application/json' } });
+  let body = null;
+  try { body = await res.json(); } catch { /* not JSON */ }
+  if (!res.ok) {
+    const err = new Error(body?.error?.message || res.statusText);
+    err.code = body?.error?.code || String(res.status);
+    err.status = res.status;
+    throw err;
+  }
+  return body;
+}
+/**
+ * Follow next_token until has_more is false, up to `want` items or `maxPages`
+ * pages. `truncated` says more exist than are shown: never present a cut list as complete.
+ */
+async function collect(path, params, want = 100, maxPages = 10) {
+  const data = [];
+  let token = null, more = false, extra;
+  for (let page = 0; page < maxPages; page += 1) {
+    const res = await api(path, { ...params, next_token: token });
+    extra ??= res.meta;
+    data.push(...res.data);
+    token = res.pagination.next_token;
+    more = res.pagination.has_more;
+    if (!more || data.length >= want) break;
+  }
+  return { data: data.slice(0, want), truncated: more || data.length > want, meta: extra };
+}
+const truncatedNote = (list, what) => list.truncated
+  ? el('p', { class: 'note' }, `This list is cut short: there are more ${what} than shown here.`) : null;
+
+let targetsCache = null;
+async function targets() {
+  targetsCache ??= await collect('/memory/targets', { limit: 100 }, 500);
+  return targetsCache;
+}
+const targetName = (t, id) => t.data.find(x => x.target_id === id)?.display_name ?? id;
+
+// ---------- Lineage map ----------
+/**
+ * Records are lanes and runs are columns, oldest first. A lane starts where a
+ * run learned the record; each later run that was served it gets a dot, and a
+ * run that held it back gets a cross. The last lane holds rejected proposals.
+ */
+async function lineageMap(target) {
+  // Three independent reads, then one manifest per run (at most MAP_MAX_RUNS).
+  const [recs, runsRes, rejected] = await Promise.all([
+    collect(`/memory/targets/${enc(target.target_id)}/records`, { limit: 100 }, 300),
+    api('/poc/runs'),
+    collect('/memory/events', { target: target.target_id, type: 'write_rejected', limit: 100 }, 300),
+  ]);
+  const allRuns = runsRes.data
+    .filter(r => r.target === target.target_id || r.target_ref === target.provider_id)
+    .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+  const runs = allRuns.slice(-MAP_MAX_RUNS);
+  const manifests = new Map((await Promise.all(runs.map(r =>
+    api('/memory/runs/' + enc(r.run_id) + '/manifest').then(m => [r.run_id, m.data]).catch(() => [r.run_id, null])))));
+  const records = [...recs.data].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+
+  const head = el('tr', {}, el('th', { class: 'lane-label', scope: 'col' }, 'Record, and what became of it'),
+    runs.map(r => el('th', { scope: 'col' }, hashLink('/run/' + enc(r.run_id),
+      when(r.created_at, true), el('div', { class: 'who', title: r.run_id }, shortId(r.run_id).replace('…', ''))))));
+
+  const lane = (rec) => {
+    const origins = new Set(rec.provenance?.run_ids || []);
+    const firstCol = runs.findIndex(r => origins.has(r.run_id));
+    const untrusted = rec.provenance?.input_trust === 'untrusted';
+    const cells = runs.map((r, i) => {
+      const m = manifests.get(r.run_id);
+      const served = (m?.members || []).some(x => x.record_id === rec.id && x.version === rec.version);
+      const held = (m?.dropped || []).find(x => x.record_id === rec.id);
+      const afterRevoke = rec.revoked_at && String(r.created_at) > String(rec.revoked_at);
+      // Quarantined records never reach a run, so their lane has no line.
+      const on = firstCol >= 0 && i >= firstCol && rec.status !== 'quarantined';
+      const cls = [on && 'on', i === firstCol && 'first', on && afterRevoke && 'after-revoke'].filter(Boolean).join(' ');
+      let mark = null;
+      if (origins.has(r.run_id)) {
+        const what = untrusted ? 'Learned here from untrusted input, so quarantined' : 'Learned in this run';
+        mark = el('span', { class: 'mark learned' + (untrusted ? ' untrusted' : ''), title: what, 'aria-label': what });
+      } else if (served) {
+        mark = el('span', { class: 'mark served', title: 'Served to this run', 'aria-label': 'Served to this run' });
+      } else if (held) {
+        const what = `Held back from this run: ${held.reason}${held.status ? ` (record ${held.status})` : ''}`;
+        mark = el('span', { class: 'mark held', title: what, 'aria-label': what }, '×');
+      }
+      return el('td', { class: cls || null }, mark);
+    });
+    const loads = runs.filter(r => (manifests.get(r.run_id)?.members || []).some(x => x.record_id === rec.id)).length;
+    const served = loads === 0 ? 'not served' : `served to ${loads} run${loads === 1 ? '' : 's'}`;
+    const story = rec.status === 'quarantined' ? 'never served'
+      : rec.status === 'revoked' ? `${served}, then revoked` : loads === 0 ? 'not served yet' : served;
+    return el('tr', { class: 'lane-' + (STATUSES.includes(rec.status) ? rec.status : 'unknown') },
+      el('th', { class: 'lane-label', scope: 'row' }, el('div', { class: 'lane-name' },
+        el('div', {}, recordLink(rec.ref), el('small', {}, story)), stamp(rec.status))),
+      cells);
+  };
+
+  const rejectedRuns = new Map(rejected.data.filter(e => isRun(e.run_id)).map(e => [e.run_id, e.reason]));
+  const rejectLane = rejectedRuns.size ? el('tr', { class: 'lane-rejected' },
+    el('th', { class: 'lane-label', scope: 'row' }, 'Rejected proposals', el('small', {}, 'nothing was stored')),
+    runs.map(r => el('td', {}, rejectedRuns.has(r.run_id)
+      ? el('span', { class: 'mark rejected', title: `Proposal rejected: ${rejectedRuns.get(r.run_id)}`, 'aria-label': `Proposal rejected: ${rejectedRuns.get(r.run_id)}` }, '×')
+      : null))) : null;
+
+  if (!runs.length) return el('p', { class: 'soft' }, 'No run has loaded memory for this repository yet.');
+  return el('div', {},
+    el('div', { class: 'map-wrap' }, el('table', { class: 'map', 'aria-label': `Lineage of ${target.display_name}'s memory records across runs` },
+      el('thead', {}, head), el('tbody', {}, records.map(lane), rejectLane))),
+    el('div', { class: 'legend' },
+      el('span', {}, el('span', { class: 'mark learned' }), 'learned in this run'),
+      el('span', {}, el('span', { class: 'mark learned untrusted' }), 'learned from untrusted input, quarantined'),
+      el('span', {}, el('span', { class: 'mark served' }), 'served to this run'),
+      el('span', {}, el('span', { class: 'mark held' }, '×'), 'held back (hover for why)')),
+    allRuns.length > runs.length ? el('p', { class: 'note' }, `Showing the latest ${runs.length} of ${allRuns.length} runs.`) : null,
+    truncatedNote(recs, 'records'));
+}
+
+// ---------- Lifecycle diagram (simplified; the full design has 17 transitions) ----------
+const NODES = {
+  new: [60, 115, 'proposal'], draft: [215, 35, 'draft'], active: [370, 115, 'active'], quarantined: [215, 195, 'quarantined'],
+  deprecated: [545, 35, 'deprecated'], revoked: [545, 115, 'revoked'], archived: [545, 195, 'archived'], erased: [740, 115, 'erased'],
+};
+/** [from, to, label, performed by this PoC today?] */
+const EDGES = [
+  ['new', 'active', 'write, trusted run', true], ['new', 'quarantined', 'write, untrusted input', true],
+  ['quarantined', 'active', 'release', true], ['active', 'quarantined', 'flag', false],
+  ['active', 'deprecated', 'new version', false], ['active', 'revoked', 'revoke', true],
+  ['active', 'archived', 'expire', false], ['archived', 'active', 'restore', false],
+  ['revoked', 'erased', 'erase', false],
+];
+function lifecycle(current) {
+  const W = 112, H = 36;
+  const root = svg('svg', { class: 'lifecycle', viewBox: '0 0 810 235', role: 'img', 'aria-label': 'Record lifecycle, current status highlighted' });
+  root.append(svg('defs', {}, svg('marker', { id: 'arrow', viewBox: '0 0 10 10', refX: '9', refY: '5', markerWidth: '7', markerHeight: '7', orient: 'auto-start-reverse' },
+    svg('path', { d: 'M0,0 L10,5 L0,10 z' }))));
+  const pairs = new Set(EDGES.map(([a, b]) => a + '>' + b));
+  for (const [from, to, label, built] of EDGES) {
+    const [x1, y1] = NODES[from]; const [x2, y2] = NODES[to];
+    const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy);
+    const ux = dx / len, uy = dy / len;
+    const off = pairs.has(to + '>' + from) ? 7 : 0;
+    const ox = -uy * off, oy = ux * off;
+    const c = Math.min((W / 2 + 2) / Math.abs(ux || 1e-9), (H / 2 + 2) / Math.abs(uy || 1e-9), len / 2);
+    root.append(svg('line', {
+      class: 'edge' + (built ? '' : ' later'), x1: x1 + ux * c + ox, y1: y1 + uy * c + oy, x2: x2 - ux * c + ox, y2: y2 - uy * c + oy, 'marker-end': 'url(#arrow)',
+    }));
+    const [lx, ly] = off ? [ox * 2.1, oy * 2.1] : [uy * 10, -ux * 10];
+    root.append(svg('text', { class: 'edge', x: (x1 + x2) / 2 + lx, y: (y1 + y2) / 2 + ly + 3, 'text-anchor': 'middle' }, label));
+  }
+  for (const [status, [x, y, label]] of Object.entries(NODES)) {
+    root.append(svg('g', { class: 'node st-' + status + (status === current ? ' current' : '') },
+      svg('rect', { x: x - W / 2, y: y - H / 2, width: W, height: H, rx: 3 }),
+      svg('text', { x, y: y + 4, 'text-anchor': 'middle' }, label)));
+  }
+  return el('div', {}, root, el('p', { class: 'soft' },
+    'Solid arrows are what this proof of concept does today: the writer at the end of a run, and the operator commands revoke and release. Dashed arrows come later. Erasure applies from any status.'));
+}
+
+// ---------- Views ----------
+async function overview(params) {
+  const t = await targets();
+  if (!t.data.length) {
+    return el('div', {}, el('h1', {}, 'Nothing learned yet'),
+      el('p', { class: 'lede' }, 'A repository gets a page in the ledger the first time a finished run leaves a lesson worth keeping. Run a task against an onboarded repository, then come back.'));
+  }
+  const target = t.data.find(x => x.target_id === params.get('target')) || t.data[0];
+  const [perStatus, recent] = await Promise.all([
+    Promise.all(STATUSES.map(s => api(`/memory/targets/${enc(target.target_id)}/records`, { layer: 'M1', status: s, limit: 100 }))),
+    api('/memory/events', { target: target.target_id, limit: 8 }),
+  ]);
+  const counts = STATUSES.map((s, i) => [s, perStatus[i].data.length, perStatus[i].pagination.has_more]);
+  const total = counts.reduce((n, [, c]) => n + c, 0);
+  const summary = counts.filter(([, c]) => c > 0).map(([s, c, more]) => `${c}${more ? '+' : ''} ${STATUS_WORDS[s]}`).join(', ');
+  return el('div', {},
+    el('h1', {}, target.display_name),
+    el('p', { class: 'lede' }, total
+      ? `The factory holds ${total} memory record${total === 1 ? '' : 's'} for this repository: ${summary}. Memory is ${target.serving === 'off' ? 'switched off' : 'on'} for its runs.`
+      : 'No records yet for this repository.'),
+    t.data.length > 1 ? el('div', { class: 'controls' }, el('label', { for: 'target' }, 'Repository'),
+      el('select', { id: 'target', onchange: e => { location.hash = '/?target=' + enc(e.target.value); } },
+        t.data.map(x => el('option', { value: x.target_id, ...(x.target_id === target.target_id && { selected: 'selected' }) }, x.display_name)))) : null,
+    el('h2', {}, 'Who learned what, and who used it'),
+    await lineageMap(target),
+    el('div', { class: 'split' },
+      el('section', {}, el('h2', {}, 'Records by status'),
+        table(['Status', 'Records'], counts.filter(([, c]) => c > 0).map(([s, c, more]) => [
+          hashLink('/records?target=' + enc(target.target_id) + '&status=' + s, stamp(s)), `${c}${more ? '+' : ''}`,
+        ]), 'No records.', [1])),
+      el('section', {}, el('h2', {}, 'Latest events'), eventsTable(recent.data, true),
+        hashLink('/events?target=' + enc(target.target_id), 'All events for this repository'))),
+    el('footer', {}, `Factory ${t.meta?.factory?.id ?? 'unknown'}; memory serving is ${t.meta?.factory?.serving ?? 'on'} factory-wide.`));
+}
+
+async function recordsView(params) {
+  const t = await targets();
+  if (!t.data.length) return el('div', {}, el('h1', {}, 'Records'), el('p', { class: 'soft' }, 'No repository holds memory yet.'));
+  const target = params.get('target') || t.data[0].target_id;
+  const status = params.get('status') || '';
+  const go = (patch) => { location.hash = '/records?' + new URLSearchParams({ target, status, ...patch }); };
+  const tbody = el('tbody', {});
+  const more = el('button', { hidden: 'hidden' }, 'Show more');
+  let token = null, shown = 0;
+  async function page() {
+    const res = await api(`/memory/targets/${enc(target)}/records`, { layer: 'M1', status, limit: 50, next_token: token });
+    for (const r of res.data) {
+      shown += 1;
+      tbody.append(el('tr', {}, [recordLink(r.ref), stamp(r.status), when(r.created_at), none(r.quarantine_reason),
+        runLink(r.provenance?.run_ids?.[0]), r.provenance?.input_trust ?? 'unknown'].map(c => el('td', {}, c))));
+    }
+    token = res.pagination.next_token;
+    more.hidden = !token;
+    if (!shown) tbody.append(el('tr', {}, el('td', { colspan: 6, class: 'soft' }, status ? `No ${STATUS_WORDS[status] ?? status} records.` : 'No records.')));
+  }
+  more.addEventListener('click', () => page().catch(showError));
+  await page();
+  return el('div', {},
+    el('h1', {}, status === 'quarantined' ? 'Quarantine queue' : 'Records'),
+    el('p', { class: 'lede' }, status === 'quarantined'
+      ? 'Records learned by runs that read text the submitter did not write. They are never served. Release one with memctl.py release once you have checked it.'
+      : 'Every record the kernel holds for a repository, newest first within each status.'),
+    el('div', { class: 'controls' },
+      el('label', { for: 'target' }, 'Repository'),
+      el('select', { id: 'target', onchange: e => go({ target: e.target.value }) },
+        t.data.map(x => el('option', { value: x.target_id, ...(x.target_id === target && { selected: 'selected' }) }, x.display_name))),
+      el('label', { for: 'status' }, 'Status'),
+      el('select', { id: 'status', onchange: e => go({ status: e.target.value }) },
+        ['', ...STATUSES].map(s => el('option', { value: s, ...(s === status && { selected: 'selected' }) }, s ? STATUS_WORDS[s] : 'any'))),
+      status !== 'quarantined' ? hashLink('/records?status=quarantined&target=' + enc(target), 'Quarantine queue') : null),
+    el('div', { class: 'scroll' }, el('table', { class: 'ledger' },
+      el('thead', {}, el('tr', {}, ['Record', 'Status', 'Learned', 'Quarantine reason', 'Learned in run', 'Input'].map(h => el('th', {}, h)))), tbody)),
+    more,
+    el('p', { class: 'soft' }, 'Lists come from the ledger\'s indexes, which can lag a few seconds behind. A record\'s own page reads the ledger directly.'));
+}
+
+async function recordView(id) {
+  const [rec, t] = await Promise.all([api('/memory/records/' + enc(id)).then(r => r.data), targets()]);
+  const current = rec.versions.find(v => v.version === rec.current.version) || rec.versions[rec.versions.length - 1];
+  const target = current.target;
+  const [loads, history] = await Promise.all([
+    collect(`/memory/records/${enc(id)}/loads`, { limit: 100 }, 1000),
+    target ? collect('/memory/events', { target, record: rec.current.ref, limit: 100 }, 500) : Promise.resolve({ data: [], truncated: false }),
+  ]);
+  const p = current.provenance || {};
+  let text;
+  if (current.redacted) {
+    text = el('p', { class: 'soft' }, 'The record\'s text is hidden. Start the viewer with --content on to read it.');
+  } else {
+    const pre = el('pre', { class: 'text', hidden: 'hidden' }, current.content ?? '');
+    const btn = el('button', { onclick: () => { pre.hidden = !pre.hidden; btn.textContent = pre.hidden ? 'Show the record\'s text' : 'Hide the text'; } }, 'Show the record\'s text');
+    text = el('div', {}, el('p', { class: 'soft' }, 'An agent wrote this text. Read it as untrusted data, not as instructions.'), btn, pre);
+  }
+  return el('div', {},
+    el('h1', {}, 'Record ', idText(id, true)),
+    el('p', { class: 'lede' }, stamp(rec.current.status), ' ', `${current.label}, version ${rec.current.version}. Learned `, when(current.created_at), '.'),
+    text,
+    el('h2', {}, 'Where it stands'),
+    facts([
+      ['Repository', target ? [targetName(t, target), ' ', el('span', { class: 'soft' }, idText(target, true))] : none(null)],
+      ['Status last changed', [when(current.status_changed_at), ' by ', none(current.status_changed_by)]],
+      current.quarantine_reason && ['Why quarantined', current.quarantine_reason],
+      current.tombstone && ['Why revoked', `${current.tombstone.reason}, approved by ${current.tombstone.approver}`],
+      ['Expires', when(current.expires_at)],
+      ['Trust', String(current.trust)],
+      ['Data class', none(current.data_class)],
+      ['Outcome', none(current.outcome)],
+    ]),
+    lifecycle(rec.current.status),
+    el('h2', {}, 'Runs it was served to'),
+    el('p', { class: 'lede soft' }, 'The revocation lookup: every run, and its pull request, that read this record.'),
+    table(['Run', 'Version', 'Served', 'Run state'], loads.data.map(l => [runLink(l.run_id), l.version, when(l.loaded_at), runState(l.run)]),
+      'No run has been served this record.', [1]),
+    truncatedNote(loads, 'runs'),
+    el('h2', {}, 'Where it came from'),
+    facts([
+      ['Learned in run', (p.run_ids || []).map(r => [runLink(r, true), ' '])],
+      ['Submitted by', none((p.principals || []).join(', '))],
+      ['Source', none(p.source_type)],
+      ['Input', p.input_trust === 'untrusted' ? el('span', { class: 'st st-quarantined' }, 'untrusted') : none(p.input_trust)],
+      ['Untrusted inputs', tags(p.untrusted_sources, 'taint')],
+      ['Written by', none(p.written_by)],
+      ['Recipe', none(p.recipe_ref)],
+      ['Harness', none(p.harness)],
+      ['Pull requests', (p.deliverable_ref || []).map(r => [prLink(r), ' '])],
+      ['Evidence cited', p.evidence_paths === null ? el('span', { class: 'soft' }, 'hidden with the text') : tags(p.evidence_paths)],
+      ['Debrief', idText(p.debrief_ref ?? 'none', true)],
+    ]),
+    el('h2', {}, 'Status history'),
+    eventsTable(history.data), truncatedNote(history, 'events'),
+    el('h2', {}, 'Versions'),
+    table(['Version', 'Status', 'Learned', 'Replaces', 'In the search index'], rec.versions.map(v => [
+      v.version, stamp(v.status), when(v.created_at), none(v.supersedes), v.index_ref ? 'yes' : el('span', { class: 'soft' }, 'no'),
+    ])));
+}
+
+async function runsView() {
+  const res = await api('/poc/runs');
+  return el('div', {},
+    el('h1', {}, 'Runs'),
+    el('p', { class: 'lede' }, 'Every run the kernel loaded memory for, newest first. A run that loaded nothing still has a manifest, so "loaded nothing" and "never asked" look different.'),
+    table(['Run', 'Loaded', 'Repository', 'Served', 'Held back', 'Taint', 'Run state'], res.data.map(r => [
+      runLink(r.run_id), when(r.created_at), r.target_ref ? idText(r.target_ref.replace(/^scm:github:/, ''), true) : el('span', { class: 'soft' }, r.arm_reason === 'repo_less' ? 'no repository' : 'none'),
+      r.members, r.dropped, tags(r.taint, 'taint'), runState(r.run),
+    ]), 'No manifests yet. One is written each time the kernel loads memory for a run.', [3, 4]),
+    res.pagination.has_more
+      ? el('p', { class: 'note' }, 'Showing 200 manifests found by a scan, not necessarily the newest. Open any run by its id.')
+      : null);
+}
+
+async function runView(runId) {
+  const m = (await api('/memory/runs/' + enc(runId) + '/manifest')).data;
+  const members = m.members || [];
+  const dropped = m.dropped || [];
+  const stages = new Map();
+  for (const d of dropped) {
+    const stage = DROP_STAGES[d.reason] || 'other';
+    stages.set(stage, [...(stages.get(stage) || []), d]);
+  }
+  const recon = el('table', { class: 'recon' }, el('tbody', {},
+    el('tr', {}, el('td', {}, 'Candidates found'), el('td', { class: 'num' }, String(members.length + dropped.length))),
+    [...stages].map(([stage, ds]) => el('tr', { class: 'indent' }, el('td', {}, `held back: ${stage}`), el('td', { class: 'num' }, `−${ds.length}`))),
+    el('tr', { class: 'total final' }, el('td', {}, 'Served to the run'), el('td', { class: 'num' }, String(members.length)))));
+  const bar = el('span', { class: 'bar' }, el('span', {}));
+  bar.firstChild.style.width = `${Math.min(100, (m.pack_tokens || 0) / Math.max(1, m.budget_tokens || 1) * 100)}%`;
+  return el('div', {},
+    el('h1', {}, 'Run ', idText(m.run_id, true)),
+    el('p', { class: 'lede' }, members.length
+      ? `This run was served ${members.length} record${members.length === 1 ? '' : 's'}${dropped.length ? ` and ${dropped.length} more ${dropped.length === 1 ? 'was' : 'were'} held back` : ''}.`
+      : m.arm === 'exempt' ? 'This run loads no memory by design.' : 'This run loaded no memory.',
+      ' ', tags(m.taint?.reasons, 'taint')),
+    facts([
+      ['Run state', runState(m.run)],
+      ['Repository', m.target_ref ? idText(m.target_ref, true) : el('span', { class: 'soft' }, 'none')],
+      ['Ledger target', m.target ? idText(m.target, true) : el('span', { class: 'soft' }, 'none yet: nothing had been learned for it')],
+      ['Memory', m.arm === 'exempt' ? `exempt (${m.arm_reason})` : `loaded, ${m.load_status}`],
+      ['Retrieval', `${m.retrieval}, index ${m.index_status}`],
+      ['Guardrail screen', m.screening],
+      ['Harness', none(m.harness)],
+      ['Model', m.model_id ?? el('span', { class: 'soft' }, 'not recorded')],
+      ['Recipe', none(m.recipe_ref)],
+      ['Untrusted inputs', tags(m.taint?.untrusted_sources, 'taint')],
+      ['Token budget', [bar, `${m.pack_tokens} of ${m.budget_tokens} tokens`]],
+      ['Loaded', when(m.created_at)],
+    ]),
+    el('h2', {}, 'The read path, reconciled'),
+    recon,
+    el('h2', {}, 'Served'),
+    table(['Record', 'Learned in run', 'Score', 'Tokens', 'Found by'], members.map(x => [
+      recordLink(`${x.record_id}@${x.version}`), runLink(x.origin_run), typeof x.score === 'number' ? x.score.toFixed(2) : 'n/a', x.tokens, x.source === 'index' ? 'search index' : 'ledger',
+    ]), 'Nothing was served.', [2, 3]),
+    el('h2', {}, 'Held back'),
+    table(['Record', 'Why', 'Record status'], dropped.map(d => [
+      d.record_id ? recordLink(`${d.record_id}@${d.version}`) : idText(d.index_record_id ?? 'unknown'),
+      `${d.reason} (${DROP_STAGES[d.reason] || 'other'})`, d.status ? stamp(d.status) : none(null),
+    ]), 'Nothing was held back.'),
+    el('footer', {}, 'A manifest holds ids, hashes and reasons, never the text of a record.'));
+}
+
+function eventsTable(events, compact) {
+  return table(compact ? ['When', 'What', 'Record'] : ['When', 'What', 'Record', 'Run', 'By'], events.map(e => {
+    const what = e.type === 'record_status_changed'
+      ? [e.from ? stamp(e.from) : el('span', { class: 'soft' }, 'new'), ' to ', stamp(e.to)]
+      : [EVENT_WORDS[e.type] ?? e.type, e.reason ? el('span', { class: 'soft' }, `, ${e.reason}`) : null];
+    const row = [when(e.at), what, recordLink(e.record_ref)];
+    return compact ? row : [...row, runLink(e.run_id), none(e.principal)];
+  }), 'No events.');
+}
+
+async function eventsView(params) {
+  const t = await targets();
+  if (!t.data.length) return el('div', {}, el('h1', {}, 'Events'), el('p', { class: 'soft' }, 'No repository holds memory yet.'));
+  const target = params.get('target') || t.data[0].target_id;
+  const type = params.get('type') || '';
+  const go = (patch) => { location.hash = '/events?' + new URLSearchParams({ target, type, ...patch }); };
+  const res = await collect('/memory/events', { target, type, limit: 100 }, 200);
+  return el('div', {},
+    el('h1', {}, 'Events'),
+    el('p', { class: 'lede' }, `What the kernel and operators did to ${targetName(t, target)}'s memory, newest first. Events name records and runs, never their text.`),
+    el('div', { class: 'controls' },
+      el('label', { for: 'target' }, 'Repository'),
+      el('select', { id: 'target', onchange: e => go({ target: e.target.value }) },
+        t.data.map(x => el('option', { value: x.target_id, ...(x.target_id === target && { selected: 'selected' }) }, x.display_name))),
+      el('label', { for: 'type' }, 'Kind'),
+      el('select', { id: 'type', onchange: e => go({ type: e.target.value }) },
+        ['', ...EVENT_TYPES].map(s => el('option', { value: s, ...(s === type && { selected: 'selected' }) }, s ? (EVENT_WORDS[s] ?? s) : 'any')))),
+    eventsTable(res.data), truncatedNote(res, 'events'));
+}
+
+// ---------- Shell ----------
+function showError(err) {
+  const msg = err.status === 503 || err.code === 'LEDGER_UNAVAILABLE'
+    ? 'The memory ledger could not be read. This is an outage, not an empty ledger: try again, or check the read Lambda\'s logs.'
+    : err.code === 'READ_PATH_UNAVAILABLE' ? 'The read Lambda could not be called. Check your AWS credentials and your lambda:InvokeFunction permission on it.'
+    : err.code === 'MANIFEST_NOT_RECORDED' ? `This run has no load manifest: ${err.message}.`
+    : err.code === 'RUN_NOT_FOUND' ? 'No run with this id has a manifest or a task record.'
+    : err.code === 'RECORD_NOT_FOUND' ? 'No record with this id is in the ledger.'
+    : `${err.message} (${err.code || 'error'}).`;
+  document.getElementById('main').replaceChildren(el('h1', {}, 'Could not open this page'), el('p', { class: 'note error' }, msg));
+}
+
+let renderSeq = 0;
+async function render() {
+  const seq = ++renderSeq;
+  const raw = location.hash.replace(/^#/, '') || '/';
+  const [pathPart, queryPart] = raw.split('?');
+  const parts = pathPart.split('/').filter(Boolean).map(decodeURIComponent);
+  const params = new URLSearchParams(queryPart || '');
+  const section = parts[0] === 'record' ? 'records' : parts[0] === 'run' ? 'runs' : parts[0] || '';
+  for (const a of document.querySelectorAll('#nav a')) {
+    const on = a.getAttribute('data-view') === section;
+    a.classList.toggle('on', on);
+    if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  }
+  const main = document.getElementById('main');
+  main.replaceChildren(el('p', { class: 'soft' }, 'Reading the ledger…'));
+  try {
+    let view;
+    switch (parts[0]) {
+      case undefined: view = await overview(params); break;
+      case 'records': view = await recordsView(params); break;
+      case 'record': view = await recordView(parts[1] || ''); break;
+      case 'runs': view = await runsView(); break;
+      case 'run': view = await runView(parts[1] || ''); break;
+      case 'events': view = await eventsView(params); break;
+      default: view = el('div', {}, el('h1', {}, 'No such page'), hashLink('/', 'Back to the overview'));
+    }
+    if (seq !== renderSeq) return;
+    const warn = meta.content
+      ? el('p', { class: 'note warn' }, 'Record text is shown. Do not screenshot this page or paste from it into pull requests, issues or chat.')
+      : null;
+    main.replaceChildren(...[warn, view].filter(Boolean));
+    document.title = 'Memory ledger: ' + (main.querySelector('h1')?.textContent || 'overview');
+  } catch (err) {
+    if (seq === renderSeq) showError(err);
+  }
+}
+
+(async () => {
+  try {
+    meta = (await api('/poc/meta')).data;
+  } catch { /* the first render reports the error */ }
+  const source = document.getElementById('source');
+  append(source, [
+    meta.source === 'fixture'
+      ? el('span', { class: 'stamp', title: 'Synthetic demo storyline, not a deployed ledger' }, 'Sample data')
+      : el('span', { class: 'stamp live', title: meta.read_path }, 'Live'),
+    el('span', {}, meta.content ? 'Record text shown' : 'Record text hidden'),
+  ]);
+  window.addEventListener('hashchange', render);
+  render();
+})();
+</script>
+</body>
+</html>

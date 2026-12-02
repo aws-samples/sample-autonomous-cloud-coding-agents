@@ -39,10 +39,13 @@ import {
   loadTask,
   pollTaskStatus,
   queueTask,
+  recordedSessionHandle,
+  recordSessionStart,
   transitionTask,
   type PollState,
 } from './shared/orchestrator';
 import { runPreflightChecks } from './shared/preflight';
+import type { ComputeType } from './shared/repo-config';
 import { isAutoRetried, startSessionWithRetry } from './shared/session-start-retry';
 import { deleteEcsPayload } from './shared/strategies/ecs-strategy';
 import { deleteMicrovmPayload } from './shared/strategies/lambda-microvm-strategy';
@@ -73,6 +76,70 @@ type StartSessionResult = SessionHandle | MicrovmStartFailure | null;
 
 function isMicrovmStartFailure(result: StartSessionResult): result is MicrovmStartFailure {
   return result !== null && 'microvmStartFailure' in result;
+}
+
+/** The session a task row names; throws when the row lacks a field to stop or poll it. */
+function recordedSessionOrThrow(task: TaskRecord): SessionHandle {
+  const handle = recordedSessionHandle(task);
+  if (!handle) throw new Error(`Task names session ${task.session_id} without its compute handle, no session started`);
+  return handle;
+}
+
+/**
+ * Strong read of the task before the start-session step starts a session, as
+ * the admission and pre-flight steps do. A terminal task throws: that is a
+ * cancel that landed during hydration, or a failure this step recorded itself
+ * (its catch fails the task and rethrows, and Durable Execution then runs the
+ * step again), and a session started now would run for a task that is already
+ * over. A task past HYDRATING that names a session gets that session back: an
+ * earlier run of this step started and recorded it, and its result was lost
+ * (Durable Execution runs a step again when its checkpoint is not saved), so a
+ * new start would put a second agent on the task.
+ *
+ * Not for a MicroVM: its strategy makes these checks when it claims the start
+ * (`claimMicrovmStart`), and then also stops a computer that an interrupted
+ * run of this step saved, which a throw from here would skip.
+ * @returns the recorded session, or undefined when the step should start one.
+ */
+async function sessionRecordedBeforeStart(taskId: string, computeType: ComputeType): Promise<SessionHandle | undefined> {
+  if (computeType === 'lambda-microvm') return undefined;
+  const task = await loadTask(taskId, true);
+  if (TERMINAL_STATUSES.includes(task.status)) {
+    throw new Error(`Task is ${task.status}, no session started`);
+  }
+  if (task.status === TaskStatus.HYDRATING || !task.session_id) return undefined;
+  return recordedSessionOrThrow(task);
+}
+
+/**
+ * Record the session this run of the start-session step started, and settle a
+ * lost race (see `recordSessionStart`): when the task already names another
+ * session, or has ended, nothing will stop this run's session, so stop it here
+ * (best effort) and go on with what the row says.
+ * @returns this run's handle; the recorded session's handle; or null when the
+ *   task ended first, which the caller finalizes like any task that ended
+ *   before registration.
+ */
+async function registerStartedSession(
+  taskId: string,
+  strategy: ReturnType<typeof resolveComputeStrategy>,
+  handle: SessionHandle,
+  attrs: Parameters<typeof recordSessionStart>[1],
+): Promise<SessionHandle | null> {
+  const record = await recordSessionStart(taskId, attrs);
+  if (record.outcome === 'transitioned' || record.outcome === 'agent_started_first') return handle;
+  logger.warn('Task names another session or has ended; stopping the session this run started', {
+    task_id: taskId,
+    session_id: handle.sessionId,
+    outcome: record.outcome,
+    ...(record.outcome === 'already_recorded' && { recorded_session_id: record.task.session_id }),
+  });
+  try {
+    await strategy.stopSession(handle);
+  } catch (stopErr) {
+    logger.warn('Could not stop the duplicate session', { task_id: taskId, session_id: handle.sessionId, error: String(stopErr) });
+  }
+  return record.outcome === 'terminal' ? null : recordedSessionOrThrow(record.task);
 }
 
 const MAX_POLL_ATTEMPTS = 1020; // ~8.5h at 30s intervals
@@ -208,20 +275,9 @@ const durableHandler: DurableExecutionHandler<OrchestrateTaskEvent, void> = asyn
     let strategy: ReturnType<typeof resolveComputeStrategy> | undefined;
     let startedHandle: Awaited<ReturnType<typeof startSessionWithRetry>>['handle'] | undefined;
     try {
-      // Re-read status with a strongly consistent read, as the admission and
-      // pre-flight steps do. It detects a cancel that landed during hydration,
-      // and a failure this step recorded itself: the catch below fails the task
-      // and rethrows, and Durable Execution then runs the step again. A session
-      // started now would run for a task that is already over. Not for a
-      // MicroVM: its strategy makes this check when it claims the start
-      // (`claimMicrovmStart`) and then also stops a computer that an interrupted
-      // run of this step saved, which a throw from here would skip.
-      if (blueprintConfig.compute_type !== 'lambda-microvm') {
-        const beforeStart = await loadTask(taskId, true);
-        if (TERMINAL_STATUSES.includes(beforeStart.status)) {
-          throw new Error(`Task is ${beforeStart.status}, no session started`);
-        }
-      }
+      // A terminal task throws; a session an earlier run recorded is reused.
+      const recorded = await sessionRecordedBeforeStart(taskId, blueprintConfig.compute_type);
+      if (recorded) return recorded;
       strategy = resolveComputeStrategy(blueprintConfig);
       const startInput = {
         taskId,
@@ -265,21 +321,25 @@ const durableHandler: DurableExecutionHandler<OrchestrateTaskEvent, void> = asyn
         && (current.status === TaskStatus.RUNNING || current.status === TaskStatus.AWAITING_APPROVAL);
       if (alreadyRegistered) return handle;
 
-      await transitionTask(taskId, TaskStatus.HYDRATING, TaskStatus.RUNNING, {
+      // Tolerates the agent having moved the task to RUNNING first. When the
+      // task names another session or has ended, this run's session is stopped
+      // and the step goes on with what the row says (see registerStartedSession).
+      const registered = await registerStartedSession(taskId, strategy, handle, {
         session_id: handle.sessionId,
         started_at: new Date().toISOString(),
         compute_type: handle.strategyType,
         compute_metadata: computeMetadata,
         ...(handle.strategyType === 'agentcore' && { agent_runtime_arn: handle.runtimeArn }),
       });
+      if (registered !== handle) return registered;
       // A MicroVM's session_started is its own durable step below: the guest can
       // mark the task RUNNING before this point, and the event must not depend
       // on which writer got there first.
       if (handle.strategyType !== 'lambda-microvm') {
         // The transition above is the commit point: the session runs and the
         // task row names it. A failed event write must not throw from here:
-        // Durable Execution would run the step again, the re-read above would
-        // see a RUNNING task, and every run would start another session.
+        // the step would fail and run again for a task whose session is
+        // already running.
         try {
           await emitTaskEvent(taskId, 'session_started', {
             session_id: handle.sessionId,
@@ -339,11 +399,10 @@ const durableHandler: DurableExecutionHandler<OrchestrateTaskEvent, void> = asyn
       // replace the ORIGINAL failure — which is the one the user needs to see.
       //
       // Scoped to `lambda-microvm` deliberately. ECS and AgentCore have the same
-      // structural window, but generalising here would issue `StopTask` /
-      // `StopRuntimeSession` calls the ORCHESTRATOR role may not be granted (those
-      // grants live on the cancel Lambda), turning a clean failure into a clean
-      // failure plus a misleading AccessDenied. Widening it is a follow-up that
-      // needs the IAM change reviewed alongside.
+      // structural window. The orchestrator role does hold `ecs:StopTask` and
+      // `StopRuntimeSession` (task-orchestrator.ts), which registerStartedSession
+      // uses to stop a duplicate session, but reaping here on every start failure
+      // is a separate change and stays a follow-up.
       if (startedHandle?.strategyType === 'lambda-microvm' && strategy) {
         try {
           log.warn('Session start failed after the MicroVM was created — terminating the orphan', {

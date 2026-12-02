@@ -41,6 +41,7 @@ import { ApiKeyTable } from '../constructs/api-key-table';
 import { ApprovalMetricsPublisherConsumer } from '../constructs/approval-metrics-publisher-consumer';
 import { AttachmentsBucket } from '../constructs/attachments-bucket';
 import {
+  BedrockDefaultProject,
   PLATFORM_DEFAULT_AUX_MODEL_ID,
   PLATFORM_DEFAULT_MODEL_ID,
   inferenceProfileId,
@@ -69,6 +70,7 @@ import {
 import { LinearIdentityVault } from '../constructs/linear-identity-vault';
 import { LinearIntegration } from '../constructs/linear-integration';
 import { LinearVaultConsentPageStack } from '../constructs/linear-vault-consent-page';
+import { MemoryKernel, type MemoryKernelProps } from '../constructs/memory-kernel';
 import { OperationalAlerts } from '../constructs/operational-alerts';
 import { OrchestrationReconciler } from '../constructs/orchestration-reconciler';
 import { OrchestrationTable } from '../constructs/orchestration-table';
@@ -296,6 +298,75 @@ function linearAgentSessionsProps(
   };
 }
 
+/** Memory kernel PoC: ``--context enableMemoryKernel=true`` (or ``'true'``). Off by default. */
+function isMemoryKernelContextOn(value: unknown): boolean {
+  return value === true || value === 'true';
+}
+
+/**
+ * The AgentMemory an agent compute role (AgentCore, ECS, Lambda MicroVM) is granted:
+ * none with the memory kernel (PoC), whose agents never read or write memory.
+ */
+function computeAgentMemory(agentMemory: AgentMemory, memoryKernelEnabled: boolean): AgentMemory | undefined {
+  return memoryKernelEnabled ? undefined : agentMemory;
+}
+
+/** Grant an agent compute role the memory ``computeAgentMemory`` leaves it, if any. */
+function grantComputeMemory(memory: AgentMemory | undefined, grantee: iam.IGrantable): void {
+  if (memory) memory.grantReadWrite(grantee);
+}
+
+interface OrchestratorMemoryProps extends Omit<MemoryKernelProps, 'memoryId' | 'memoryArn'> {
+  readonly memoryKernelEnabled: boolean;
+  readonly agentMemory: AgentMemory;
+  readonly orchestrator: TaskOrchestrator;
+}
+
+/**
+ * The orchestrator's memory access. Without the memory kernel, a read+write grant
+ * on AgentCore Memory (reads during context hydration, writes for fallback episodes).
+ * With it (PoC), the kernel Lambda is the only principal with ledger and index
+ * access: the orchestrator may only invoke it with a run id (the env var switches
+ * hydration to the kernel) and holds no memory grant. The kernel lives in its own
+ * nested stack, so the flag adds one resource (the nested stack) to the root
+ * stack's 500-resource quota instead of ten.
+ */
+function wireOrchestratorMemory(stack: Stack, props: OrchestratorMemoryProps): void {
+  const { agentMemory, orchestrator } = props;
+  if (!props.memoryKernelEnabled) {
+    agentMemory.grantReadWrite(orchestrator.fn);
+    return;
+  }
+  const memoryKernelStack = new NestedStack(stack, 'MemoryKernelStack');
+  const memoryKernel = new MemoryKernel(memoryKernelStack, 'MemoryKernel', {
+    taskTable: props.taskTable,
+    taskEventsTable: props.taskEventsTable,
+    memoryId: agentMemory.memory.memoryId,
+    memoryArn: agentMemory.memory.memoryArn,
+    artifactsBucket: props.artifactsBucket,
+    guardrailId: props.guardrailId,
+    guardrailVersion: props.guardrailVersion,
+  });
+  memoryKernel.grantInvoke(orchestrator.fn);
+  orchestrator.fn.addEnvironment('MEMORY_KERNEL_FUNCTION_NAME', memoryKernel.fn.functionName);
+  new CfnOutput(stack, 'MemoryLedgerTableName', {
+    value: memoryKernel.ledger.table.tableName,
+    description: 'Name of the DynamoDB memory kernel ledger table (PoC)',
+  });
+  new CfnOutput(stack, 'MemoryKernelFunctionName', {
+    value: memoryKernel.fn.functionName,
+    description: 'Name of the memory kernel Lambda (PoC)',
+  });
+  new CfnOutput(stack, 'MemoryAdminFunctionName', {
+    value: memoryKernel.adminFn.functionName,
+    description: 'Name of the memory kernel admin Lambda for poc/memory-kernel/scripts/memctl.py (PoC)',
+  });
+  new CfnOutput(stack, 'MemoryReadFunctionName', {
+    value: memoryKernel.readFn.functionName,
+    description: 'Name of the memory kernel read-path Lambda for poc/memory-kernel/viz (PoC)',
+  });
+}
+
 export class AgentStack extends Stack {
   /** The REST API and its Cognito user pool; the operator console stack signs users in against these. */
   public readonly taskApi: TaskApi;
@@ -363,6 +434,12 @@ export class AgentStack extends Stack {
     const webhookTable = new WebhookTable(this, 'WebhookTable');
     const apiKeyTable = new ApiKeyTable(this, 'ApiKeyTable');
     const repoTable = this.repoTable = new RepoTable(this, 'RepoTable');
+    // Memory kernel PoC (ledger + kernel Lambda, built after the orchestrator
+    // below). OFF by default and additive (``--context enableMemoryKernel=true``),
+    // so the default synth and the census profiles stay unchanged. With the
+    // flag on, the kernel lives in its nested stack ``MemoryKernelStack``,
+    // which adds one resource to the root stack on every profile.
+    const memoryKernelEnabled = isMemoryKernelContextOn(this.node.tryGetContext('enableMemoryKernel'));
 
     // Standalone Agent Registry asset registry (#246). Provisioned via a custom
     // resource because CreateRegistry is async and has no CDK L2. Enabled by
@@ -575,6 +652,8 @@ export class AgentStack extends Stack {
 
     // --- AgentCore Memory (cross-task learning) ---
     const agentMemory = new AgentMemory(this, 'AgentMemory');
+    // What the agent compute roles may use: nothing with the memory kernel (PoC).
+    const agentComputeMemory = computeAgentMemory(agentMemory, memoryKernelEnabled);
 
     // --- Bedrock Guardrail for prompt injection detection ---
     // (Declared early so TaskApi — constructed before the runtimes — can reference it.)
@@ -752,6 +831,10 @@ export class AgentStack extends Stack {
       retention: logs.RetentionDays.THREE_MONTHS,
       removalPolicy: RemovalPolicy.DESTROY,
     });
+
+    // Newer models (the Opus 5.5 default among them) also authorize each call
+    // against the account's default Bedrock project: same grantees as the models.
+    const defaultBedrockProject = new BedrockDefaultProject(this);
 
     let runtime: agentcore.Runtime | undefined;
     let agentLogGroup: logs.ILogGroup | undefined;
@@ -935,7 +1018,10 @@ export class AgentStack extends Stack {
       userConcurrencyTable.table.grantReadWriteData(runtime);
       githubTokenSecret.grantRead(runtime);
       applicationLogGroup.grantWrite(runtime);
-      agentMemory.grantReadWrite(runtime);
+      // Memory kernel PoC: with the kernel, agents never read or write memory
+      // (demo step "no agent access"), so the runtime holds no memory grant.
+      grantComputeMemory(agentComputeMemory, runtime);
+      defaultBedrockProject.grantInvoke(runtime);
 
       // ADR-019 P1 (context-gated): let the runtime SigV4-invoke the tool Gateway
       // (``bedrock-agentcore:InvokeGateway``). No-op unless the gateway is
@@ -999,6 +1085,8 @@ export class AgentStack extends Stack {
       }
       invokableBedrockModels.push(foundationModel, crossRegionProfile);
     }
+    // The default Bedrock project (declared above the runtime, which is granted it there).
+    invokableBedrockModels.push(defaultBedrockProject);
 
     // --- Per-task SessionRole ---
     // Holds the tenant-data grants (the four task_id-partitioned tables, plus
@@ -1307,8 +1395,9 @@ export class AgentStack extends Stack {
         // role gets grantReadWrite — MEMORY_ID alone makes the agent ATTEMPT the
         // write, which fails closed (bedrock-agentcore:CreateEvent AccessDenied)
         // without this grant. The AgentCore runtime gets the equivalent grant
-        // where it is created above.
-        agentMemory,
+        // where it is created above. Not with the memory kernel (PoC): agents
+        // then never write memory, so no compute role holds a memory grant.
+        agentMemory: agentComputeMemory,
         // The task role reads bootstrap manifests; a signed URL delivers its payload.
         payloadBucket: ecsPayloadBucket!.bucket,
         // ECS parity: the same bucket the runtime uses for ARTIFACTS_BUCKET_NAME —
@@ -1353,7 +1442,8 @@ export class AgentStack extends Stack {
       // without the grant. The remaining parity grants (channel OAuth, Bedrock,
       // AZ describe) need no stack input and are wired inside the construct.
       githubTokenSecret,
-      agentMemory,
+      // No memory grant with the memory kernel (PoC), as for ECS above.
+      agentMemory: agentComputeMemory,
       // Resolved above TaskApi — see `microvmImageInputs`.
       ...microvmImageInputs,
     };
@@ -1568,9 +1658,17 @@ export class AgentStack extends Stack {
     // Now that the orchestrator exists, resolve the Lazy used by TaskApi at synth.
     orchestratorArnHolder = orchestrator.alias.functionArn;
 
-    // Grant the orchestrator Lambda read+write access to memory
-    // (reads during context hydration, writes for fallback episodes)
-    agentMemory.grantReadWrite(orchestrator.fn);
+    // Memory access for the orchestrator, or the memory kernel (PoC) in its place.
+    wireOrchestratorMemory(this, {
+      memoryKernelEnabled,
+      agentMemory,
+      orchestrator,
+      taskTable: taskTable.table,
+      taskEventsTable: taskEventsTable.table,
+      artifactsBucket: traceArtifactsBucket.bucket,
+      guardrailId: inputGuardrail.guardrailId,
+      guardrailVersion: inputGuardrailVersion,
+    });
 
     // Stateless scheduled jobs share a nested stack to keep every backend
     // profile inside the root stack's resource budget. Upgrades replace their

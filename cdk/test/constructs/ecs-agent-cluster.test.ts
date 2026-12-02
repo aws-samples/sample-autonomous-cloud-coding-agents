@@ -462,6 +462,8 @@ describe('EcsAgentCluster construct', () => {
     expect(serialized).toContain('inference-profile/us.anthropic.claude-opus-5-5');
     expect(serialized).toContain('foundation-model/anthropic.claude-haiku-5-5');
     expect(serialized).toContain('inference-profile/us.anthropic.claude-haiku-5-5');
+    // Opus 5.5 also authorizes each call against the account's default project.
+    expect(serialized).toContain(':project/default');
     // REGRESSION (#744, #953): previous defaults stay granted after a bump.
     // Blueprints may pin any of them per-repo; dropping one would fail those repos
     // at turn 0.

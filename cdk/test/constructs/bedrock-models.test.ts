@@ -21,12 +21,16 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { CrossRegionInferenceProfileRegion } from '@aws-cdk/aws-bedrock-alpha';
 import { App, Stack } from 'aws-cdk-lib';
+import { Template } from 'aws-cdk-lib/assertions';
+import * as iam from 'aws-cdk-lib/aws-iam';
 import {
+  BedrockDefaultProject,
   BEDROCK_GEO_REGION_CONTEXT_KEY,
   BEDROCK_GEO_REGIONS,
   BEDROCK_MODELS_CONTEXT_KEY,
   DEFAULT_BEDROCK_GEO_REGION,
   DEFAULT_BEDROCK_MODEL_IDS,
+  defaultBedrockProjectArn,
   geoPrefixOf,
   inferenceProfileId,
   resolveBedrockGeoRegion,
@@ -321,5 +325,30 @@ describe('the shipped cdk.json geography', () => {
     // Pinned deliberately: this is a deploy-affecting default with data-residency
     // implications, so changing it should require changing a test that says so.
     expect(shipped).toBe('global');
+  });
+});
+
+describe('the default Bedrock project', () => {
+  // Newer models (Claude Opus 5.5, the platform default) authorize every
+  // bedrock-runtime call against the account's default project as well; without
+  // this grant a deployed task failed at turn 0 with AccessDenied on project/default.
+  it('is the account default project in the stack Region', () => {
+    const stack = new Stack(new App(), 'S', { env: { account: '123456789012', region: 'us-east-2' } });
+
+    expect(JSON.stringify(stack.resolve(defaultBedrockProjectArn(stack))))
+      .toContain(':bedrock:us-east-2:123456789012:project/default');
+  });
+
+  it('grants invoke (and streaming) on the project, nothing broader', () => {
+    const stack = new Stack(new App(), 'S', { env: { account: '123456789012', region: 'us-east-2' } });
+    const role = new iam.Role(stack, 'R', { assumedBy: new iam.ServicePrincipal('lambda.amazonaws.com') });
+
+    new BedrockDefaultProject(stack).grantInvoke(role);
+
+    const [policy] = Object.values(Template.fromStack(stack).findResources('AWS::IAM::Policy'));
+    const [statement] = policy.Properties.PolicyDocument.Statement;
+    expect(statement.Action).toEqual(['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream']);
+    expect(JSON.stringify(statement.Resource)).toContain(':project/default');
+    expect(JSON.stringify(statement.Resource)).not.toContain('*');
   });
 });
