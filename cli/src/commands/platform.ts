@@ -22,7 +22,7 @@ import { Command } from 'commander';
 import { tryLoadConfig } from '../config';
 import { CliError } from '../errors';
 import { migrateIntegration } from '../integration-migrate';
-import { handOffClaim, readClaim, releaseClaim } from '../integration-ownership';
+import { handOffClaim, linearSlugClaimId, readClaim, releaseClaim, type HandOffResult, type IntegrationProvider } from '../integration-ownership';
 import { listClaims, parseProvider } from '../integration-secrets';
 import { makeLinearRefreshVerifier } from '../linear-auth-health';
 import { resolveOperatorContext, STACK_NAME_HELP } from '../operator-context';
@@ -43,6 +43,44 @@ const HIGHLIGHT_OUTPUT_KEYS = [
 ];
 
 const OUTPUT_KEY_COLUMN_WIDTH = 28;
+
+function slugOptionHelp(verb: 'move' | 'release'): string {
+  return `Linear only: the workspace slug, to ${verb} its slug claim (\`slug=<slug>\`) along with the workspace claim. `
+    + 'The slug cannot be derived from the workspace id; when it is omitted, the slug claims the same owner still holds are listed.';
+}
+
+function requireSlugOnlyForLinear(provider: IntegrationProvider, slug: string | undefined): void {
+  if (slug !== undefined && provider !== 'linear') throw new CliError('--slug applies to the linear provider only.');
+}
+
+/** The `slug=` claims of Linear workspaces that `owner` holds, for the hint printed when --slug is not given. */
+async function heldSlugClaims(sm: Parameters<typeof listClaims>[0], owner: string): Promise<string[]> {
+  try {
+    return (await listClaims(sm))
+      .filter((c) => c.provider === 'linear' && c.installation_id.startsWith('slug=') && c.deployment === owner)
+      .map((c) => c.installation_id.slice('slug='.length));
+  } catch {
+    return [];
+  }
+}
+
+function printSlugHint(action: 'handoff' | 'release', slugs: readonly string[], owner: string): void {
+  if (slugs.length === 0) return;
+  console.log(`  ${owner} still holds the slug claim(s) of Linear workspace slug(s): ${slugs.join(', ')}.`);
+  console.log(`  Run \`${action}\` again with --slug <slug> for the one that belongs to this workspace.`);
+}
+
+function handOffFailure(result: Exclude<HandOffResult, 'moved'>, what: string, from: string, to: string, current: string | undefined): CliError {
+  switch (result) {
+    case 'not-owner':
+      return new CliError(`The ${what} is owned by '${current ?? 'another deployment'}', not '${from}'. Nothing was changed.`);
+    case 'absent':
+      return new CliError(`The ${what} has no owner (or its claim was deleted during the handoff); connect it from '${to}' instead. Nothing was changed.`);
+    case 'raced':
+      return new CliError(`The claim of the ${what} changed while it was handed over (now owned by '${current ?? 'unknown'}'). `
+        + 'Check `bgagent platform integrations list` and run the handoff again if it is still needed.');
+  }
+}
 
 export function makePlatformCommand(): Command {
   const platform = new Command('platform')
@@ -221,6 +259,7 @@ function makeIntegrationsCommand(): Command {
       .argument('<installation-id>', 'Slack team id, Jira cloud id or Linear workspace id')
       .requiredOption('--to <deployment>', 'Stack name of the deployment that takes the installation over')
       .option('--from <deployment>', 'Stack name of the current owner (default: --stack-name, else the configured stack)')
+      .option('--slug <slug>', slugOptionHelp('move'))
       .option('--region <region>', 'AWS region (defaults to configured region or AWS_REGION)')
       .option('--stack-name <name>', STACK_NAME_HELP)
       .action(async (providerArg: string, installationId: string, opts) => {
@@ -233,15 +272,26 @@ function makeIntegrationsCommand(): Command {
         if (!live.includes(to)) {
           throw new CliError(`No deployment '${to}' in ${region}. Run \`bgagent platform list\` for the deployments there.`);
         }
+        requireSlugOnlyForLinear(provider, opts.slug);
         const sm = makeClient(SecretsManagerClient, { region });
         const moved = await handOffClaim(sm, provider, installationId, from, to, region);
-        if (!moved) {
-          const current = await readClaim(sm, provider, installationId);
-          throw new CliError(current
-            ? `The ${provider} installation '${installationId}' is owned by '${current.deployment}', not '${from}'. Nothing was changed.`
-            : `The ${provider} installation '${installationId}' has no owner yet; connect it from '${to}' instead.`);
+        if (moved !== 'moved') {
+          const current = moved === 'absent' ? undefined : (await readClaim(sm, provider, installationId))?.deployment;
+          throw handOffFailure(moved, `${provider} installation '${installationId}'`, from, to, current);
         }
         console.log(`✓ The ${provider} installation '${installationId}' is now owned by ${to}.`);
+        if (opts.slug !== undefined) {
+          const slugId = linearSlugClaimId(opts.slug);
+          const slugMoved = await handOffClaim(sm, provider, slugId, from, to, region);
+          if (slugMoved === 'moved') {
+            console.log(`✓ The slug claim of '${opts.slug}' is now owned by ${to}.`);
+          } else {
+            const current = slugMoved === 'absent' ? undefined : (await readClaim(sm, provider, slugId))?.deployment;
+            console.log(`! ${handOffFailure(slugMoved, `slug claim of '${opts.slug}'`, from, to, current).message}`);
+          }
+        } else if (provider === 'linear') {
+          printSlugHint('handoff', await heldSlugClaims(sm, from), from);
+        }
         console.log(`  Reconnect it from ${to} so its credential moves to that deployment's name.`);
       }),
   );
@@ -256,12 +306,14 @@ function makeIntegrationsCommand(): Command {
       .argument('<provider>', 'slack, jira or linear')
       .argument('<installation-id>', 'Slack team id, Jira cloud id or Linear workspace id')
       .option('--owner <deployment>', 'Stack name of the owner to release for (default: --stack-name, else the configured stack). Name a retired stack here.')
+      .option('--slug <slug>', slugOptionHelp('release'))
       .option('--region <region>', 'AWS region (defaults to configured region or AWS_REGION)')
       .option('--stack-name <name>', STACK_NAME_HELP)
       .action(async (providerArg: string, installationId: string, opts) => {
         const provider = parseProvider(providerArg);
         const { region, stackName } = resolveOperatorContext(opts);
         const owner: string = opts.owner ?? stackName;
+        requireSlugOnlyForLinear(provider, opts.slug);
         const sm = makeClient(SecretsManagerClient, { region });
         const result = await releaseClaim(sm, provider, installationId, owner);
         if (result === 'not-owner') {
@@ -271,6 +323,19 @@ function makeIntegrationsCommand(): Command {
         console.log(result === 'released'
           ? `✓ The ${provider} installation '${installationId}' is no longer owned by ${owner}. Any deployment can connect it now.`
           : `The ${provider} installation '${installationId}' has no owner. Nothing to release.`);
+        if (opts.slug !== undefined) {
+          const slugResult = await releaseClaim(sm, provider, linearSlugClaimId(opts.slug), owner);
+          if (slugResult === 'not-owner') {
+            const current = await readClaim(sm, provider, linearSlugClaimId(opts.slug));
+            console.log(`! The slug claim of '${opts.slug}' is owned by '${current?.deployment ?? 'another deployment'}', not '${owner}'. It was left alone.`);
+          } else {
+            console.log(slugResult === 'released'
+              ? `✓ The slug claim of '${opts.slug}' is released too.`
+              : `  The slug claim of '${opts.slug}' has no owner. Nothing to release.`);
+          }
+        } else if (provider === 'linear') {
+          printSlugHint('release', await heldSlugClaims(sm, owner), owner);
+        }
       }),
   );
 

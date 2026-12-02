@@ -23,6 +23,7 @@ import {
   CLAIM_SECRET_PREFIX,
   claimConflictMessage,
   claimIntegration,
+  INTEGRATION_PROVIDERS,
   readClaim,
   scopedSecretName,
   type IntegrationClaim,
@@ -88,8 +89,7 @@ export async function claimOrRefuse(
   return result.status === 'claimed';
 }
 
-/** Providers an installation can belong to. */
-export const INTEGRATION_PROVIDERS: readonly IntegrationProvider[] = ['slack', 'jira', 'linear'];
+export { INTEGRATION_PROVIDERS };
 
 export function parseProvider(value: string): IntegrationProvider {
   const provider = INTEGRATION_PROVIDERS.find((p) => p === value);

@@ -17,11 +17,13 @@
  *  SOFTWARE.
  */
 
+import { randomUUID } from 'crypto';
 import {
   CreateSecretCommand,
   DeleteSecretCommand,
   GetSecretValueCommand,
   PutSecretValueCommand,
+  TagResourceCommand,
   type SecretsManagerClient,
 } from '@aws-sdk/client-secrets-manager';
 
@@ -44,18 +46,42 @@ import {
  * and `cli/src/integration-ownership.ts`; a test compares them.
  */
 
-export type IntegrationProvider = 'slack' | 'jira' | 'linear';
+/** Providers an installation can belong to. */
+export const INTEGRATION_PROVIDERS = ['slack', 'jira', 'linear'] as const;
+
+export type IntegrationProvider = typeof INTEGRATION_PROVIDERS[number];
+
+/**
+ * Tag of a claim secret that names the owning deployment. The claim IAM
+ * conditions of a deployment match on it, so it is set when the claim is created
+ * and updated on a handoff.
+ */
+export const CLAIM_DEPLOYMENT_TAG = 'bgagent:deployment';
+
+/** Deployment names that would make `bgagent/<name>/...` overlap a legacy prefix (`bgagent/slack/*`, `bgagent/webhook/*`). */
+const RESERVED_DEPLOYMENT_NAMES: readonly string[] = ['slack', 'webhook'];
 
 /** Prefix of the claim secrets. It is not under any prefix a credential grant covers. */
 export const CLAIM_SECRET_PREFIX = 'bgagent-claims/';
 
-/** The claim record stored in the claim secret. */
+/**
+ * The claim record stored in the claim secret. `region`, `claimed_at` and `nonce`
+ * are always written; they are `undefined` only when a record written by an
+ * earlier version lacks them, which means unknown.
+ */
 export interface IntegrationClaim {
   readonly deployment: string;
-  readonly region: string;
-  readonly claimed_at: string;
+  readonly region?: string;
+  readonly claimed_at?: string;
+  /** Random per write, so a read-back can tell its own write from another one made in the same millisecond. */
+  readonly nonce?: string;
 }
 
+/**
+ * `claim` is the stored claim: the one this call created or already owned, or, on
+ * `conflict`, the claim of the deployment that owns the installation (its
+ * `claim.deployment` is the owner).
+ */
 export type ClaimResult =
   | { readonly status: 'claimed' | 'owned'; readonly claim: IntegrationClaim }
   | { readonly status: 'conflict'; readonly claim: IntegrationClaim };
@@ -84,14 +110,21 @@ function claimSecretName(provider: IntegrationProvider, installationId: string):
  * another deployment.
  */
 export function scopedSecretName(deployment: string, provider: IntegrationProvider, installationId: string): string {
-  assertSafeSegment('deployment name', deployment);
+  assertSafeSegment('deployment name', deployment, DEPLOYMENT_NAME_RE);
+  if (RESERVED_DEPLOYMENT_NAMES.includes(deployment)) {
+    throw new Error(`Invalid deployment name '${deployment}': it overlaps the legacy secret prefix bgagent/${deployment}/`);
+  }
   assertSafeSegment('installation id', installationId);
   return `bgagent/${deployment}/${provider}/${installationId}`;
 }
 
-function assertSafeSegment(what: string, value: string): void {
-  if (!/^[A-Za-z0-9_.@=+-]+$/.test(value)) {
-    throw new Error(`Invalid ${what} '${value}': only letters, digits and _ . @ = + - are allowed`);
+const DEPLOYMENT_NAME_RE = /^[A-Za-z0-9_-]+$/;
+/** Slack team ids, Jira cloud ids (UUIDs) and Linear workspace ids and slugs, with the `slug=` form of a Linear slug claim. */
+const INSTALLATION_ID_RE = /^(slug=)?[A-Za-z0-9_-]+$/;
+
+function assertSafeSegment(what: string, value: string, pattern: RegExp = INSTALLATION_ID_RE): void {
+  if (!pattern.test(value)) {
+    throw new Error(`Invalid ${what} '${value}': only letters, digits, _ and - are allowed${pattern === INSTALLATION_ID_RE ? ' (after an optional slug=)' : ''}`);
   }
 }
 
@@ -105,8 +138,9 @@ function parseClaim(secretString: string | undefined, secretName: string): Integ
     if (typeof value.deployment === 'string' && value.deployment) {
       return {
         deployment: value.deployment,
-        region: typeof value.region === 'string' ? value.region : '',
-        claimed_at: typeof value.claimed_at === 'string' ? value.claimed_at : '',
+        region: typeof value.region === 'string' && value.region ? value.region : undefined,
+        claimed_at: typeof value.claimed_at === 'string' && value.claimed_at ? value.claimed_at : undefined,
+        nonce: typeof value.nonce === 'string' && value.nonce ? value.nonce : undefined,
       };
     }
   } catch {
@@ -135,7 +169,10 @@ export async function readClaim(
  * Claim an installation for `deployment`. Returns `claimed` when this call
  * created the claim, `owned` when `deployment` already held it, and `conflict`
  * (with the owner) when another deployment holds it. Nothing is changed on a
- * conflict. `now` is injectable for tests.
+ * conflict. The claim secret is tagged `bgagent:deployment`. A claim covers one
+ * AWS account and Region (Secrets Manager is regional), so the Region is
+ * recorded for the operator and is not compared. `now` and `newNonce` are
+ * injectable for tests.
  */
 export async function claimIntegration(
   sm: Pick<SecretsManagerClient, 'send'>,
@@ -144,36 +181,49 @@ export async function claimIntegration(
   deployment: string,
   region: string,
   now: () => string = () => new Date().toISOString(),
+  newNonce: () => string = randomUUID,
 ): Promise<ClaimResult> {
   const name = claimSecretName(provider, installationId);
-  const claim: IntegrationClaim = { deployment, region, claimed_at: now() };
-  try {
-    await sm.send(new CreateSecretCommand({
-      Name: name,
-      SecretString: JSON.stringify(claim),
-      Description: `Owner of the ${provider} installation ${installationId}`,
-    }));
-    return { status: 'claimed', claim };
-  } catch (err) {
-    if (!isErrorNamed(err, 'ResourceExistsException')) throw err;
+  const claim: IntegrationClaim = { deployment, region, claimed_at: now(), nonce: newNonce() };
+  // The claim can vanish between the failed create and the read (a release). One
+  // retry decides it; a second vanish means the claim is churning, so stop.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await sm.send(new CreateSecretCommand({
+        Name: name,
+        SecretString: JSON.stringify(claim),
+        Description: `Owner of the ${provider} installation ${installationId}`,
+        Tags: [{ Key: CLAIM_DEPLOYMENT_TAG, Value: deployment }],
+      }));
+      return { status: 'claimed', claim };
+    } catch (err) {
+      if (!isErrorNamed(err, 'ResourceExistsException')) throw err;
+    }
+    const existing = await readClaim(sm, provider, installationId);
+    if (existing !== null) {
+      return { status: existing.deployment === deployment ? 'owned' : 'conflict', claim: existing };
+    }
   }
-  const existing = await readClaim(sm, provider, installationId);
-  if (existing === null) {
-    // Deleted between the two calls: the next attempt decides.
-    return claimIntegration(sm, provider, installationId, deployment, region, now);
-  }
-  return existing.deployment === deployment && (existing.region === '' || existing.region === region)
-    ? { status: 'owned', claim: existing }
-    : { status: 'conflict', claim: existing };
+  throw new Error(`The claim on the ${provider} installation '${installationId}' keeps changing; try again`);
 }
+
+export type HandOffResult = 'moved' | 'not-owner' | 'absent' | 'raced';
 
 /**
  * Hand an installation over from `from` to `to`. It reads the claim and writes
- * the new one only when `from` holds it. Secrets Manager has no conditional
- * write, so two handoffs of one installation at the same moment can both pass
- * the check. The write is therefore read back: a handoff whose claim was
- * replaced meanwhile returns `null` and changes nothing it can see. Returns
- * the new claim, or `null` when `from` is not the owner.
+ * the new one, with a fresh random nonce, only when `from` holds it. Secrets
+ * Manager has no conditional write, so this is a check followed by a write, not
+ * an atomic swap. What holds:
+ * - a claim held by anyone but `from` at the read is never written (`not-owner`),
+ *   and a missing claim is never created (`absent`, also when it is deleted
+ *   before the write);
+ * - the write is read back and compared by nonce, so a competing write that
+ *   landed before the read-back is reported as `raced`.
+ * What does not hold: a claim written by a third deployment between our read and
+ * our write is overwritten and is not restored; a competing write after the
+ * read-back is not seen. `moved` means the stored claim is ours at the read-back;
+ * the `bgagent:deployment` tag is updated after that, and a failure of that call
+ * is thrown with the claim already moved.
  */
 export async function handOffClaim(
   sm: Pick<SecretsManagerClient, 'send'>,
@@ -183,16 +233,23 @@ export async function handOffClaim(
   to: string,
   region: string,
   now: () => string = () => new Date().toISOString(),
-): Promise<IntegrationClaim | null> {
+  newNonce: () => string = randomUUID,
+): Promise<HandOffResult> {
+  const name = claimSecretName(provider, installationId);
   const existing = await readClaim(sm, provider, installationId);
-  if (existing === null || existing.deployment !== from) return null;
-  const claim: IntegrationClaim = { deployment: to, region, claimed_at: now() };
-  await sm.send(new PutSecretValueCommand({
-    SecretId: claimSecretName(provider, installationId),
-    SecretString: JSON.stringify(claim),
-  }));
+  if (existing === null) return 'absent';
+  if (existing.deployment !== from) return 'not-owner';
+  const claim: IntegrationClaim = { deployment: to, region, claimed_at: now(), nonce: newNonce() };
+  try {
+    await sm.send(new PutSecretValueCommand({ SecretId: name, SecretString: JSON.stringify(claim) }));
+  } catch (err) {
+    if (isErrorNamed(err, 'ResourceNotFoundException')) return 'absent';
+    throw err;
+  }
   const stored = await readClaim(sm, provider, installationId);
-  return stored !== null && stored.deployment === to && stored.claimed_at === claim.claimed_at ? claim : null;
+  if (stored === null || stored.nonce !== claim.nonce) return 'raced';
+  await sm.send(new TagResourceCommand({ SecretId: name, Tags: [{ Key: CLAIM_DEPLOYMENT_TAG, Value: to }] }));
+  return 'moved';
 }
 
 export type ReleaseResult = 'released' | 'absent' | 'not-owner';

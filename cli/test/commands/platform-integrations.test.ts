@@ -24,6 +24,7 @@ import { DEPLOYMENT_STACK_DESCRIPTION } from '../../src/platform-list';
 const cfSend = jest.fn();
 const claims = new Map<string, string>();
 const smCalls: string[] = [];
+let putOverride: string | undefined;
 
 jest.mock('@aws-sdk/client-cloudformation', () => {
   const actual = jest.requireActual('@aws-sdk/client-cloudformation');
@@ -41,9 +42,10 @@ jest.mock('@aws-sdk/client-secrets-manager', () => {
       return { SecretString: value };
     }
     if (kind === 'PutSecretValueCommand') {
-      claims.set(command.input.SecretId, command.input.SecretString);
+      claims.set(command.input.SecretId, putOverride ?? command.input.SecretString);
       return {};
     }
+    if (kind === 'TagResourceCommand') return {};
     if (kind === 'DeleteSecretCommand') {
       claims.delete(command.input.SecretId);
       return {};
@@ -73,6 +75,7 @@ async function run(...args: string[]): Promise<string> {
 beforeEach(() => {
   claims.clear();
   smCalls.length = 0;
+  putOverride = undefined;
   cfSend.mockReset().mockResolvedValue({
     StackSummaries: ['abca-a', 'abca-b'].map((StackName) => ({
       StackName, StackStatus: 'UPDATE_COMPLETE', TemplateDescription: DEPLOYMENT_STACK_DESCRIPTION, CreationTime: new Date(),
@@ -126,6 +129,51 @@ describe('platform integrations handoff', () => {
   });
 });
 
+describe('platform integrations handoff, other outcomes', () => {
+  test('an unclaimed installation says there is no owner', async () => {
+    await expect(run('handoff', 'slack', 'T1', '--from', 'abca-a', '--to', 'abca-b')).rejects.toThrow(/has no owner.*connect it from 'abca-b'/);
+    expect(smCalls).not.toContain('PutSecretValueCommand');
+  });
+
+  test('a lost race does not claim the installation is owned by someone else than --from', async () => {
+    claims.set('bgagent-claims/slack/T1', claim('abca-a'));
+    putOverride = JSON.stringify({ deployment: 'abca-c', region: 'us-east-1', claimed_at: 'x', nonce: 'other' });
+    const err = await run('handoff', 'slack', 'T1', '--from', 'abca-a', '--to', 'abca-b').catch((e: Error) => e);
+    expect((err as Error).message).toMatch(/changed while it was handed over \(now owned by 'abca-c'\)/);
+    expect((err as Error).message).not.toMatch(/not 'abca-a'/);
+  });
+
+  test('a linear handoff with --slug moves the slug claim too', async () => {
+    claims.set('bgagent-claims/linear/ws-uuid-1', claim('abca-a'));
+    claims.set('bgagent-claims/linear/slug=my-team', claim('abca-a'));
+    const out = await run('handoff', 'linear', 'ws-uuid-1', '--from', 'abca-a', '--to', 'abca-b', '--slug', 'my-team');
+    expect(out).toContain("slug claim of 'my-team' is now owned by abca-b");
+    expect(JSON.parse(claims.get('bgagent-claims/linear/slug=my-team')!).deployment).toBe('abca-b');
+  });
+
+  test('a slug claim held by someone else is reported and left alone', async () => {
+    claims.set('bgagent-claims/linear/ws-uuid-1', claim('abca-a'));
+    claims.set('bgagent-claims/linear/slug=my-team', claim('abca-c'));
+    const out = await run('handoff', 'linear', 'ws-uuid-1', '--from', 'abca-a', '--to', 'abca-b', '--slug', 'my-team');
+    expect(out).toMatch(/owned by 'abca-c', not 'abca-a'/);
+    expect(JSON.parse(claims.get('bgagent-claims/linear/slug=my-team')!).deployment).toBe('abca-c');
+  });
+
+  test('without --slug a linear handoff names the slug claims the owner still holds', async () => {
+    claims.set('bgagent-claims/linear/ws-uuid-1', claim('abca-a'));
+    claims.set('bgagent-claims/linear/slug=my-team', claim('abca-a'));
+    claims.set('bgagent-claims/linear/slug=other-team', claim('abca-c'));
+    const out = await run('handoff', 'linear', 'ws-uuid-1', '--from', 'abca-a', '--to', 'abca-b');
+    expect(out).toContain('my-team');
+    expect(out).not.toContain('other-team');
+    expect(JSON.parse(claims.get('bgagent-claims/linear/slug=my-team')!).deployment).toBe('abca-a');
+  });
+
+  test('--slug is refused for other providers', async () => {
+    await expect(run('handoff', 'slack', 'T1', '--from', 'abca-a', '--to', 'abca-b', '--slug', 'x')).rejects.toThrow(/linear provider only/);
+  });
+});
+
 describe('platform integrations release', () => {
   test('deletes the claim of the named owner', async () => {
     claims.set('bgagent-claims/slack/T1', claim('abca-retired'));
@@ -143,5 +191,35 @@ describe('platform integrations release', () => {
 
   test('says so when there is no claim', async () => {
     expect(await run('release', 'slack', 'T1', '--owner', 'abca-a')).toContain('has no owner');
+  });
+});
+
+describe('platform integrations release, slug claims', () => {
+  test('--slug releases the slug claim of the same owner too', async () => {
+    claims.set('bgagent-claims/linear/ws-uuid-1', claim('abca-a'));
+    claims.set('bgagent-claims/linear/slug=my-team', claim('abca-a'));
+    const out = await run('release', 'linear', 'ws-uuid-1', '--owner', 'abca-a', '--slug', 'my-team');
+    expect(out).toContain("slug claim of 'my-team' is released too");
+    expect(claims.size).toBe(0);
+  });
+
+  test('a slug claim of another deployment is left alone', async () => {
+    claims.set('bgagent-claims/linear/ws-uuid-1', claim('abca-a'));
+    claims.set('bgagent-claims/linear/slug=my-team', claim('abca-c'));
+    const out = await run('release', 'linear', 'ws-uuid-1', '--owner', 'abca-a', '--slug', 'my-team');
+    expect(out).toMatch(/owned by 'abca-c', not 'abca-a'. It was left alone/);
+    expect(claims.has('bgagent-claims/linear/slug=my-team')).toBe(true);
+  });
+
+  test('without --slug the held slug claims are named', async () => {
+    claims.set('bgagent-claims/linear/ws-uuid-1', claim('abca-a'));
+    claims.set('bgagent-claims/linear/slug=my-team', claim('abca-a'));
+    const out = await run('release', 'linear', 'ws-uuid-1', '--owner', 'abca-a');
+    expect(out).toContain('my-team');
+    expect(claims.has('bgagent-claims/linear/slug=my-team')).toBe(true);
+  });
+
+  test('--slug is refused for other providers', async () => {
+    await expect(run('release', 'jira', 'c1', '--owner', 'abca-a', '--slug', 'x')).rejects.toThrow(/linear provider only/);
   });
 });
