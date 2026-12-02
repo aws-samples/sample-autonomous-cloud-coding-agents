@@ -30,7 +30,7 @@ import { ListSecretsCommand, type SecretsManagerClient } from '@aws-sdk/client-s
  */
 
 /** Name prefixes of the legacy credential secrets, by provider. */
-export const LEGACY_SECRET_PREFIXES = {
+const LEGACY_SECRET_PREFIXES = {
   slack: 'bgagent/slack/',
   jira: 'bgagent-jira-oauth-',
   linear: 'bgagent-linear-oauth-',

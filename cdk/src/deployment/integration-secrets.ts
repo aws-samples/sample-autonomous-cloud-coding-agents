@@ -20,7 +20,7 @@
 import { ArnFormat, Stack } from 'aws-cdk-lib';
 import type { Node, Construct } from 'constructs';
 import { deploymentNameOf } from '../constructs/deployment-name';
-import type { IntegrationProvider } from '../handlers/shared/integration-ownership';
+import { CLAIM_SECRET_PREFIX, type IntegrationProvider } from '../handlers/shared/integration-ownership';
 
 /**
  * Credential secrets of the chat and tracker integrations (RFC #1085, Phase 1).
@@ -38,10 +38,10 @@ import type { IntegrationProvider } from '../handlers/shared/integration-ownersh
  */
 
 /** Context switch that retires the account-wide legacy grants once every connection is migrated. */
-export const LEGACY_INTEGRATION_SECRET_GRANTS_CONTEXT = 'legacyIntegrationSecretGrants';
+const LEGACY_INTEGRATION_SECRET_GRANTS_CONTEXT = 'legacyIntegrationSecretGrants';
 
 /** The account-wide name pattern each provider's credentials used before #1085. */
-export const LEGACY_SECRET_PATTERNS: Readonly<Record<IntegrationProvider, string>> = {
+const LEGACY_SECRET_PATTERNS: Readonly<Record<IntegrationProvider, string>> = {
   slack: 'bgagent/slack/*',
   jira: 'bgagent-jira-oauth-*',
   linear: 'bgagent-linear-oauth-*',
@@ -92,5 +92,5 @@ export function integrationSecretArns(
 
 /** Name of the claim secrets of `provider`, for a `secretsmanager:Name` condition and for ARNs. */
 export function claimSecretNamePattern(provider: IntegrationProvider): string {
-  return `bgagent-claims/${provider}/*`;
+  return `${CLAIM_SECRET_PREFIX}${provider}/*`;
 }

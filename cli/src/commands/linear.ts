@@ -744,7 +744,7 @@ export function classifyWebhookSecretProvenance(
  * under (#1085): an existing bundle keeps its name, a legacy one included, until it
  * is migrated; a new one is named for the deployment.
  */
-export async function resolveLinearOauthSecretId(
+async function resolveLinearOauthSecretId(
   sm: SecretsManagerClient,
   stackName: string | undefined,
   slug: string,

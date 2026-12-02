@@ -72,7 +72,7 @@ export function linearSlugClaimId(slug: string): string {
 }
 
 /** Name of the claim secret of an installation. */
-export function claimSecretName(provider: IntegrationProvider, installationId: string): string {
+function claimSecretName(provider: IntegrationProvider, installationId: string): string {
   assertSafeSegment('installation id', installationId);
   return `${CLAIM_SECRET_PREFIX}${provider}/${installationId}`;
 }
@@ -87,12 +87,6 @@ export function scopedSecretName(deployment: string, provider: IntegrationProvid
   assertSafeSegment('deployment name', deployment);
   assertSafeSegment('installation id', installationId);
   return `bgagent/${deployment}/${provider}/${installationId}`;
-}
-
-/** Resource pattern of every credential secret of `provider` owned by `deployment`. */
-export function scopedSecretPattern(deployment: string, provider: IntegrationProvider): string {
-  assertSafeSegment('deployment name', deployment);
-  return `bgagent/${deployment}/${provider}/*`;
 }
 
 function assertSafeSegment(what: string, value: string): void {

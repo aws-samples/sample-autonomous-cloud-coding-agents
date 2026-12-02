@@ -27,7 +27,7 @@ import { getSlackSecret, SLACK_SECRET_PREFIX } from './slack-verify';
  * deployment-scoped name and the account-wide grants are gone. Absent or any
  * other value keeps the legacy names readable, as before.
  */
-export const LEGACY_INTEGRATION_SECRETS_ENV = 'ABCA_LEGACY_INTEGRATION_SECRETS';
+const LEGACY_INTEGRATION_SECRETS_ENV = 'ABCA_LEGACY_INTEGRATION_SECRETS';
 
 /** Whether secrets under the account-wide legacy names (`bgagent/slack/*`) may still be read. */
 export function legacyIntegrationSecretsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {

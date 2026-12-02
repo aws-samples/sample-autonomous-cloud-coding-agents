@@ -17,15 +17,14 @@
  *  SOFTWARE.
  */
 
+import { integrationSecretNamePatterns } from '../../../src/deployment/integration-secrets';
 import {
   claimConflictMessage,
   claimIntegration,
-  claimSecretName,
   handOffClaim,
   readClaim,
   releaseClaim,
   scopedSecretName,
-  scopedSecretPattern,
 } from '../../../src/handlers/shared/integration-ownership';
 
 /** An in-memory Secrets Manager: CreateSecret fails on an existing name, as the real one does. */
@@ -63,21 +62,25 @@ function fakeSecrets() {
 }
 
 describe('names', () => {
-  test('claim and credential secrets live under different prefixes', () => {
-    expect(claimSecretName('slack', 'T123')).toBe('bgagent-claims/slack/T123');
+  test('claim and credential secrets live under different prefixes', async () => {
+    const { sm, store } = fakeSecrets();
+    await claimIntegration(sm, 'slack', 'T123', 'abca', 'us-east-1');
+    expect([...store.keys()]).toEqual(['bgagent-claims/slack/T123']);
     expect(scopedSecretName('backgroundagent-dev', 'jira', 'cloud-1')).toBe('bgagent/backgroundagent-dev/jira/cloud-1');
-    expect(scopedSecretPattern('backgroundagent-dev', 'linear')).toBe('bgagent/backgroundagent-dev/linear/*');
   });
 
-  test('the pattern of one deployment never matches the secret of another', () => {
-    const pattern = new RegExp(`^${scopedSecretPattern('abca', 'slack').replace('*', '.*')}$`);
+  test('the grant pattern of one deployment never matches the secret of another', () => {
+    const [scoped] = integrationSecretNamePatterns('abca', 'slack', false);
+    expect(scoped).toBe('bgagent/abca/slack/*');
+    const pattern = new RegExp(`^${scoped.replace('*', '.*')}$`);
     expect(pattern.test(scopedSecretName('abca', 'slack', 'T1'))).toBe(true);
     expect(pattern.test(scopedSecretName('abca-b', 'slack', 'T1'))).toBe(false);
     expect(pattern.test(scopedSecretName('abca', 'jira', 'T1'))).toBe(false);
   });
 
-  test.each(['a/b', '', 'a b', '../x', 'x*'])('rejects the unsafe segment %j', (bad) => {
-    expect(() => claimSecretName('slack', bad)).toThrow(/Invalid installation id/);
+  test.each(['a/b', '', 'a b', '../x', 'x*'])('rejects the unsafe segment %j', async (bad) => {
+    const { sm } = fakeSecrets();
+    await expect(claimIntegration(sm, 'slack', bad, 'abca', 'us-east-1')).rejects.toThrow(/Invalid installation id/);
     expect(() => scopedSecretName(bad, 'slack', 'T1')).toThrow(/Invalid deployment name/);
   });
 });
