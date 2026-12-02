@@ -667,8 +667,19 @@ export class AgentStack extends Stack {
     // its own.
     const maxConcurrentTasksPerUser = 10;
 
+    // One log group for every Lambda function whose handler writes CloudWatch
+    // embedded-metric-format lines, so one Logs Insights query covers every
+    // metric line of this deployment (RFC #1085). Lambda names its own group
+    // `/aws/lambda/<function>`; a custom name must not start with `aws/`.
+    const metricsLogGroup = new logs.LogGroup(this, 'MetricsLogGroup', {
+      logGroupName: `/abca/${this.stackName}/metrics`,
+      retention: logs.RetentionDays.THREE_MONTHS,
+      removalPolicy: RemovalPolicy.DESTROY,
+    });
+
     // --- Task API (REST API + Cognito + Lambda handlers) ---
     const taskApi = this.taskApi = new TaskApi(this, 'TaskApi', {
+      metricsLogGroup,
       nudgeRateLimitPerMinute: NUDGE_RATE_LIMIT_PER_MINUTE,
       taskTable: taskTable.table,
       taskEventsTable: taskEventsTable.table,
@@ -1132,6 +1143,11 @@ export class AgentStack extends Stack {
     new CfnOutput(this, 'BudgetTableName', {
       value: budgetTable.table.tableName,
       description: 'Name of the monthly user/team budget configuration and spend table',
+    });
+
+    new CfnOutput(this, 'MetricsLogGroupName', {
+      value: metricsLogGroup.logGroupName,
+      description: 'Log group that holds the CloudWatch embedded-metric-format lines of every Lambda function of this deployment that writes them',
     });
 
     new CfnOutput(this, 'TaskNudgesTableName', {
@@ -1623,6 +1639,7 @@ export class AgentStack extends Stack {
     // Reads from GitHub, once an hour, what became of each new pull request that
     // ABCA follows, and records it on the task for the factory scoreboard.
     const prOutcomeSweep = new PrOutcomeSweep(concurrencyMaintenance, 'PrOutcomeSweep', {
+      metricsLogGroup,
       taskTable: taskTable.table,
       taskEventsTable: taskEventsTable.table,
       githubTokenSecret,
@@ -1639,6 +1656,7 @@ export class AgentStack extends Stack {
     // adding a third consumer here requires the Kinesis Data Streams
     // for DynamoDB migration.
     const approvalMetricsPublisher = new ApprovalMetricsPublisherConsumer(this, 'ApprovalMetricsPublisherConsumer', {
+      metricsLogGroup,
       taskEventsTable: taskEventsTable.table,
     });
 
@@ -1651,6 +1669,7 @@ export class AgentStack extends Stack {
     // --- Slack integration (secrets populated post-deploy) ---
     if (features.slack) {
       const slackIntegration = new SlackIntegration(this, 'SlackIntegration', {
+        metricsLogGroup,
         api: taskApi.api,
         userPool: taskApi.userPool,
         taskTable: taskTable.table,
@@ -1744,6 +1763,7 @@ export class AgentStack extends Stack {
 
     // --- Linear integration (inbound webhook + agent-side MCP outbound) ---
     const linearIntegration = this.linearIntegration = features.linear ? new LinearIntegration(this, 'LinearIntegration', {
+      metricsLogGroup,
       identityVault: linearIdentityVault,
       api: taskApi.api,
       userPool: taskApi.userPool,
@@ -1787,6 +1807,7 @@ export class AgentStack extends Stack {
     // the same task-creation env + invoke permission as the webhook
     // processor.
     const orchestrationReconciler = new OrchestrationReconciler(this, 'OrchestrationReconciler', {
+      metricsLogGroup,
       taskTable: taskTable.table,
       orchestrationTable: orchestrationTable.table,
       taskEventsTable: taskEventsTable.table,
@@ -1860,6 +1881,7 @@ export class AgentStack extends Stack {
     if (issueOrchestrationEnabled) {
       const strandedOrchestrationReconciler = new StrandedOrchestrationReconciler(
         this, 'StrandedOrchestrationReconciler', {
+          metricsLogGroup,
           orchestrationTable: orchestrationTable.table,
           taskTable: taskTable.table,
           taskEventsTable: taskEventsTable.table,
@@ -2008,6 +2030,7 @@ export class AgentStack extends Stack {
 
     // --- Jira Cloud integration (inbound webhook + agent-side REST outbound) ---
     const jiraIntegration = features.jira ? new JiraIntegration(this, 'JiraIntegration', {
+      metricsLogGroup,
       api: taskApi.api,
       userPool: taskApi.userPool,
       taskTable: taskTable.table,

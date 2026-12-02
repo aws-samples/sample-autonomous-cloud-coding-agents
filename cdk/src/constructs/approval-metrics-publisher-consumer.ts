@@ -18,7 +18,7 @@
  */
 
 import * as path from 'path';
-import { Duration, RemovalPolicy } from 'aws-cdk-lib';
+import { Duration } from 'aws-cdk-lib';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import { FilterCriteria, FilterRule, StartingPosition, Architecture, Runtime } from 'aws-cdk-lib/aws-lambda';
@@ -75,6 +75,13 @@ export interface ApprovalMetricsPublisherConsumerProps {
    * @default Duration.seconds(5)
    */
   readonly maxBatchingWindow?: Duration;
+
+  /**
+   * The deployment's metrics log group, where the publisher sends its logs
+   * (it writes CloudWatch embedded-metric-format lines). One group per
+   * deployment lets a single Logs Insights query cover every metric line.
+   */
+  readonly metricsLogGroup: logs.ILogGroup;
 }
 
 /**
@@ -117,17 +124,6 @@ export class ApprovalMetricsPublisherConsumer extends Construct {
       enforceSSL: true,
     });
 
-    // Explicit log group: without this declaration Lambda auto-creates
-    // the group on first invocation at the default retention (never
-    // expires) and the CDK IAM grant path is implicit. Declaring it
-    // here locks the retention window and keeps the grant graph
-    // discoverable by cdk-nag. Pattern mirrors
-    // ``ecs-agent-cluster.ts::TaskLogGroup``.
-    const logGroup = new logs.LogGroup(this, 'ApprovalMetricsPublisherLogs', {
-      retention: logs.RetentionDays.THREE_MONTHS,
-      removalPolicy: RemovalPolicy.DESTROY,
-    });
-
     this.fn = new lambda.NodejsFunction(this, 'ApprovalMetricsPublisherFn', {
       entry: path.join(handlersDir, 'approval-metrics-publisher.ts'),
       handler: 'handler',
@@ -138,7 +134,10 @@ export class ApprovalMetricsPublisherConsumer extends Construct {
       // match fanout; actual invocations should finish in tens of ms.
       timeout: Duration.minutes(1),
       memorySize: PUBLISHER_MEMORY_MB,
-      logGroup,
+      // Metric lines go to the deployment's one metrics log group (RFC #1085),
+      // which also locks the retention window and keeps the grant graph
+      // discoverable by cdk-nag.
+      logGroup: props.metricsLogGroup,
       bundling: {
         externalModules: ['@aws-sdk/*'],
       },

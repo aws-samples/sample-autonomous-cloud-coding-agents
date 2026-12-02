@@ -24,6 +24,7 @@ import * as events from 'aws-cdk-lib/aws-events';
 import * as targets from 'aws-cdk-lib/aws-events-targets';
 import { Architecture, Runtime } from 'aws-cdk-lib/aws-lambda';
 import * as lambda from 'aws-cdk-lib/aws-lambda-nodejs';
+import * as logs from 'aws-cdk-lib/aws-logs';
 import { NagSuppressions } from 'cdk-nag';
 import { Construct } from 'constructs';
 
@@ -45,6 +46,14 @@ export interface StrandedOrchestrationReconcilerProps {
    * @default Duration.minutes(10)
    */
   readonly schedule?: Duration;
+
+  /**
+   * The log group the Lambda functions of this construct that write
+   * CloudWatch embedded-metric-format lines send their logs to. One group
+   * per deployment lets a single Logs Insights query cover every metric line.
+   * When unset, Lambda creates `/aws/lambda/<function>` as before.
+   */
+  readonly metricsLogGroup?: logs.ILogGroup;
 }
 
 /**
@@ -75,6 +84,7 @@ export class StrandedOrchestrationReconciler extends Construct {
 
     this.fn = new lambda.NodejsFunction(this, 'ReconcilerFn', {
       entry: path.join(handlersDir, 'reconcile-stranded-orchestrations.ts'),
+      logGroup: props.metricsLogGroup,
       handler: 'handler',
       runtime: Runtime.NODEJS_24_X,
       architecture: Architecture.ARM_64,

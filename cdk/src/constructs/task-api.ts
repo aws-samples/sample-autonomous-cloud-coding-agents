@@ -275,6 +275,14 @@ export interface TaskApiProps {
    * exemption behind. @default every large-body webhook (legacy topology)
    */
   readonly largeBodyWebhookPaths?: readonly LargeBodyWebhookPath[];
+
+  /**
+   * The log group the Lambda functions of this construct that write
+   * CloudWatch embedded-metric-format lines send their logs to. One group
+   * per deployment lets a single Logs Insights query cover every metric line.
+   * When unset, Lambda creates `/aws/lambda/<function>` as before.
+   */
+  readonly metricsLogGroup?: logs.ILogGroup;
 }
 
 /**
@@ -665,6 +673,7 @@ export class TaskApi extends Construct {
 
     const createTaskFn = new lambda.NodejsFunction(this, 'CreateTaskFn', {
       entry: path.join(handlersDir, 'create-task.ts'),
+      logGroup: props.metricsLogGroup,
       handler: 'handler',
       runtime: Runtime.NODEJS_24_X,
       architecture: Architecture.ARM_64,
@@ -1348,6 +1357,7 @@ export class TaskApi extends Construct {
       const webhookCreateTaskEnv: Record<string, string> = { ...createTaskEnv, ABCA_COMPONENT: 'webhook' };
       const webhookCreateTaskFn = new lambda.NodejsFunction(this, 'WebhookCreateTaskFn', {
         entry: path.join(handlersDir, 'webhook-create-task.ts'),
+        logGroup: props.metricsLogGroup,
         handler: 'handler',
         runtime: Runtime.NODEJS_24_X,
         architecture: Architecture.ARM_64,

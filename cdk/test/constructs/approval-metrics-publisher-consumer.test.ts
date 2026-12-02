@@ -19,6 +19,7 @@
 
 import { App, Stack } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
+import * as logs from 'aws-cdk-lib/aws-logs';
 import { ApprovalMetricsPublisherConsumer } from '../../src/constructs/approval-metrics-publisher-consumer';
 import { TaskEventsTable } from '../../src/constructs/task-events-table';
 
@@ -29,6 +30,7 @@ function createStack(): { stack: Stack; template: Template } {
   const events = new TaskEventsTable(stack, 'Events');
   new ApprovalMetricsPublisherConsumer(stack, 'Publisher', {
     taskEventsTable: events.table,
+    metricsLogGroup: new logs.LogGroup(stack, 'MetricsLogs'),
   });
 
   return { stack, template: Template.fromStack(stack) };
@@ -66,6 +68,14 @@ describe('ApprovalMetricsPublisherConsumer', () => {
     template.hasResourceProperties('AWS::Lambda::Function', {
       Runtime: 'nodejs24.x',
       Architectures: ['arm64'],
+    });
+  });
+
+  test('logs to the log group it is given and creates none of its own', () => {
+    const { template } = createStack();
+    template.resourceCountIs('AWS::Logs::LogGroup', 1);
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      LoggingConfig: { LogGroup: { Ref: Match.stringLikeRegexp('^MetricsLogs') } },
     });
   });
 

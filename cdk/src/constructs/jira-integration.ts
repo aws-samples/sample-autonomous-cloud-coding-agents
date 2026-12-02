@@ -25,6 +25,7 @@ import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import { Runtime, Architecture } from 'aws-cdk-lib/aws-lambda';
 import * as lambda from 'aws-cdk-lib/aws-lambda-nodejs';
+import * as logs from 'aws-cdk-lib/aws-logs';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import { NagSuppressions } from 'cdk-nag';
@@ -120,6 +121,14 @@ export interface JiraIntegrationProps {
 
   /** Removal policy for Jira DynamoDB tables. */
   readonly removalPolicy?: RemovalPolicy;
+
+  /**
+   * The log group the Lambda functions of this construct that write
+   * CloudWatch embedded-metric-format lines send their logs to. One group
+   * per deployment lets a single Logs Insights query cover every metric line.
+   * When unset, Lambda creates `/aws/lambda/<function>` as before.
+   */
+  readonly metricsLogGroup?: logs.ILogGroup;
 }
 
 /**
@@ -280,6 +289,7 @@ export class JiraIntegration extends Construct {
     // --- Webhook processor (async, invoked by receiver) ---
     const webhookProcessorFn = new lambda.NodejsFunction(this, 'WebhookProcessorFn', {
       entry: path.join(handlersDir, 'jira-webhook-processor.ts'),
+      logGroup: props.metricsLogGroup,
       handler: 'handler',
       runtime: Runtime.NODEJS_24_X,
       architecture: Architecture.ARM_64,

@@ -523,6 +523,14 @@ The first deploy of a version that sets `InstallLatestAwsSdk` to `false` changes
 
 In that call, `ModelInvocationLogging` writes the stack's log group and role to the Bedrock model-invocation logging configuration of the account and Region, which replaces a configuration that another deployment or a manual change put there. `DnsFirewall/FirewallConfig` sets the DNS Firewall of the VPC to fail open. A Blueprint's `RepoConfigCR` writes its repository record, as on every deploy.
 
+### Metric lines move to one log group on upgrade (#1085)
+
+**Affects:** an existing stack on its first deploy of a version that adds the `MetricsLogGroup` log group. A fresh stack is not affected.
+
+**What changes:** the Lambda functions whose handlers write CloudWatch embedded-metric-format lines now log to one log group, `/abca/<stack-name>/metrics` (the `MetricsLogGroupName` stack output), instead of `/aws/lambda/<function>`. The functions are `CreateTaskFn`, `WebhookCreateTaskFn`, the Slack command processor, the Linear and Jira webhook processors, the orchestration reconciler, the stranded-orchestration reconciler, the pull-request outcome sweep and the approval-metrics publisher. All their log lines move, not only the metric lines. The old `/aws/lambda/<function>` groups are not deleted: they keep what was written before the upgrade until their retention expires. The one exception is the approval-metrics publisher's `ApprovalMetricsPublisherLogs` group, which the stack created with a `DESTROY` removal policy and now removes: its earlier log lines are deleted on deploy. The ABCA metrics, dashboard and alarms are not affected, because CloudWatch reads the metric lines wherever they are logged.
+
+**What to do:** nothing for the deploy itself. Move any Logs Insights query, metric filter, subscription filter or saved search that you built on the `/aws/lambda/` group of one of these functions to `/abca/<stack-name>/metrics`. To keep the approval-metrics publisher's earlier lines, export the `ApprovalMetricsPublisherLogs` group (for example to S3) before you deploy. See [Observability: The Deployment dimension](/sample-autonomous-cloud-coding-agents/architecture/observability#the-deployment-dimension).
+
 ### Deploys stop once the input guardrail reaches its version quota (#1079)
 
 **Affects:** a stack deployed from a version between [#904](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/904) and the fix of [#1079](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/1079). Nearly every deploy of such a version published a new version of the input guardrail and kept the one before it, also when the guardrail had not changed. Before the first deploy with the fix, count the guardrail's versions with the first two commands under **Resolution**: that deploy publishes one more version, and on a guardrail that is already at its quota it fails and the stack rolls back.

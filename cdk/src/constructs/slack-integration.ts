@@ -25,6 +25,7 @@ import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import { Runtime, Architecture } from 'aws-cdk-lib/aws-lambda';
 import * as lambda from 'aws-cdk-lib/aws-lambda-nodejs';
+import * as logs from 'aws-cdk-lib/aws-logs';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import { NagSuppressions } from 'cdk-nag';
 import { Construct } from 'constructs';
@@ -84,6 +85,14 @@ export interface SlackIntegrationProps {
 
   /** Removal policy for Slack DynamoDB tables. */
   readonly removalPolicy?: RemovalPolicy;
+
+  /**
+   * The log group the Lambda functions of this construct that write
+   * CloudWatch embedded-metric-format lines send their logs to. One group
+   * per deployment lets a single Logs Insights query cover every metric line.
+   * When unset, Lambda creates `/aws/lambda/<function>` as before.
+   */
+  readonly metricsLogGroup?: logs.ILogGroup;
 }
 
 /**
@@ -288,6 +297,7 @@ export class SlackIntegration extends Construct {
     // here through the shared task-creation path.
     const commandProcessorFn = new lambda.NodejsFunction(this, 'CommandProcessorFn', {
       entry: path.join(handlersDir, 'slack-command-processor.ts'),
+      logGroup: props.metricsLogGroup,
       handler: 'handler',
       runtime: Runtime.NODEJS_24_X,
       architecture: Architecture.ARM_64,

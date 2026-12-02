@@ -26,11 +26,6 @@
   },
   {
     "template": "backgroundagent-dev.template.json",
-    "logicalId": "ApprovalMetricsPublisherConsumerApprovalMetricsPublisherLogsCD5D42B2",
-    "type": "AWS::Logs::LogGroup"
-  },
-  {
-    "template": "backgroundagent-dev.template.json",
     "logicalId": "AttachmentsBucket28B3CCF2",
     "type": "AWS::S3::Bucket"
   },
@@ -123,6 +118,11 @@
     "template": "backgroundagent-dev.template.json",
     "logicalId": "LinearIntegrationWorkspaceRegistryTableC954A5BC",
     "type": "AWS::DynamoDB::Table"
+  },
+  {
+    "template": "backgroundagent-dev.template.json",
+    "logicalId": "MetricsLogGroupFECABA02",
+    "type": "AWS::Logs::LogGroup"
   },
   {
     "template": "backgroundagent-dev.template.json",

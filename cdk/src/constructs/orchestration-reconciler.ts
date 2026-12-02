@@ -23,6 +23,7 @@ import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import { Architecture, FilterCriteria, FilterRule, Runtime, StartingPosition } from 'aws-cdk-lib/aws-lambda';
 import { DynamoEventSource, SqsDlq } from 'aws-cdk-lib/aws-lambda-event-sources';
 import * as lambda from 'aws-cdk-lib/aws-lambda-nodejs';
+import * as logs from 'aws-cdk-lib/aws-logs';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import { NagSuppressions } from 'cdk-nag';
 import { Construct } from 'constructs';
@@ -54,6 +55,14 @@ export interface OrchestrationReconcilerProps {
    * not a write on the task table, so the stream does not deliver it again.
    */
   readonly budgetTable?: dynamodb.ITable;
+
+  /**
+   * The log group the Lambda functions of this construct that write
+   * CloudWatch embedded-metric-format lines send their logs to. One group
+   * per deployment lets a single Logs Insights query cover every metric line.
+   * When unset, Lambda creates `/aws/lambda/<function>` as before.
+   */
+  readonly metricsLogGroup?: logs.ILogGroup;
 }
 
 /**
@@ -87,6 +96,7 @@ export class OrchestrationReconciler extends Construct {
 
     this.fn = new lambda.NodejsFunction(this, 'ReconcilerFn', {
       entry: path.join(handlersDir, 'orchestration-reconciler.ts'),
+      logGroup: props.metricsLogGroup,
       handler: 'handler',
       runtime: Runtime.NODEJS_24_X,
       architecture: Architecture.ARM_64,
