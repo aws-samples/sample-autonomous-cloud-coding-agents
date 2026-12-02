@@ -26,6 +26,7 @@ jest.mock('@aws-sdk/client-secrets-manager', () => ({
 }));
 
 // Imported after the mock is registered.
+import { logger } from '../../../src/handlers/shared/logger';
 import {
   getSlackSecret,
   invalidateSlackSecretCache,
@@ -51,6 +52,26 @@ describe('getSlackSecret', () => {
     ));
 
     await expect(getSlackSecret(BOT_TOKEN_SECRET)).resolves.toBeNull();
+  });
+
+  test('logs a missing secret as an error, or as info when another name follows', async () => {
+    const notFound = Object.assign(new Error('missing'), { name: 'ResourceNotFoundException' });
+    const error = jest.spyOn(logger, 'error').mockImplementation(() => undefined);
+    const info = jest.spyOn(logger, 'info').mockImplementation(() => undefined);
+    try {
+      smSendMock.mockRejectedValue(notFound);
+      await expect(getSlackSecret(BOT_TOKEN_SECRET)).resolves.toBeNull();
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(info).not.toHaveBeenCalled();
+
+      error.mockClear();
+      await expect(getSlackSecret(BOT_TOKEN_SECRET, false, true)).resolves.toBeNull();
+      expect(error).not.toHaveBeenCalled();
+      expect(info).toHaveBeenCalledTimes(1);
+    } finally {
+      error.mockRestore();
+      info.mockRestore();
+    }
   });
 
   test('rethrows the same error for a secret that is not a bot token', async () => {

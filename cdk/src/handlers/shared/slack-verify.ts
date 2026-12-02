@@ -44,10 +44,12 @@ const MAX_TIMESTAMP_AGE_S = MAX_TIMESTAMP_AGE_MINUTES * 60;
  * Fetch a secret from Secrets Manager with in-memory caching.
  * @param secretId - the full Secrets Manager secret ID or ARN.
  * @param forceRefresh - bypass the cache and re-fetch from Secrets Manager.
+ * @param quietMiss - log a missing secret at info instead of error. For a lookup
+ *   that is followed by another candidate name, where a miss is expected.
  * @returns the secret string, or null if not found (for a bot token also
  *   while it is scheduled for deletion).
  */
-export async function getSlackSecret(secretId: string, forceRefresh = false): Promise<string | null> {
+export async function getSlackSecret(secretId: string, forceRefresh = false, quietMiss = false): Promise<string | null> {
   const now = Date.now();
   if (!forceRefresh) {
     const cached = secretCache.get(secretId);
@@ -81,7 +83,12 @@ export async function getSlackSecret(secretId: string, forceRefresh = false): Pr
       && (secretId.startsWith(SLACK_SECRET_PREFIX) || SCOPED_SLACK_SECRET_NAME.test(secretId))
       && String((err as Error).message).includes('marked for deletion');
     if (errorName === 'ResourceNotFoundException' || pendingDeletion) {
-      logger.error('Slack secret not found in Secrets Manager', { secret_id: secretId, pending_deletion: pendingDeletion });
+      const missFields = { secret_id: secretId, pending_deletion: pendingDeletion };
+      if (quietMiss) {
+        logger.info('Slack secret not found in Secrets Manager, trying the next name', missFields);
+      } else {
+        logger.error('Slack secret not found in Secrets Manager', missFields);
+      }
       secretCache.delete(secretId);
       return null; // missing Slack signing secret means "cannot verify"; ResourceNotFound is expected before setup
     }

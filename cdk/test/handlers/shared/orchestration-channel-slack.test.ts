@@ -74,7 +74,7 @@ describe('Slack channel adapter — the capability-gated surface', () => {
   test('resolves the bot token per WORKSPACE, from the ref credentials', () => {
     // A wrong token would post into a different customer's Slack.
     return ch.postComment(thread, 'hi').then(() => {
-      expect(getSlackSecretMock).toHaveBeenCalledWith('bgagent/slack/T99');
+      expect(getSlackSecretMock).toHaveBeenCalledWith('bgagent/slack/T99', false, false);
     });
   });
 

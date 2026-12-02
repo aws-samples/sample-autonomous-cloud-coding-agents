@@ -290,5 +290,58 @@ describe('slack-oauth-callback handler', () => {
       expect(tokenCreated).toBe(false);
       expect(ddbSend).not.toHaveBeenCalled();
     });
+
+    test('refuses to install when the Region is missing from the function environment', async () => {
+      const region = process.env.AWS_REGION;
+      delete process.env.AWS_REGION;
+      try {
+        withClaim(null);
+        exchange();
+        const result = await handler(makeEvent('code'));
+        expect(result.statusCode).toBe(500);
+        expect(smSend.mock.calls.filter(([c]) => c._type === 'CreateSecret')).toEqual([]);
+        expect(ddbSend).not.toHaveBeenCalled();
+      } finally {
+        process.env.AWS_REGION = region;
+      }
+    });
+
+    test.each(['AccessDeniedException', 'ThrottlingException'])('a %s on the claim returns 500 and stores nothing', async (name) => {
+      exchange();
+      smSend.mockImplementation((cmd: { _type: string; input?: { SecretId?: string; Name?: string } }) => {
+        if (cmd._type === 'GetSecretValue') {
+          if (cmd.input?.SecretId === process.env.SLACK_CLIENT_ID_SECRET_ARN) return Promise.resolve({ SecretString: 'client-id-123' });
+          if (cmd.input?.SecretId === process.env.SLACK_CLIENT_SECRET_ARN) return Promise.resolve({ SecretString: 'client-secret-xyz' });
+        }
+        if (cmd._type === 'CreateSecret') return Promise.reject(Object.assign(new Error('denied'), { name }));
+        return Promise.resolve({});
+      });
+      const result = await handler(makeEvent('code'));
+      expect(result.statusCode).toBe(500);
+      const types = smSend.mock.calls.map(([c]) => c._type);
+      expect(types).not.toContain('UpdateSecret');
+      expect(smSend.mock.calls.filter(([c]) => c._type === 'CreateSecret')).toHaveLength(1);
+      expect(ddbSend).not.toHaveBeenCalled();
+    });
+
+    test('a failed token write after the claim returns 500 and writes no row', async () => {
+      withClaim(null);
+      exchange();
+      const base = smSend.getMockImplementation()!;
+      smSend.mockImplementation((cmd: { _type: string; input?: { SecretId?: string } }) =>
+        cmd._type === 'UpdateSecret' ? Promise.reject(new Error('kms down')) : base(cmd));
+      const result = await handler(makeEvent('code'));
+      expect(result.statusCode).toBe(500);
+      expect(ddbSend).not.toHaveBeenCalled();
+    });
+
+    test('a failed installation row write after the claim returns 500', async () => {
+      withClaim(null);
+      exchange();
+      ddbSend.mockRejectedValueOnce(new Error('ddb throttle'));
+      const result = await handler(makeEvent('code'));
+      expect(result.statusCode).toBe(500);
+      expect(ddbSend).toHaveBeenCalledTimes(1);
+    });
   });
 });

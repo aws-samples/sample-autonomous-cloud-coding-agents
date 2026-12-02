@@ -248,11 +248,14 @@ describe('slack-events handler', () => {
   describe('revocation in a deployment (#1085)', () => {
     afterEach(() => { delete process.env.ABCA_DEPLOYMENT_ID; });
 
-    function revoke(missing: string[], claimOwner = 'abca-a') {
+    function revoke(missing: string[], claimOwner: string | null = 'abca-a', recordedSecret?: string) {
       process.env.ABCA_DEPLOYMENT_ID = 'abca-a';
-      ddbSend.mockResolvedValueOnce({});
+      ddbSend.mockResolvedValueOnce(recordedSecret === undefined ? {} : { Attributes: { bot_token_secret_arn: recordedSecret } });
       smSend.mockImplementation((cmd: { _type: string; input?: { SecretId?: string } }) => {
         if (cmd._type === 'GetSecretValue' && cmd.input?.SecretId?.startsWith('bgagent-claims/')) {
+          if (claimOwner === null) {
+            return Promise.reject(Object.assign(new Error('missing'), { name: 'ResourceNotFoundException' }));
+          }
           return Promise.resolve({ SecretString: JSON.stringify({ deployment: claimOwner, region: 'us-east-1', claimed_at: 't' }) });
         }
         if (cmd._type === 'GetSecretValue') return Promise.resolve({ SecretString: SIGNING_SECRET });
@@ -300,9 +303,42 @@ describe('slack-events handler', () => {
       expect((await handler(signedEvent(body))).statusCode).toBe(200);
     });
 
-    test('falls back to the legacy name for a workspace connected before #1085', async () => {
+    test('deletes the legacy name of a workspace connected before #1085 when this deployment holds the claim', async () => {
+      expect((await revoke(['bgagent/abca-a/slack/T_dep'], 'abca-a')).statusCode).toBe(200);
+      expect(deleted()).toEqual(['bgagent/abca-a/slack/T_dep', 'bgagent/slack/T_dep', 'bgagent-claims/slack/T_dep']);
+    });
+
+    test('deletes the legacy name when no claim exists', async () => {
+      expect((await revoke(['bgagent/abca-a/slack/T_dep'], null)).statusCode).toBe(200);
+      expect(deleted()).toContain('bgagent/slack/T_dep');
+    });
+
+    test('leaves the legacy name alone when another deployment holds the claim', async () => {
       expect((await revoke(['bgagent/abca-a/slack/T_dep'], 'abca-b')).statusCode).toBe(200);
+      expect(deleted()).toEqual(['bgagent/abca-a/slack/T_dep']);
+    });
+
+    test('deletes a legacy secret the installation row recorded even when the scoped secret existed', async () => {
+      expect((await revoke([], 'abca-b', 'bgagent/slack/T_dep')).statusCode).toBe(200);
       expect(deleted()).toEqual(['bgagent/abca-a/slack/T_dep', 'bgagent/slack/T_dep']);
+    });
+
+    test('a failed claim lookup fails the revocation so Slack retries', async () => {
+      process.env.ABCA_DEPLOYMENT_ID = 'abca-a';
+      ddbSend.mockResolvedValueOnce({});
+      smSend.mockImplementation((cmd: { _type: string; input?: { SecretId?: string } }) => {
+        if (cmd._type === 'GetSecretValue' && cmd.input?.SecretId?.startsWith('bgagent-claims/')) {
+          return Promise.reject(Object.assign(new Error('throttled'), { name: 'ThrottlingException' }));
+        }
+        if (cmd._type === 'GetSecretValue') return Promise.resolve({ SecretString: SIGNING_SECRET });
+        if (cmd._type === 'DeleteSecret' && cmd.input?.SecretId === 'bgagent/abca-a/slack/T_dep') {
+          return Promise.reject(Object.assign(new Error('missing'), { name: 'ResourceNotFoundException' }));
+        }
+        return Promise.resolve({});
+      });
+      const body = JSON.stringify({ type: 'event_callback', team_id: 'T_dep', event: { type: 'app_uninstalled' } });
+      expect((await handler(signedEvent(body))).statusCode).toBe(500);
+      expect(deleted()).toEqual(['bgagent/abca-a/slack/T_dep']);
     });
   });
 

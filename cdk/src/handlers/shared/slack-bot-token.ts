@@ -48,8 +48,12 @@ export function slackBotTokenSecretIds(teamId: string, env: NodeJS.ProcessEnv = 
 
 /** The bot credential of a workspace of this deployment, or null when none is readable. */
 export async function getSlackBotToken(teamId: string, forceRefresh = false): Promise<string | null> {
-  for (const id of slackBotTokenSecretIds(teamId)) {
-    const value = forceRefresh ? await getSlackSecret(id, true) : await getSlackSecret(id);
+  const ids = slackBotTokenSecretIds(teamId);
+  for (const [i, id] of ids.entries()) {
+    // A miss is expected while another name follows (a workspace still on the
+    // legacy name misses the scoped one every time), so only the last miss is an error.
+    const quietMiss = i < ids.length - 1;
+    const value = await getSlackSecret(id, forceRefresh, quietMiss);
     if (value) return value;
   }
   return null;

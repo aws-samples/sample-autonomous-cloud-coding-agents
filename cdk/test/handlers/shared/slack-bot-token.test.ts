@@ -61,12 +61,15 @@ describe('getSlackBotToken', () => {
     getSlackSecretMock.mockResolvedValueOnce('scoped');
     await expect(getSlackBotToken('T1')).resolves.toBe('scoped');
     expect(getSlackSecretMock).toHaveBeenCalledTimes(1);
-    expect(getSlackSecretMock).toHaveBeenCalledWith('bgagent/abca-a/slack/T1');
+    expect(getSlackSecretMock).toHaveBeenCalledWith('bgagent/abca-a/slack/T1', false, true);
   });
 
   test('falls back to the legacy secret while it is enabled', async () => {
     getSlackSecretMock.mockResolvedValueOnce(null).mockResolvedValueOnce('legacy');
     await expect(getSlackBotToken('T1')).resolves.toBe('legacy');
+    // The scoped miss is quiet because the legacy name follows; the last lookup is not.
+    expect(getSlackSecretMock).toHaveBeenNthCalledWith(1, 'bgagent/abca-a/slack/T1', false, true);
+    expect(getSlackSecretMock).toHaveBeenNthCalledWith(2, 'bgagent/slack/T1', false, false);
   });
 
   test('does not fall back once the legacy names are retired', async () => {
@@ -74,11 +77,13 @@ describe('getSlackBotToken', () => {
     getSlackSecretMock.mockResolvedValue(null);
     await expect(getSlackBotToken('T1')).resolves.toBeNull();
     expect(getSlackSecretMock).toHaveBeenCalledTimes(1);
+    // Nothing follows, so this miss stays an error.
+    expect(getSlackSecretMock).toHaveBeenCalledWith('bgagent/abca-a/slack/T1', false, false);
   });
 
   test('forwards a forced refresh', async () => {
     getSlackSecretMock.mockResolvedValueOnce('scoped');
     await getSlackBotToken('T1', true);
-    expect(getSlackSecretMock).toHaveBeenCalledWith('bgagent/abca-a/slack/T1', true);
+    expect(getSlackSecretMock).toHaveBeenCalledWith('bgagent/abca-a/slack/T1', true, true);
   });
 });

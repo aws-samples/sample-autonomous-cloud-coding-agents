@@ -109,8 +109,14 @@ export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayPr
       logger.error('Slack install refused: the deployment name is missing from the function environment', { team_id: teamId });
       return htmlResponse(500, 'The deployment name is not configured, so the workspace cannot be claimed. Redeploy the stack and try again.');
     }
-    if (deployment !== undefined) {
-      const claim = await claimIntegration(sm, 'slack', teamId, deployment, process.env.AWS_REGION ?? '');
+    const region = process.env.AWS_REGION;
+    if (deployment !== undefined && !region) {
+      // A claim records its Region, so an empty one would be stored as a claim nobody can match.
+      logger.error('Slack install refused: AWS_REGION is missing from the function environment', { team_id: teamId });
+      return htmlResponse(500, 'The Region is not configured, so the workspace cannot be claimed. Redeploy the stack and try again.');
+    }
+    if (deployment !== undefined && region) {
+      const claim = await claimIntegration(sm, 'slack', teamId, deployment, region);
       if (claim.status === 'conflict') {
         logger.warn('Slack install refused: workspace is owned by another deployment', {
           team_id: teamId,
