@@ -157,8 +157,10 @@ export function computeLambdaMicrovmPolicy(): iam.PolicyDocument {
           // for VPC_EGRESS connectors).
           'arn:aws:iam::*:role/backgroundagent-dev-LambdaMicrovmComputeConnector*',
           // Nested deployments pin these two physical names to the parent stack
-          // name: `backgroundagent-dev` or a suffixed `backgroundagent-dev-<name>`,
-          // the same stack-name scope as the rest of this bundle.
+          // name and Region: `backgroundagent-dev-<region>-…` or a suffixed
+          // `backgroundagent-dev-<name>-<region>-…`, the same stack-name scope as
+          // the rest of this bundle. The `-*-` patterns match both. The exact
+          // names without a Region are what earlier releases used (#1085).
           'arn:aws:iam::*:role/backgroundagent-dev-MicrovmBuildRole',
           'arn:aws:iam::*:role/backgroundagent-dev-*-MicrovmBuildRole',
           'arn:aws:iam::*:role/backgroundagent-dev-MicrovmConnectorRole',

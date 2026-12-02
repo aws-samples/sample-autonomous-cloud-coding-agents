@@ -40,6 +40,12 @@ import { inferenceProfileId, resolveBedrockGeoRegion, resolveBedrockModelIds } f
  */
 export const MICROVM_PAYLOAD_TTL_DAYS = 1;
 
+/** Longest AWS Region name in use (`ap-southeast-N`); sizes IAM role names when the Region is a token. */
+const MAX_REGION_NAME_LENGTH = 14;
+
+/** IAM role names are at most 64 characters. */
+const MAX_IAM_ROLE_NAME_LENGTH = 64;
+
 /**
  * Per-resource cost tag identifying MicroVM infrastructure in mixed-backend stacks.
  */
@@ -1099,10 +1105,25 @@ export class LambdaMicrovmStack extends NestedStack {
     // Automatic IAM names include the generated nested-stack name and can lose
     // their discriminating role suffix to truncation. Explicit parent names keep
     // the bootstrap's unconditioned PassRole grant limited to these two roles.
+    // IAM role names are global to an account, so the Region sits between the
+    // deployment name and the suffix. The same stack name in two Regions then
+    // gets two roles, and `backgroundagent-dev-*-MicrovmBuildRole` still
+    // matches (#1085).
+    const region = Stack.of(this).region;
     const roleName = (suffix: string): string => {
-      const name = `${props.deploymentName}-${suffix}`;
-      if (Token.isUnresolved(name) || !/^[A-Za-z0-9+=,.@_-]{1,64}$/.test(name)) {
-        throw new Error(`Nested MicroVM role name must be concrete and at most 64 characters: ${suffix}`);
+      const name = `${props.deploymentName}-${region}-${suffix}`;
+      // An environment-agnostic stack has a Region token. Size the check for
+      // the longest Region name and let CloudFormation fill in the real one.
+      const regionLength = Token.isUnresolved(region) ? MAX_REGION_NAME_LENGTH : region.length;
+      const sized = Token.isUnresolved(region)
+        ? `${props.deploymentName}-${'x'.repeat(regionLength)}-${suffix}`
+        : name;
+      if (Token.isUnresolved(props.deploymentName) || !/^[A-Za-z0-9+=,.@_-]{1,64}$/.test(sized)) {
+        throw new Error(
+          `Nested MicroVM role name must be concrete and at most 64 characters: ${suffix}. `
+          + `It is "<deployment name>-<Region>-${suffix}", so the deployment name `
+          + `"${props.deploymentName}" can be at most ${MAX_IAM_ROLE_NAME_LENGTH - regionLength - suffix.length - 2} characters.`,
+        );
       }
       return name;
     };

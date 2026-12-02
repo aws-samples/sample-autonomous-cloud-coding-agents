@@ -100,8 +100,8 @@ describe.each(IMAGE_INPUTS)('LambdaMicrovmStack %s', (mode, imageInputs) => {
     expect(compute.imageName).toBe('backgroundagent-dev-abca-agent');
     child.hasResourceProperties('AWS::Lambda::NetworkConnector', { Name: 'backgroundagent-dev-microvm-egress' });
     child.hasResourceProperties('AWS::Lambda::NetworkConnector', { Name: 'backgroundagent-dev-microvm-build-egress' });
-    child.hasResourceProperties('AWS::IAM::Role', { RoleName: 'backgroundagent-dev-MicrovmBuildRole' });
-    child.hasResourceProperties('AWS::IAM::Role', { RoleName: 'backgroundagent-dev-MicrovmConnectorRole' });
+    child.hasResourceProperties('AWS::IAM::Role', { RoleName: 'backgroundagent-dev-us-east-1-MicrovmBuildRole' });
+    child.hasResourceProperties('AWS::IAM::Role', { RoleName: 'backgroundagent-dev-us-east-1-MicrovmConnectorRole' });
     expect(JSON.stringify(child.toJSON())).not.toContain('Token-TOKEN');
   });
 
@@ -156,6 +156,60 @@ test('rejects nested token sanitization and an execution role in the wrong stack
   })).toThrow(/owned by its parent/);
 });
 
+/** Role names of a nested MicroVM stack named `name` deployed to `region`. */
+function microvmRoleNames(name: string, region: string | undefined): string[] {
+  const parent = new Stack(new App(), name, { env: region ? { account: ENV.account, region } : undefined });
+  const nested = new LambdaMicrovmStack(parent, 'Microvm', {
+    vpc: new ec2.Vpc(parent, 'Vpc', { maxAzs: 2 }),
+    deploymentName: parent.stackName,
+    executionRole: createMicrovmExecutionRole(new Construct(parent, 'LambdaMicrovmCompute'), 'ExecutionRole'),
+  });
+  return Object.values(Template.fromStack(nested).findResources('AWS::IAM::Role'))
+    .map(role => role.Properties.RoleName)
+    .filter(roleName => roleName !== undefined);
+}
+
+test('the same stack name in two Regions gets different build and connector role names (#1085)', () => {
+  const east = microvmRoleNames('backgroundagent-dev', 'us-east-1');
+  const west = microvmRoleNames('backgroundagent-dev', 'us-west-2');
+  expect(east.sort()).toEqual([
+    'backgroundagent-dev-us-east-1-MicrovmBuildRole',
+    'backgroundagent-dev-us-east-1-MicrovmConnectorRole',
+  ]);
+  expect(west.sort()).toEqual([
+    'backgroundagent-dev-us-west-2-MicrovmBuildRole',
+    'backgroundagent-dev-us-west-2-MicrovmConnectorRole',
+  ]);
+  expect(east.filter(name => west.includes(name))).toEqual([]);
+});
+
+test('an environment-agnostic stack names the roles with the Region pseudo parameter', () => {
+  const names = microvmRoleNames('backgroundagent-dev', undefined);
+  expect(names).toHaveLength(2);
+  for (const name of names) {
+    expect(JSON.stringify(name)).toContain('AWS::Region');
+  }
+});
+
+test('rejects a deployment name that leaves no room for the Region in the role name', () => {
+  const build = (deploymentName: string, region?: string) => () => {
+    const parent = new Stack(new App(), 'LongParent', {
+      env: region ? { account: ENV.account, region } : undefined,
+    });
+    return new LambdaMicrovmStack(parent, 'Microvm', {
+      vpc: new ec2.Vpc(parent, 'Vpc', { maxAzs: 2 }),
+      deploymentName,
+      executionRole: createMicrovmExecutionRole(parent, 'ExecutionRole'),
+    });
+  };
+  // 64 - Region - 2 hyphens - 'MicrovmConnectorRole' (20) leaves 33 characters for us-east-1.
+  expect(build('a'.repeat(33), 'us-east-1')).not.toThrow();
+  expect(build('a'.repeat(34), 'us-east-1')).toThrow(/MicrovmConnectorRole.*at most 33 characters/s);
+  // A Region token is sized for the longest Region name (14 characters): 28 left.
+  expect(build('a'.repeat(28))).not.toThrow();
+  expect(build('a'.repeat(29))).toThrow(/MicrovmConnectorRole.*at most 28 characters/s);
+});
+
 test('rejects a deployment name that would exceed IAM role-name limits', () => {
   const parent = new Stack(new App(), 'LongParent', { env: ENV });
   expect(() => new LambdaMicrovmStack(parent, 'Microvm', {
@@ -182,8 +236,8 @@ test('allows overlapping service names while preserving parent role identity and
   child.hasResourceProperties('AWS::Lambda::NetworkConnector', { Name: 'backgroundagent-dev-p3-microvm-egress' });
   child.hasResourceProperties('AWS::Lambda::NetworkConnector', { Name: 'backgroundagent-dev-p3-microvm-build-egress' });
   child.hasResourceProperties('AWS::Logs::LogGroup', { LogGroupName: '/aws/lambda-microvms/backgroundagent-dev-p3-abca-agent' });
-  child.hasResourceProperties('AWS::IAM::Role', { RoleName: 'backgroundagent-dev-MicrovmBuildRole' });
-  child.hasResourceProperties('AWS::IAM::Role', { RoleName: 'backgroundagent-dev-MicrovmConnectorRole' });
+  child.hasResourceProperties('AWS::IAM::Role', { RoleName: 'backgroundagent-dev-us-east-1-MicrovmBuildRole' });
+  child.hasResourceProperties('AWS::IAM::Role', { RoleName: 'backgroundagent-dev-us-east-1-MicrovmConnectorRole' });
   expect(Object.keys(Template.fromStack(parent).findResources('AWS::IAM::Role')))
     .toContain('LambdaMicrovmComputeExecutionRoleAA0C4A0D');
 });

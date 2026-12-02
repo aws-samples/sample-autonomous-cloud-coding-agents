@@ -635,6 +635,11 @@ describe('computeLambdaMicrovmPolicy', () => {
       // A supported stack name such as `backgroundagent-dev-team-b` (#904 review).
       expect(matches('backgroundagent-dev-team-b-MicrovmBuildRole')).toBe(true);
       expect(matches('backgroundagent-dev-team-b-MicrovmConnectorRole')).toBe(true);
+      // Role names carry the Region so one stack name can deploy to several Regions (#1085).
+      expect(matches('backgroundagent-dev-us-east-1-MicrovmBuildRole')).toBe(true);
+      expect(matches('backgroundagent-dev-us-west-2-MicrovmConnectorRole')).toBe(true);
+      expect(matches('backgroundagent-dev-team-b-eu-west-1-MicrovmBuildRole')).toBe(true);
+      expect(matches('backgroundagent-dev-us-east-1-MicrovmExecutionRole')).toBe(false);
       for (const name of [
         'backgroundagent-dev-MicrovmExecutionRole',
         'backgroundagent-dev-team-b-MicrovmExecutionRole',
