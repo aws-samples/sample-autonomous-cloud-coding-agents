@@ -18,6 +18,7 @@
  */
 
 import { CliError } from '../src/errors';
+import { CLAIM_DEPLOYMENT_TAG } from '../src/integration-ownership';
 import { claimOrRefuse, findExistingSecretId, secretIdCandidates } from '../src/integration-secrets';
 
 type Command = { constructor: { name: string }; input: Record<string, string> };
@@ -91,6 +92,14 @@ describe('claimOrRefuse', () => {
     const sm = fakeSm({});
     await expect(claimOrRefuse(sm as never, 'jira', 'cloud-1', 'abca-a', 'us-east-1')).resolves.toBe(true);
     await expect(claimOrRefuse(sm as never, 'jira', 'cloud-1', 'abca-a', 'us-east-1')).resolves.toBe(false);
+  });
+
+  test('a claim made from the CLI carries the owner tag the IAM conditions match on', async () => {
+    const sm = fakeSm({});
+    await claimOrRefuse(sm as never, 'linear', 'org-1', 'abca-a', 'us-east-1');
+    const [, input] = sm.calls.find(([kind]) => kind === 'CreateSecretCommand')!;
+    expect((input as unknown as { Tags: unknown }).Tags).toEqual([{ Key: CLAIM_DEPLOYMENT_TAG, Value: 'abca-a' }]);
+    expect(CLAIM_DEPLOYMENT_TAG).toBe('bgagent:deployment');
   });
 
   test('refuses an installation another deployment owns, naming the owner', async () => {

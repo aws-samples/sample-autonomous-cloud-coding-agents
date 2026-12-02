@@ -20,7 +20,7 @@
 import { ArnFormat, Stack } from 'aws-cdk-lib';
 import type { Node, Construct } from 'constructs';
 import { deploymentNameOf } from '../constructs/deployment-name';
-import { CLAIM_SECRET_PREFIX, type IntegrationProvider } from '../handlers/shared/integration-ownership';
+import { CLAIM_DEPLOYMENT_TAG, CLAIM_SECRET_PREFIX, type IntegrationProvider } from '../handlers/shared/integration-ownership';
 
 /**
  * Credential secrets of the chat and tracker integrations (RFC #1085, Phase 1).
@@ -95,13 +95,10 @@ export function claimSecretNamePattern(provider: IntegrationProvider): string {
   return `${CLAIM_SECRET_PREFIX}${provider}/*`;
 }
 
-/**
- * Tag on every claim secret naming the deployment that owns it. The claim writers
- * set it on CreateSecret and update it on a handoff (`integration-ownership.ts`);
- * the IAM policies below match on it, so a deployment can create claims only for
- * itself and can change or delete only claims it owns.
- */
-export const CLAIM_DEPLOYMENT_TAG = 'bgagent:deployment';
+// CLAIM_DEPLOYMENT_TAG names the deployment that owns a claim secret. The claim
+// writers set it on CreateSecret and update it on a handoff (integration-ownership.ts);
+// the IAM policies below match on it, so a deployment can create claims only for
+// itself and can delete only claims it owns.
 
 /**
  * Conditions for creating or tagging a claim: the request must tag it with the
