@@ -173,6 +173,37 @@ describe('linear remove-workspace command', () => {
     expect(out).toContain('✓ OAuth secret deleted');
   });
 
+  describe('the ownership claim outcome (#1085)', () => {
+    const base = { workspace_slug: 'acme', linear_workspace_id: 'ws-uuid-1', status: 'revoked' as const, secret: 'deleted' as const };
+    const output = async (response: Record<string, unknown>): Promise<string> => {
+      mockRemove.mockResolvedValue(response);
+      await runRemove(['acme', '--yes']);
+      return logSpy.mock.calls.map((c) => String(c[0])).join('\n');
+    };
+
+    test('says the claim was released', async () => {
+      expect(await output({ ...base, claim: 'released' })).toContain('Ownership claim released');
+    });
+
+    test('names the release command when the release failed', async () => {
+      expect(await output({ ...base, claim: 'failed' }))
+        .toContain('bgagent platform integrations release linear ws-uuid-1');
+    });
+
+    test('adds the slug claim to the release command of a vault-managed workspace', async () => {
+      expect(await output({ ...base, claim: 'failed', provider_name: 'bgagent-linear-oauth-acme' }))
+        .toContain('bgagent platform integrations release linear ws-uuid-1 --slug acme');
+    });
+
+    test('says another deployment holds a claim', async () => {
+      expect(await output({ ...base, claim: 'not-owner' })).toContain('Another deployment holds an ownership claim');
+    });
+
+    test('prints no claim line for a server that predates claims', async () => {
+      expect(await output(base)).not.toMatch(/ownership claim/i);
+    });
+  });
+
   // ─── Confirmation prompt (the destructive-command safety rail) ──────────
   // Without --yes the command reads a slug via promptLine and must abort on
   // mismatch. Under Jest, promptLine takes the non-TTY readline branch.

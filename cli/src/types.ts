@@ -764,6 +764,12 @@ export interface LinearRemoveWorkspaceResponse {
    */
   readonly secret: 'deleted' | 'absent' | 'not_applicable';
   readonly provider_name?: string;
+  /**
+   * What happened to the ownership claims of the workspace (#1085). Absent from
+   * a server that predates them. After `failed` or `not-owner` a claim stays and
+   * blocks other deployments until `bgagent platform integrations release`.
+   */
+  readonly claim?: 'released' | 'absent' | 'not-owner' | 'failed';
 }
 
 /** Jira link response from POST /v1/jira/link.

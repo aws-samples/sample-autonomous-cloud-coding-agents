@@ -68,7 +68,7 @@ import { awaitOauthCallback, CALLBACK_URL, openBrowser, randomState } from '../o
 import { resolveStackName, STACK_NAME_HELP } from '../operator-context';
 import { promptLine, promptSecret } from '../prompt-secret';
 import { findStackOutput } from '../stack-outputs';
-import type { CliConfig } from '../types';
+import type { CliConfig, LinearRemoveWorkspaceResponse } from '../types';
 import { makeClient, makeDocClient } from '../ua';
 
 /** Default label that triggers an ABCA task when applied to a Linear issue. */
@@ -902,6 +902,28 @@ export async function findProjectOwnerWorkspace(args: {
   }
 
   return { kind: 'not-found', searched: args.slugs, errors };
+}
+
+/** The ownership-claim line of `remove-workspace` (#1085). */
+function printClaimOutcome(result: LinearRemoveWorkspaceResponse): void {
+  const release = `bgagent platform integrations release linear ${result.linear_workspace_id}`
+    + (result.provider_name ? ` --slug ${result.workspace_slug}` : '');
+  switch (result.claim) {
+    case 'released':
+      console.log('  ✓ Ownership claim released: any deployment can connect the workspace again');
+      break;
+    case 'absent':
+      console.log('  • No ownership claim to release');
+      break;
+    case 'not-owner':
+      console.log('  ⚠ Another deployment holds an ownership claim of this workspace; it was left alone');
+      break;
+    case 'failed':
+      console.log(`  ⚠ The ownership claim could not be released. Release it with: ${release}`);
+      break;
+    default:
+      break;
+  }
 }
 
 export function makeLinearCommand(): Command {
@@ -2281,7 +2303,9 @@ export function makeLinearCommand(): Command {
           console.log(purge
             ? '  • DELETE the registry row entirely (no audit trail)'
             : '  • Mark the registry row status=revoked (preserves audit trail)');
-          console.log(`  • Delete the Secrets Manager secret '${linearOauthSecretName(slug)}' if it exists`);
+          console.log('  • Delete this deployment\'s OAuth secret for the workspace if it exists; the account-wide legacy');
+          console.log(`    name '${linearOauthSecretName(slug)}' only when no other deployment owns the workspace`);
+          console.log('  • Release this deployment\'s ownership claim of the workspace');
           console.log('  • Leave project→repo mappings in place (remove those by project id)');
           // Whether this workspace is vault-managed is only known server-side
           // (it is a registry-row attribute), so the follow-up command can't be
@@ -2323,6 +2347,7 @@ export function makeLinearCommand(): Command {
             break;
         }
         console.log('  • Project→repo mappings left in place — remove by project id if needed');
+        printClaimOutcome(result);
 
         if (result.provider_name) {
           // Printed verbatim from the response rather than re-derived from the
