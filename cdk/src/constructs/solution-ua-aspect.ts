@@ -141,8 +141,10 @@ export class ComponentUaAspect implements IAspect {
 export class DeploymentIdAspect implements IAspect {
   /**
    * @param legacyIntegrationSecrets false once the account-wide integration secret
-   *   names are retired: the handlers then read only the secrets named for this
-   *   deployment (#1085). True leaves the variable unset, as before.
+   *   names are retired (#1085). Only the Slack bot token lookup reads
+   *   `ABCA_LEGACY_INTEGRATION_SECRETS`: it then reads only the secret named for this
+   *   deployment. The Jira and Linear handlers do not read it; their access to the
+   *   legacy names ends with the IAM grants. True leaves the variable unset, as before.
    */
   public constructor(
     private readonly deploymentId: string,

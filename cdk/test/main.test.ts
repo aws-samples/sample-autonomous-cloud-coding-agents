@@ -279,3 +279,40 @@ describe('buildApp — account-level logging owner (#1085)', () => {
     expect(Template.fromStack(stackOf(built)).toJSON().Outputs.AccountLoggingOwner.Value).toBe('true');
   });
 });
+
+describe('buildApp — deployment identity (#1085)', () => {
+  /**
+   * Every AWS::Lambda::Function of the stack and its nested stacks, keyed by logical id.
+   * The functions of CDK's own custom-resource providers (`Custom...ProviderHandler...`:
+   * S3 auto-delete, default security group restriction) are left out: they are not ABCA
+   * handlers, write no metric lines, and the aspect only covers `lambda.Function` constructs.
+   */
+  const lambdasOf = (stack: Stack): Array<[string, { Properties?: { Environment?: { Variables?: Record<string, unknown> } } }]> => {
+    const nested = stack.node.findAll().filter((child): child is NestedStack => NestedStack.isNestedStack(child));
+    return [stack, ...nested]
+      .flatMap(s => Object.entries(Template.fromStack(s).findResources('AWS::Lambda::Function')))
+      .filter(([id]) => !/^Custom\w+ProviderHandler/.test(id));
+  };
+
+  it('names the deployment on every Lambda function of the default stack', async () => {
+    const functions = lambdasOf(stackOf(await app()));
+    expect(functions.length).toBeGreaterThan(10);
+    const missing = functions
+      .filter(([, fn]) => fn.Properties?.Environment?.Variables?.ABCA_DEPLOYMENT_ID !== STACK_NAME)
+      .map(([id]) => id);
+    expect(missing).toEqual([]);
+  });
+
+  it('sets ABCA_LEGACY_INTEGRATION_SECRETS=false only when the legacy grants are retired', async () => {
+    const flag = async (context: Record<string, unknown>) => lambdasOf(stackOf(await app({ appProps: { context } })))
+      .map(([, fn]) => fn.Properties?.Environment?.Variables?.ABCA_LEGACY_INTEGRATION_SECRETS);
+    expect(new Set(await flag({}))).toEqual(new Set([undefined]));
+    const retired = await flag({ legacyIntegrationSecretGrants: false });
+    expect(retired.every(value => value === 'false')).toBe(true);
+  });
+
+  it.each(['slack', 'webhook'])('rejects the reserved stack name %s', async name => {
+    await expect(app({ appProps: { context: { stackName: name } } }))
+      .rejects.toThrow(`Stack name '${name}' is reserved`);
+  });
+});

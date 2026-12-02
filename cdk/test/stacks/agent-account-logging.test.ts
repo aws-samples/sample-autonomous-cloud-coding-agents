@@ -58,11 +58,13 @@ describe('AgentStack account-level logging', () => {
   let owner: Synthesized;
   let nonOwner: Synthesized;
   let viaContext: Synthesized;
+  let contextVersusProp: Synthesized;
 
   beforeAll(() => {
     owner = synthesize({});
     nonOwner = synthesize({ accountLoggingOwner: false });
     viaContext = synthesize({}, { accountLoggingOwner: 'false' });
+    contextVersusProp = synthesize({ accountLoggingOwner: true }, { accountLoggingOwner: 'false' });
   });
 
   describe('owner (the default)', () => {
@@ -121,7 +123,6 @@ describe('AgentStack account-level logging', () => {
   });
 
   test('the context switch beats the construct default but not an explicit prop', () => {
-    expect(synthesize({ accountLoggingOwner: true }, { accountLoggingOwner: 'false' }).root.toJSON().Outputs.AccountLoggingOwner.Value)
-      .toBe('true');
+    expect(contextVersusProp.root.toJSON().Outputs.AccountLoggingOwner.Value).toBe('true');
   });
 });

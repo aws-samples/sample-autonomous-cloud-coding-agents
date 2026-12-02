@@ -94,3 +94,29 @@ export function integrationSecretArns(
 export function claimSecretNamePattern(provider: IntegrationProvider): string {
   return `${CLAIM_SECRET_PREFIX}${provider}/*`;
 }
+
+/**
+ * Tag on every claim secret naming the deployment that owns it. The claim writers
+ * set it on CreateSecret and update it on a handoff (`integration-ownership.ts`);
+ * the IAM policies below match on it, so a deployment can create claims only for
+ * itself and can change or delete only claims it owns.
+ */
+export const CLAIM_DEPLOYMENT_TAG = 'bgagent:deployment';
+
+/**
+ * Conditions for creating or tagging a claim: the request must tag it with the
+ * deployment of `scope` (`aws:RequestTag` is valid for CreateSecret and TagResource).
+ */
+export function claimRequestTagConditions(scope: Construct): Record<string, Record<string, string>> {
+  return { StringEquals: { [`aws:RequestTag/${CLAIM_DEPLOYMENT_TAG}`]: deploymentNameOf(scope) } };
+}
+
+/**
+ * Condition for changing or deleting an existing claim: it must carry the tag of
+ * the deployment of `scope` (`secretsmanager:ResourceTag` is valid for DeleteSecret
+ * and PutSecretValue). Reading a claim (GetSecretValue) stays unconditioned, so a
+ * deployment can name the owner of a workspace that another deployment holds.
+ */
+export function claimResourceTagConditions(scope: Construct): Record<string, Record<string, string>> {
+  return { StringEquals: { [`secretsmanager:ResourceTag/${CLAIM_DEPLOYMENT_TAG}`]: deploymentNameOf(scope) } };
+}

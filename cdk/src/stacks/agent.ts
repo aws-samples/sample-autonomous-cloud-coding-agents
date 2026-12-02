@@ -348,9 +348,9 @@ function addModelInvocationLogging(scope: Stack): void {
   });
   invocationLogGroup.grantWrite(bedrockLoggingRole);
 
-  // Bedrock model invocation logging is a non-critical observability feature.
-  // ignoreErrorCodesMatching prevents a Bedrock API error from rolling back
-  // the entire stack deployment.
+  // No ignoreErrorCodesMatching: the SDK calls of AwsCustomResource retry throttling and
+  // service errors, and a failure that survives the retries must fail the deploy rather than
+  // leave logging off on a "successful" stack (this deployment owns the setting).
   const invocationLogging = new cr.AwsCustomResource(scope, 'ModelInvocationLogging', {
     onCreate: {
       service: 'Bedrock',
@@ -364,11 +364,10 @@ function addModelInvocationLogging(scope: Stack): void {
             // it only governs S3 delivery of oversized payloads, which this
             // stack does not use (text logs go to CloudWatch). Sending it with
             // an empty bucketName fails client-side validation
-            // ("valid min length: 3") — and because the errors below are
-            // swallowed and onUpdate never re-fires (static props), that
-            // failure silently leaves model-invocation logging DISABLED, which
-            // in turn means Bedrock records no requestMetadata — the input
-            // per-task cost attribution depends on.
+            // ("valid min length: 3"), which fails the deploy instead of silently
+            // leaving model-invocation logging DISABLED (Bedrock would then
+            // record no requestMetadata, the input per-task cost attribution
+            // depends on).
           },
           textDataDeliveryEnabled: true,
           imageDataDeliveryEnabled: false,
@@ -376,11 +375,6 @@ function addModelInvocationLogging(scope: Stack): void {
         },
       },
       physicalResourceId: cr.PhysicalResourceId.of('bedrock-invocation-logging'),
-      // Scope the ignore to genuine service-side errors (e.g. a concurrent
-      // account-level change). Do NOT use '.*' — that also hides client-side
-      // ValidationExceptions like the empty-bucket bug above, turning a
-      // deploy-time misconfiguration into silently-absent logging.
-      ignoreErrorCodesMatching: 'ThrottlingException|ServiceUnavailableException|InternalServerException',
     },
     // onUpdate re-applies the same config to handle drift (e.g., if another
     // stack or manual action changed the account-level logging config).
@@ -399,7 +393,6 @@ function addModelInvocationLogging(scope: Stack): void {
         },
       },
       physicalResourceId: cr.PhysicalResourceId.of('bedrock-invocation-logging'),
-      ignoreErrorCodesMatching: 'ThrottlingException|ServiceUnavailableException|InternalServerException',
     },
     // onDelete intentionally omitted — model invocation logging is account-level;
     // deleting one stack should not disable logging that another stack relies on.
@@ -414,9 +407,7 @@ function addModelInvocationLogging(scope: Stack): void {
       // PutModelInvocationLoggingConfiguration hands bedrockLoggingRole to the
       // Bedrock service (so Bedrock can write to the log group), which requires
       // the caller to hold iam:PassRole on that role. Scoped to the one role —
-      // not a wildcard. (Previously masked by the empty-bucket validation error
-      // that ignoreErrorCodesMatching: '.*' swallowed; now that the call
-      // actually reaches Bedrock, this is required.)
+      // not a wildcard.
       new iam.PolicyStatement({
         actions: ['iam:PassRole'],
         resources: [bedrockLoggingRole.roleArn],
@@ -470,6 +461,8 @@ export class AgentStack extends Stack {
   public readonly taskTable: TaskTable;
   /** Set when deployed with the Linear identity vault; the console then mints tokens through it. */
   public readonly linearIdentityVault?: LinearIdentityVault;
+  /** Whether the account-wide legacy integration secret grants stay (#1085); the resolved value, for the other stacks and aspects of the app. */
+  public readonly legacyIntegrationSecretGrants: boolean;
 
   // eslint-disable-next-line complexity -- predates the ceiling (120; 108 when it landed); must not grow
   constructor(scope: Construct, id: string, props: AgentStackProps = {}) {
@@ -481,6 +474,7 @@ export class AgentStack extends Stack {
     const { owner: accountLoggingOwner, apiGatewayCloudWatchRole } = resolveAccountLogging(props.accountLoggingOwner, this.node);
     // Whether the account-wide legacy secret grants of the integrations stay (#1085).
     const legacyIntegrationSecretGrants = resolveLegacyIntegrationSecretGrants(this.node, props.legacyIntegrationSecretGrants);
+    this.legacyIntegrationSecretGrants = legacyIntegrationSecretGrants;
     // Epic orchestration feedback is seeded only by Linear and Jira. The
     // orchestration table and live reconciler stay core: the reconciler also
     // owns the per-task budget rollup.

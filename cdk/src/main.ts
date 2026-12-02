@@ -43,6 +43,9 @@ const devEnv = {
   region: process.env.CDK_DEFAULT_REGION,
 };
 
+/** Stack names that collide with the legacy secret prefixes `bgagent/slack/*` and `bgagent/webhook/*` (#1085). */
+const RESERVED_STACK_NAMES: readonly unknown[] = ['slack', 'webhook'];
+
 /** Test seams for {@link buildApp} — all default to production behavior. */
 export interface BuildAppOptions {
   /** Target account. @default process.env.CDK_DEFAULT_ACCOUNT */
@@ -114,6 +117,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<App> {
   Aspects.of(app).add(new AwsSolutionsChecks());
 
   const stackName = app.node.tryGetContext('stackName') ?? 'backgroundagent-dev';
+  // A deployment's secrets are named `bgagent/<stack>/<provider>/<id>`. These two names would
+  // overlap the account-wide legacy prefixes `bgagent/slack/*` and `bgagent/webhook/*`.
+  if (RESERVED_STACK_NAMES.includes(stackName)) {
+    throw new Error(
+      `Stack name '${stackName}' is reserved: it overlaps the legacy secret prefix 'bgagent/${stackName}/'. `
+      + 'Choose another name with -c stackName=<name>.',
+    );
+  }
   const networkTopology = resolveNetworkTopology(app.node.tryGetContext('networkTopology'));
   const blueprints = options.blueprints ?? resolveBlueprintDefinitions(app.node);
   // One profile read for local and CI synthesis alike (ADR-024); context
@@ -121,6 +132,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<App> {
   const profile = readDeploymentProfile(app.node, options.profileRoot);
   const features = resolveDeploymentFeatures(app.node, profile?.features);
   const accountLoggingOwner = resolveAccountLoggingOwner(app.node, profile?.accountLoggingOwner);
+  // Resolved once here; the stack, the console stack and the Lambda aspect all use this value.
+  const legacyIntegrationSecretGrants = resolveLegacyIntegrationSecretGrants(app.node);
   // The profile's compute selection applies unless context chooses explicitly,
   // so a plain `mise //cdk:deploy` keeps the backends `bgagent setup` deployed.
   if (profile?.compute && app.node.tryGetContext('compute_types') === undefined
@@ -172,6 +185,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<App> {
       blueprints,
       features,
       accountLoggingOwner,
+      legacyIntegrationSecretGrants,
       description: 'ABCA Development Stack (uksb-wt64nei4u6)',
     },
   );
@@ -200,7 +214,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<App> {
         webhookDedupTable: stack.linearIntegration.webhookDedupTable,
         taskTable: stack.taskTable.table,
         identityVault: stack.linearIdentityVault,
-        oauthSecretArns: integrationSecretArns(stack, 'linear', resolveLegacyIntegrationSecretGrants(app.node)),
+        oauthSecretArns: integrationSecretArns(stack, 'linear', stack.legacyIntegrationSecretGrants),
       } : undefined,
       assetDirectory: options.operatorConsoleAssetDirectory,
       additionalOrigins: devOrigins,
@@ -246,7 +260,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<App> {
     });
     // Name the deployment on every Lambda so its metric lines carry the Deployment dimension.
     Aspects.of(deploymentStack).add(
-      new DeploymentIdAspect(stackName, resolveLegacyIntegrationSecretGrants(app.node)),
+      new DeploymentIdAspect(stackName, stack.legacyIntegrationSecretGrants),
       { priority: AspectPriority.MUTATING },
     );
     Tags.of(deploymentStack).add('compute_type', computeType, { excludeResourceTypes });

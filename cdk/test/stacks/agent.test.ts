@@ -807,7 +807,7 @@ describe('AgentStack', () => {
   test('model invocation logging does NOT send an empty largeDataDeliveryS3Config', () => {
     // Regression guard: sending largeDataDeliveryS3Config with an empty
     // bucketName fails client-side validation ("valid min length: 3"), and with
-    // a catch-all ignoreErrorCodesMatching that failure silently leaves logging
+    // an error-swallowing setting that failure silently leaves logging
     // DISABLED — so Bedrock records no requestMetadata. The field is optional;
     // omit it entirely. Assert it never reappears with an empty bucket.
     const customs = template.findResources('Custom::AWS');
@@ -822,16 +822,16 @@ describe('AgentStack', () => {
     }
   });
 
-  test('model invocation logging ignores only transient errors, not client-side validation', () => {
-    // A catch-all '.*' would also swallow the empty-bucket ValidationException
-    // above, hiding a deploy-time misconfiguration as silently-absent logging.
+  test('model invocation logging ignores no error, so a failed call fails the deploy', () => {
+    // A throttle that was swallowed on first deploy left logging off on a "successful" stack.
     const customs = template.findResources('Custom::AWS');
     const logging = Object.values(customs).find(r =>
       JSON.stringify(r.Properties?.Create).includes('putModelInvocationLoggingConfiguration'),
     );
-    const create = JSON.stringify(logging!.Properties?.Create ?? '');
-    expect(create).not.toContain('".*"');
-    expect(create).toContain('ThrottlingException');
+    for (const phase of ['Create', 'Update'] as const) {
+      const body = JSON.stringify(logging!.Properties?.[phase] ?? '');
+      expect(body).not.toContain('ignoreErrorCodesMatching');
+    }
   });
 
   test('model invocation logging custom resource can iam:PassRole the logging role', () => {

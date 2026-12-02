@@ -80,8 +80,9 @@ export interface ApprovalMetricsPublisherConsumerProps {
    * The deployment's metrics log group, where the publisher sends its logs
    * (it writes CloudWatch embedded-metric-format lines). One group per
    * deployment lets a single Logs Insights query cover every metric line.
+   * @default the function's own auto-created log group
    */
-  readonly metricsLogGroup: logs.ILogGroup;
+  readonly metricsLogGroup?: logs.ILogGroup;
 }
 
 /**

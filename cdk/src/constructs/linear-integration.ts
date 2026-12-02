@@ -30,7 +30,7 @@ import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import { NagSuppressions } from 'cdk-nag';
 import { Construct } from 'constructs';
-import { claimSecretNamePattern, integrationSecretArns, secretArnForName } from '../deployment/integration-secrets';
+import { claimResourceTagConditions, claimSecretNamePattern, integrationSecretArns, secretArnForName } from '../deployment/integration-secrets';
 import { LinearIdentityVault } from './linear-identity-vault';
 import { LinearProjectMappingTable } from './linear-project-mapping-table';
 import { LinearUserMappingTable } from './linear-user-mapping-table';
@@ -596,9 +596,15 @@ export class LinearIntegration extends Construct {
       ],
     }));
     // Releasing the workspace claim once it is removed (#1085).
+    // Reading any claim names its owner; deleting is limited to claims this deployment owns.
     removeWorkspaceFn.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['secretsmanager:GetSecretValue', 'secretsmanager:DeleteSecret'],
+      actions: ['secretsmanager:GetSecretValue'],
       resources: [secretArnForName(this, claimSecretNamePattern('linear'))],
+    }));
+    removeWorkspaceFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['secretsmanager:DeleteSecret'],
+      resources: [secretArnForName(this, claimSecretNamePattern('linear'))],
+      conditions: claimResourceTagConditions(this),
     }));
 
     // ═══════════════════════════════════════════════════════════════════════════

@@ -71,6 +71,17 @@ describe('ApprovalMetricsPublisherConsumer', () => {
     });
   });
 
+  test('without a metrics log group the function keeps its own', () => {
+    const app = new App();
+    const stack = new Stack(app, 'NoLogGroupStack');
+    new ApprovalMetricsPublisherConsumer(stack, 'Publisher', {
+      taskEventsTable: new TaskEventsTable(stack, 'Events').table,
+    });
+    const template = Template.fromStack(stack);
+    template.resourceCountIs('AWS::Lambda::Function', 1);
+    expect(JSON.stringify(template.findResources('AWS::Lambda::Function'))).not.toContain('LoggingConfig');
+  });
+
   test('logs to the log group it is given and creates none of its own', () => {
     const { template } = createStack();
     template.resourceCountIs('AWS::Logs::LogGroup', 1);

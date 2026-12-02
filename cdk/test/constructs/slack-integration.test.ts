@@ -137,8 +137,16 @@ describe('SlackIntegration construct', () => {
             Effect: 'Allow',
             Condition: {
               StringLike: {
-                'secretsmanager:Name': ['bgagent/TestStack/slack/*', 'bgagent/slack/*', 'bgagent-claims/slack/*'],
+                'secretsmanager:Name': ['bgagent/TestStack/slack/*', 'bgagent/slack/*'],
               },
+            },
+          }),
+          Match.objectLike({
+            Action: 'secretsmanager:CreateSecret',
+            Effect: 'Allow',
+            Condition: {
+              StringLike: { 'secretsmanager:Name': ['bgagent-claims/slack/*'] },
+              StringEquals: { 'aws:RequestTag/bgagent:deployment': 'TestStack' },
             },
           }),
         ]),
@@ -207,12 +215,17 @@ describe('SlackIntegration secret grants (#1085)', () => {
     });
     new SlackIntegration(stack, 'SlackIntegration', { api, userPool, taskTable, taskEventsTable, legacySecretGrants: false });
     const policies = Template.fromStack(stack).findResources('AWS::IAM::Policy');
-    const statements = Object.values(policies).flatMap((p) => (p as { Properties: { PolicyDocument: { Statement: unknown[] } } }).Properties.PolicyDocument.Statement) as Array<{ Action: string | string[]; Resource: unknown }>;
+    const statements = Object.values(policies).flatMap((p) => (p as { Properties: { PolicyDocument: { Statement: unknown[] } } }).Properties.PolicyDocument.Statement) as Array<{ Action: string | string[]; Resource: unknown; Condition?: unknown }>;
     const release = statements.filter((st) => {
       const actions = ([] as string[]).concat(st.Action);
       return actions.includes('secretsmanager:DeleteSecret') && JSON.stringify(st.Resource).includes('bgagent-claims/slack/*');
     });
+    // Deleting needs the claim to be tagged with this deployment; reading any claim is unconditioned.
     expect(release).toHaveLength(1);
-    expect(([] as string[]).concat(release[0].Action).sort()).toEqual(['secretsmanager:DeleteSecret', 'secretsmanager:GetSecretValue']);
+    expect(release[0].Action).toBe('secretsmanager:DeleteSecret');
+    expect(release[0].Condition).toEqual({ StringEquals: { 'secretsmanager:ResourceTag/bgagent:deployment': 'abca-a' } });
+    const read = statements.filter((st) => st.Action === 'secretsmanager:GetSecretValue' && JSON.stringify(st.Resource).includes('bgagent-claims/slack/*'));
+    expect(read.length).toBeGreaterThan(0);
+    for (const st of read) expect(st.Condition).toBeUndefined();
   });
 });

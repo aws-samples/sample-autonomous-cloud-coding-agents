@@ -217,7 +217,9 @@ export function resolveDeploymentFeatures(node: Node, profile?: DeploymentFeatur
 /**
  * Whether this deployment owns the account-level logging settings (#1085).
  * Precedence: the `accountLoggingOwner` context switch, then the profile, then
- * true, so a deployment without the setting behaves as before.
+ * true, so a deployment without the setting behaves as before. `main.ts` passes
+ * the result to `AgentStack` as a prop, and an explicit prop beats this whole
+ * chain; `AgentStack` only calls this itself (context alone) when no prop is given.
  */
 export function resolveAccountLoggingOwner(node: Node, profileValue?: boolean): boolean {
   return contextBoolean(node, ACCOUNT_LOGGING_OWNER_CONTEXT) ?? profileValue ?? true;

@@ -29,7 +29,7 @@ import * as logs from 'aws-cdk-lib/aws-logs';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import { NagSuppressions } from 'cdk-nag';
 import { Construct } from 'constructs';
-import { claimSecretNamePattern, integrationSecretArns, integrationSecretNamePatterns, secretArnForName } from '../deployment/integration-secrets';
+import { claimRequestTagConditions, claimResourceTagConditions, claimSecretNamePattern, integrationSecretArns, integrationSecretNamePatterns, secretArnForName } from '../deployment/integration-secrets';
 import { deploymentNameOf } from './deployment-name';
 import { SlackChannelMappingTable } from './slack-channel-mapping-table';
 import { SlackInstallationTable } from './slack-installation-table';
@@ -265,8 +265,22 @@ export class SlackIntegration extends Construct {
       actions: ['secretsmanager:CreateSecret'],
       resources: ['*'],
       conditions: {
-        StringLike: { 'secretsmanager:Name': [...slackSecretNames, claimSecretNamePattern('slack')] },
+        StringLike: { 'secretsmanager:Name': slackSecretNames },
       },
+    }));
+    // The claim is created, and tagged on creation, only for this deployment.
+    oauthCallbackFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['secretsmanager:CreateSecret'],
+      resources: ['*'],
+      conditions: {
+        StringLike: { 'secretsmanager:Name': [claimSecretNamePattern('slack')] },
+        ...claimRequestTagConditions(this),
+      },
+    }));
+    oauthCallbackFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['secretsmanager:TagResource'],
+      resources: [secretArnForName(this, claimSecretNamePattern('slack'))],
+      conditions: claimRequestTagConditions(this),
     }));
     oauthCallbackFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['secretsmanager:UpdateSecret', 'secretsmanager:TagResource', 'secretsmanager:RestoreSecret'],
@@ -305,9 +319,15 @@ export class SlackIntegration extends Construct {
       resources: slackSecretArns,
     }));
     // Releasing the workspace claim when the app is uninstalled (#1085).
+    // Reading any claim names its owner; deleting is limited to claims this deployment owns.
     slackEventsFn.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['secretsmanager:GetSecretValue', 'secretsmanager:DeleteSecret'],
+      actions: ['secretsmanager:GetSecretValue'],
       resources: [secretArnForName(this, claimSecretNamePattern('slack'))],
+    }));
+    slackEventsFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['secretsmanager:DeleteSecret'],
+      resources: [secretArnForName(this, claimSecretNamePattern('slack'))],
+      conditions: claimResourceTagConditions(this),
     }));
 
     // --- Slash Command Processor (async worker) ---
