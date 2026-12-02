@@ -30,7 +30,7 @@ import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import { NagSuppressions } from 'cdk-nag';
 import { Construct } from 'constructs';
-import { integrationSecretArns } from '../deployment/integration-secrets';
+import { claimSecretNamePattern, integrationSecretArns, secretArnForName } from '../deployment/integration-secrets';
 import { LinearIdentityVault } from './linear-identity-vault';
 import { LinearProjectMappingTable } from './linear-project-mapping-table';
 import { LinearUserMappingTable } from './linear-user-mapping-table';
@@ -594,6 +594,11 @@ export class LinearIntegration extends Construct {
       resources: [
         ...integrationSecretArns(this, 'linear', legacySecretGrants),
       ],
+    }));
+    // Releasing the workspace claim once it is removed (#1085).
+    removeWorkspaceFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['secretsmanager:GetSecretValue', 'secretsmanager:DeleteSecret'],
+      resources: [secretArnForName(this, claimSecretNamePattern('linear'))],
     }));
 
     // ═══════════════════════════════════════════════════════════════════════════

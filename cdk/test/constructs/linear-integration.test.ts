@@ -174,6 +174,19 @@ describe('LinearIntegration construct', () => {
     expect(JSON.stringify(stmt.Resource)).toContain('bgagent-linear-oauth-*');
   });
 
+  test('remove-workspace role can read and delete the Linear workspace claim, to release it on removal (#1085)', () => {
+    const { role } = findRemoveWorkspaceFn();
+    const policies = Object.values(template.findResources('AWS::IAM::Policy')).filter((p) => (
+      ((p.Properties as { Roles?: Array<{ Ref?: string }> }).Roles ?? []).some((r) => r.Ref === role)
+    ));
+    const statements = policies.flatMap((p) => (
+      (p.Properties as { PolicyDocument: { Statement: Array<{ Action?: unknown; Resource?: unknown }> } }).PolicyDocument.Statement
+    ));
+    const claim = statements.filter((st) => JSON.stringify(st.Resource).includes('bgagent-claims/linear/*'));
+    expect(claim).toHaveLength(1);
+    expect(([] as unknown[]).concat(claim[0].Action).sort()).toEqual(['secretsmanager:DeleteSecret', 'secretsmanager:GetSecretValue']);
+  });
+
   test('creates one Secrets Manager secret (webhook signing) — OAuth tokens are CLI-created at runtime', () => {
     // Phase 2.0b-O2: per-workspace OAuth tokens live in
     // `bgagent-linear-oauth-<slug>` secrets created by `bgagent linear setup`,

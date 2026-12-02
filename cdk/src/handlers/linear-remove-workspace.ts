@@ -21,7 +21,9 @@ import { DeleteSecretCommand, SecretsManagerClient } from '@aws-sdk/client-secre
 import { DeleteCommand, ScanCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import { ulid } from 'ulid';
+import { deploymentId } from './shared/deployment-id';
 import { extractUserId } from './shared/gateway';
+import { releaseClaim, scopedSecretName } from './shared/integration-ownership';
 import type { LinearRevocationReason } from './shared/linear-oauth-resolver';
 import { logger } from './shared/logger';
 import { ErrorCode, errorResponse, successResponse } from './shared/response';
@@ -397,16 +399,39 @@ export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayPr
     // leaves precisely this state, and the old code skipped it — reporting
     // "already absent" about a secret it never looked for.
     phase = 'secret_delete';
-    const secretId = oauthSecretArn ?? `${OAUTH_SECRET_NAME_PREFIX}${slug}`;
+    // With no recorded ARN the name is deterministic: this deployment's own
+    // `bgagent/<deployment>/linear/<slug>` first (#1085), then the account-wide
+    // legacy name. A `setup` that died before finishing the row leaves either.
+    const deployment = deploymentId();
+    const secretCandidates = oauthSecretArn
+      ? [oauthSecretArn]
+      : [
+        ...(deployment === undefined ? [] : [scopedSecretName(deployment, 'linear', slug)]),
+        `${OAUTH_SECRET_NAME_PREFIX}${slug}`,
+      ];
+    let secretId = secretCandidates[0];
     let secret: RemoveWorkspaceResponseBody['secret'];
     try {
-      await sm.send(new DeleteSecretCommand({
-        SecretId: secretId,
-        // No recovery window — the workspace is being torn down and the
-        // registry row is the audit record. Leaving a scheduled-deletion
-        // secret around would block a same-slug re-onboarding.
-        ForceDeleteWithoutRecovery: true,
-      }));
+      let deleted = false;
+      for (const candidate of secretCandidates) {
+        secretId = candidate;
+        try {
+          await sm.send(new DeleteSecretCommand({
+            SecretId: candidate,
+            // No recovery window — the workspace is being torn down and the
+            // registry row is the audit record. Leaving a scheduled-deletion
+            // secret around would block a same-slug re-onboarding.
+            ForceDeleteWithoutRecovery: true,
+          }));
+          deleted = true;
+          break;
+        } catch (candidateErr) {
+          if ((candidateErr as { name?: string }).name !== 'ResourceNotFoundException') throw candidateErr;
+        }
+      }
+      if (!deleted) {
+        throw Object.assign(new Error('secret not found'), { name: 'ResourceNotFoundException' });
+      }
       secret = 'deleted';
     } catch (err) {
       const name = (err as { name?: string }).name;
@@ -470,6 +495,22 @@ export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayPr
         TableName: registryTable,
         Key: { linear_workspace_id: linearWorkspaceId },
       }));
+    }
+
+    // Give the workspace up (#1085), so that any deployment can connect it
+    // again. The claim is keyed by the Linear workspace id. Best effort: a claim
+    // left behind is released with `bgagent platform integrations release`.
+    if (deployment !== undefined) {
+      try {
+        const released = await releaseClaim(sm, 'linear', linearWorkspaceId, deployment);
+        logger.info('Linear installation claim', { request_id: requestId, linear_workspace_id: linearWorkspaceId, result: released });
+      } catch (releaseErr) {
+        logger.warn('Failed to release the Linear installation claim', {
+          request_id: requestId,
+          linear_workspace_id: linearWorkspaceId,
+          error: releaseErr instanceof Error ? releaseErr.message : String(releaseErr),
+        });
+      }
     }
 
     logger.info('Linear workspace removed', {
