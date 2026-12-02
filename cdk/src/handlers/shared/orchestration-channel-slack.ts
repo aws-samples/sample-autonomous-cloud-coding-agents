@@ -50,6 +50,7 @@ import {
   type Reaction,
 } from './orchestration-channel';
 import { slackFetch, slackFetchTs } from './slack-api';
+import { getSlackBotToken } from './slack-bot-token';
 import { getSlackSecret, SLACK_SECRET_PREFIX } from './slack-verify';
 
 /**
@@ -95,7 +96,10 @@ function parseThreadRef(issueId: string): { channel: string; threadTs: string } 
 export function makeSlackChannel(secretPrefix: string = SLACK_SECRET_PREFIX): Channel {
   /** Resolve the workspace bot token, or null when the workspace isn't installed. */
   const tokenFor = async (issue: IssueRef): Promise<string | null> => {
-    const token = await getSlackSecret(`${secretPrefix}${issue.credentialsRef}`);
+    // The default prefix is the deployment's own: its scoped name first, then the legacy one (#1085).
+    const token = secretPrefix === SLACK_SECRET_PREFIX
+      ? await getSlackBotToken(issue.credentialsRef)
+      : await getSlackSecret(`${secretPrefix}${issue.credentialsRef}`);
     if (!token) {
       logger.warn('Slack channel: no bot token for workspace — skipping feedback', {
         team_id: issue.credentialsRef,

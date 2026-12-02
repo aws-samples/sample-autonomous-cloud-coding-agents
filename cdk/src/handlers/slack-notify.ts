@@ -54,7 +54,7 @@ import { type DynamoDBDocumentClient, GetCommand, UpdateCommand } from '@aws-sdk
 import type { FanOutEvent } from './fanout-task-events';
 import { logger } from './shared/logger';
 import { renderSlackBlocks } from './shared/slack-blocks';
-import { getSlackSecret, SLACK_SECRET_PREFIX } from './shared/slack-verify';
+import { getSlackBotToken } from './shared/slack-bot-token';
 import type { TaskRecord } from './shared/types';
 
 /** Terminal event types the Slack dispatcher dedups on. Stored in
@@ -254,7 +254,7 @@ export async function dispatchSlackEvent(
     return;
   }
 
-  const botToken = await getSlackSecret(`${SLACK_SECRET_PREFIX}${channelMeta.slack_team_id}`);
+  const botToken = await getSlackBotToken(channelMeta.slack_team_id);
   if (!botToken) {
     logger.warn('[fanout/slack] bot token not found for Slack workspace', {
       event: 'fanout.slack.no_bot_token',

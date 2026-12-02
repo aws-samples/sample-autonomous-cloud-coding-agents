@@ -21,6 +21,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Node } from 'constructs';
 import { ComputeBackend, resolveComputeBackend } from '../handlers/shared/compute-backend';
+import { integrationSecretNamePatterns } from './integration-secrets';
 
 /** Optional modules selectable per deployment (#836). Core governance is never optional. */
 export const DEPLOYMENT_FEATURES = [
@@ -225,11 +226,14 @@ export function resolveAccountLoggingOwner(node: Node, profileValue?: boolean): 
 /** Linear and Jira OAuth bundle names written by `bgagent linear|jira setup`, outside CloudFormation. */
 export const CHANNEL_OAUTH_SECRET_PATTERNS: readonly string[] = ['bgagent-linear-oauth-*', 'bgagent-jira-oauth-*'];
 
-/** The OAuth bundles an agent may read: only those of deployed trackers. */
-export function channelOauthSecretPatterns(features: DeploymentFeatures): string[] {
+/**
+ * The OAuth bundles an agent may read: only those of deployed trackers, named
+ * for `deployment`, plus the account-wide legacy names while `legacy` is true (#1085).
+ */
+export function channelOauthSecretPatterns(features: DeploymentFeatures, deployment: string, legacy: boolean): string[] {
   return [
-    ...(features.linear ? [CHANNEL_OAUTH_SECRET_PATTERNS[0]] : []),
-    ...(features.jira ? [CHANNEL_OAUTH_SECRET_PATTERNS[1]] : []),
+    ...(features.linear ? integrationSecretNamePatterns(deployment, 'linear', legacy) : []),
+    ...(features.jira ? integrationSecretNamePatterns(deployment, 'jira', legacy) : []),
   ];
 }
 

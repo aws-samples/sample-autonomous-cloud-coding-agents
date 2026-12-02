@@ -151,4 +151,16 @@ describe('DeploymentIdAspect', () => {
       expect((fn as any).Properties.Environment.Variables.ABCA_DEPLOYMENT_ID).toBe('backgroundagent-dev-b');
     }
   });
+
+  test('sets ABCA_LEGACY_INTEGRATION_SECRETS=false only once the legacy secret names are retired (#1085)', () => {
+    const build = (legacy?: boolean) => {
+      const stack = new Stack(new App(), 'S');
+      new lambda.Function(stack, 'A', { runtime: lambda.Runtime.NODEJS_22_X, handler: 'i.h', code: lambda.Code.fromInline('x') });
+      Aspects.of(stack).add(new DeploymentIdAspect('abca-a', legacy));
+      return Object.values(Template.fromStack(stack).findResources('AWS::Lambda::Function'))[0] as any;
+    };
+    expect(build().Properties.Environment.Variables.ABCA_LEGACY_INTEGRATION_SECRETS).toBeUndefined();
+    expect(build(true).Properties.Environment.Variables.ABCA_LEGACY_INTEGRATION_SECRETS).toBeUndefined();
+    expect(build(false).Properties.Environment.Variables.ABCA_LEGACY_INTEGRATION_SECRETS).toBe('false');
+  });
 });

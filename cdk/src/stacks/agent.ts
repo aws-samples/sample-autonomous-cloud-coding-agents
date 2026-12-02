@@ -20,7 +20,7 @@
 import { createHash } from 'node:crypto';
 import * as path from 'path';
 import * as bedrock from '@aws-cdk/aws-bedrock-alpha';
-import { ArnFormat, AspectPriority, Aspects, Stack, StackProps, NestedStack, RemovalPolicy, CfnOutput, CfnResource, Duration, Fn, Lazy } from 'aws-cdk-lib';
+import { AspectPriority, Aspects, Stack, StackProps, NestedStack, RemovalPolicy, CfnOutput, CfnResource, Duration, Fn, Lazy } from 'aws-cdk-lib';
 import { CfnGuardrail, CfnGuardrailVersion } from 'aws-cdk-lib/aws-bedrock';
 import * as agentcore from 'aws-cdk-lib/aws-bedrockagentcore';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
@@ -52,7 +52,7 @@ import { BudgetAlerts } from '../constructs/budget-alerts';
 import { BudgetTable } from '../constructs/budget-table';
 import { CedarWasmLayer } from '../constructs/cedar-wasm-layer';
 import { ConcurrencyReconciler } from '../constructs/concurrency-reconciler';
-import { deploymentDimension } from '../constructs/deployment-name';
+import { deploymentDimension, deploymentNameOf } from '../constructs/deployment-name';
 import { DnsFirewall } from '../constructs/dns-firewall';
 import { EcsAgentCluster, resolveEcsTaskSizing } from '../constructs/ecs-agent-cluster';
 import { EcsPayloadBucket } from '../constructs/ecs-payload-bucket';
@@ -95,6 +95,7 @@ import { UserConcurrencyTable } from '../constructs/user-concurrency-table';
 import { WebhookTable } from '../constructs/webhook-table';
 import { assertCapabilitiesAvailable } from '../deployment/capabilities';
 import { channelOauthSecretPatterns, DeploymentFeatures, enabledFeatures, resolveAccountLoggingOwner, resolveDeploymentFeatures } from '../deployment/features';
+import { integrationSecretArns, resolveLegacyIntegrationSecretGrants } from '../deployment/integration-secrets';
 import { resolveComputeBackends } from '../handlers/shared/compute-backend';
 import { WEBHOOK_METRIC_NAMESPACE, WEBHOOK_SCREENING_FAILED_METRIC } from '../handlers/shared/webhook-screening-metric';
 
@@ -270,6 +271,13 @@ export interface AgentStackProps extends StackProps {
    * `accountLoggingOwner` context switch applies, and the default is true.
    */
   readonly accountLoggingOwner?: boolean;
+  /**
+   * Keep the account-wide integration secret grants (`bgagent/slack/*`,
+   * `bgagent-jira-oauth-*`, `bgagent-linear-oauth-*`) next to the
+   * deployment-scoped ones (#1085). Omitted, the `legacyIntegrationSecretGrants`
+   * context switch applies, and the default is true so an upgrade breaks nothing.
+   */
+  readonly legacyIntegrationSecretGrants?: boolean;
 }
 
 /**
@@ -471,6 +479,8 @@ export class AgentStack extends Stack {
     const features = props.features ?? resolveDeploymentFeatures(this.node);
     assertCapabilitiesAvailable(features, this.region);
     const { owner: accountLoggingOwner, apiGatewayCloudWatchRole } = resolveAccountLogging(props.accountLoggingOwner, this.node);
+    // Whether the account-wide legacy secret grants of the integrations stay (#1085).
+    const legacyIntegrationSecretGrants = resolveLegacyIntegrationSecretGrants(this.node, props.legacyIntegrationSecretGrants);
     // Epic orchestration feedback is seeded only by Linear and Jira. The
     // orchestration table and live reconciler stay core: the reconciler also
     // owns the per-task budget rollup.
@@ -1239,9 +1249,9 @@ export class AgentStack extends Stack {
         appliesTo: [{
           regex: '/^Resource::<[A-Za-z0-9]+\\.ImageArn>:\\*$/',
         }, {
-          regex: '/^Resource::arn:.*:secretsmanager:.*:secret:bgagent-jira-oauth-\\*$/',
+          regex: '/^Resource::arn:.*:secretsmanager:.*:secret:(bgagent-jira-oauth-|bgagent\\/[^/]+\\/jira\\/)\\*$/',
         }, {
-          regex: '/^Resource::arn:.*:secretsmanager:.*:secret:bgagent-linear-oauth-\\*$/',
+          regex: '/^Resource::arn:.*:secretsmanager:.*:secret:(bgagent-linear-oauth-|bgagent\\/[^/]+\\/linear\\/)\\*$/',
         }, {
           regex: '/^Resource::arn:.*:bedrock-agentcore:.*:token-vault/default/oauth2credentialprovider/bgagent-linear-oauth-\\*$/',
         }, {
@@ -1458,7 +1468,7 @@ export class AgentStack extends Stack {
       ? new EcsAgentCluster(this, 'EcsAgentCluster', {
         ...(ecsTaskSizing !== undefined && { taskSizing: ecsTaskSizing }),
         ...(linearIdentityVault && { linearIdentityVault }),
-        channelOauthSecretPatterns: channelOauthSecretPatterns(features),
+        channelOauthSecretPatterns: channelOauthSecretPatterns(features, deploymentNameOf(this), legacyIntegrationSecretGrants),
         vpc: agentVpc.vpc,
         agentImageAsset: new ecr_assets.DockerImageAsset(this, 'AgentImage', {
           directory: repoRoot,
@@ -1513,7 +1523,7 @@ export class AgentStack extends Stack {
     // the first task.
     const microvmProps = {
       vpc: agentVpc.vpc,
-      channelOauthSecretPatterns: channelOauthSecretPatterns(features),
+      channelOauthSecretPatterns: channelOauthSecretPatterns(features, deploymentNameOf(this), legacyIntegrationSecretGrants),
       // Per-session IAM scoping (#209): the MicroVM execution role is admitted
       // to the same per-task SessionRole the AgentCore runtime and the Fargate
       // task role use, so tenant-data access is tag-scoped on every substrate.
@@ -1824,6 +1834,7 @@ export class AgentStack extends Stack {
     if (features.slack) {
       const slackIntegration = new SlackIntegration(this, 'SlackIntegration', {
         metricsLogGroup,
+        legacySecretGrants: legacyIntegrationSecretGrants,
         api: taskApi.api,
         userPool: taskApi.userPool,
         taskTable: taskTable.table,
@@ -1918,6 +1929,7 @@ export class AgentStack extends Stack {
     // --- Linear integration (inbound webhook + agent-side MCP outbound) ---
     const linearIntegration = this.linearIntegration = features.linear ? new LinearIntegration(this, 'LinearIntegration', {
       metricsLogGroup,
+      legacySecretGrants: legacyIntegrationSecretGrants,
       identityVault: linearIdentityVault,
       api: taskApi.api,
       userPool: taskApi.userPool,
@@ -1948,12 +1960,7 @@ export class AgentStack extends Stack {
         [microvmImageConfigured, 'lambdaMicrovmImageArn', lazyMicrovmImageArn],
       ]),
     }) : undefined;
-    const linearOauthSecretArn = Stack.of(this).formatArn({
-      service: 'secretsmanager',
-      resource: 'secret',
-      arnFormat: ArnFormat.COLON_RESOURCE_NAME,
-      resourceName: 'bgagent-linear-oauth-*',
-    });
+    const linearOauthSecretArns = integrationSecretArns(this, 'linear', legacyIntegrationSecretGrants);
 
     // The orchestration reconciler consumes the TaskTable stream and
     // releases dependency-unblocked children as predecessors reach
@@ -2024,7 +2031,7 @@ export class AgentStack extends Stack {
     if (linearIntegration) {
       orchestrationReconciler.fn.addToRolePolicy(new iam.PolicyStatement({
         actions: ['secretsmanager:GetSecretValue'],
-        resources: [linearOauthSecretArn],
+        resources: linearOauthSecretArns,
       }));
     }
     // Scheduled backstop that recovers orchestrations whose terminal
@@ -2063,7 +2070,7 @@ export class AgentStack extends Stack {
       if (linearIntegration) {
         strandedOrchestrationReconciler.fn.addToRolePolicy(new iam.PolicyStatement({
           actions: ['secretsmanager:GetSecretValue'],
-          resources: [linearOauthSecretArn],
+          resources: linearOauthSecretArns,
         }));
         // The sweep shares the live reconciler's panel refresh + parent settle
         // (refreshPanelAndSettle), which needs a credentials registry to resolve an
@@ -2116,7 +2123,7 @@ export class AgentStack extends Stack {
     for (const role of linearIntegration ? computeRoles : []) {
       role.addToPrincipalPolicy(new iam.PolicyStatement({
         actions: ['secretsmanager:GetSecretValue'],
-        resources: [linearOauthSecretArn],
+        resources: linearOauthSecretArns,
       }));
     }
 
@@ -2134,7 +2141,7 @@ export class AgentStack extends Stack {
       );
       orchestrator.fn.addToRolePolicy(new iam.PolicyStatement({
         actions: ['secretsmanager:GetSecretValue', 'secretsmanager:PutSecretValue'],
-        resources: [linearOauthSecretArn],
+        resources: linearOauthSecretArns,
       }));
     }
 
@@ -2156,7 +2163,7 @@ export class AgentStack extends Stack {
       );
       iterationHeartbeat.fn.addToRolePolicy(new iam.PolicyStatement({
         actions: ['secretsmanager:GetSecretValue'],
-        resources: [linearOauthSecretArn],
+        resources: linearOauthSecretArns,
       }));
     }
 
@@ -2185,6 +2192,7 @@ export class AgentStack extends Stack {
     // --- Jira Cloud integration (inbound webhook + agent-side REST outbound) ---
     const jiraIntegration = features.jira ? new JiraIntegration(this, 'JiraIntegration', {
       metricsLogGroup,
+      legacySecretGrants: legacyIntegrationSecretGrants,
       api: taskApi.api,
       userPool: taskApi.userPool,
       taskTable: taskTable.table,
@@ -2201,12 +2209,7 @@ export class AgentStack extends Stack {
       // task-admission time. Same bucket the orchestrator hydrates from.
       attachmentsBucket: attachmentsBucket.bucket,
     }) : undefined;
-    const jiraOauthSecretArn = Stack.of(this).formatArn({
-      service: 'secretsmanager',
-      resource: 'secret',
-      arnFormat: ArnFormat.COLON_RESOURCE_NAME,
-      resourceName: 'bgagent-jira-oauth-*',
-    });
+    const jiraOauthSecretArns = integrationSecretArns(this, 'jira', legacyIntegrationSecretGrants);
 
     // Add Jira to the channel-neutral heartbeat sweep. Token resolution can
     // refresh an expiring OAuth bundle, so this trusted Lambda needs scoped
@@ -2219,7 +2222,7 @@ export class AgentStack extends Stack {
       );
       iterationHeartbeat.fn.addToRolePolicy(new iam.PolicyStatement({
         actions: ['secretsmanager:GetSecretValue', 'secretsmanager:PutSecretValue'],
-        resources: [jiraOauthSecretArn],
+        resources: jiraOauthSecretArns,
       }));
     }
 
@@ -2240,7 +2243,7 @@ export class AgentStack extends Stack {
       for (const role of computeRoles) {
         role.addToPrincipalPolicy(new iam.PolicyStatement({
           actions: ['secretsmanager:GetSecretValue'],
-          resources: [jiraOauthSecretArn],
+          resources: jiraOauthSecretArns,
         }));
       }
 
@@ -2259,7 +2262,7 @@ export class AgentStack extends Stack {
       );
       orchestrator.fn.addToRolePolicy(new iam.PolicyStatement({
         actions: ['secretsmanager:GetSecretValue', 'secretsmanager:PutSecretValue'],
-        resources: [jiraOauthSecretArn],
+        resources: jiraOauthSecretArns,
       }));
 
       // The reconciler picks the feedback surface from each orchestration's own
@@ -2275,7 +2278,7 @@ export class AgentStack extends Stack {
       );
       orchestrationReconciler.fn.addToRolePolicy(new iam.PolicyStatement({
         actions: ['secretsmanager:GetSecretValue', 'secretsmanager:PutSecretValue'],
-        resources: [jiraOauthSecretArn],
+        resources: jiraOauthSecretArns,
       }));
 
       new CfnOutput(this, 'JiraWebhookSecretArn', {
@@ -2317,12 +2320,7 @@ export class AgentStack extends Stack {
       // workspace tokens. Same scope SlackIntegration uses for its
       // own writers. Omitted with Slack so no bot-token grant remains.
       ...(features.slack && {
-        slackSecretArnPattern: Stack.of(this).formatArn({
-          service: 'secretsmanager',
-          resource: 'secret',
-          resourceName: 'bgagent/slack/*',
-          arnFormat: ArnFormat.COLON_RESOURCE_NAME,
-        }),
+        slackSecretArnPattern: integrationSecretArns(this, 'slack', legacyIntegrationSecretGrants),
       }),
       // Linear dispatcher reads workspace registry rows + per-workspace
       // OAuth-secret JSON. Same scope `bgagent-linear-oauth-*` as the
@@ -2330,7 +2328,7 @@ export class AgentStack extends Stack {
       // the rotated-token write path; the agent runtime gets read-only.
       ...(linearIntegration && {
         linearWorkspaceRegistryTable: linearIntegration.workspaceRegistryTable,
-        linearOauthSecretArnPattern: linearOauthSecretArn,
+        linearOauthSecretArnPattern: linearOauthSecretArns,
       }),
       linearAgentSessionsEnabled,
       // Jira dispatcher posts a deterministic final-status comment with
@@ -2342,7 +2340,7 @@ export class AgentStack extends Stack {
       // synth: keep them wired whenever Jira is deployed.
       ...(jiraIntegration && {
         jiraWorkspaceRegistryTable: jiraIntegration.workspaceRegistryTable,
-        jiraOauthSecretArnPattern: jiraOauthSecretArn,
+        jiraOauthSecretArnPattern: jiraOauthSecretArns,
       }),
     });
 
@@ -2356,6 +2354,7 @@ export class AgentStack extends Stack {
     const githubScreenshot = features.deployPreviewScreenshots
       ? new GitHubScreenshotIntegration(this, 'GitHubScreenshotIntegration', {
         api: taskApi.api,
+        legacySecretGrants: legacyIntegrationSecretGrants,
         githubTokenSecret,
         // When the screenshot lands on a PR linked to a Linear issue
         // (identifier in the PR title/body), also post the screenshot

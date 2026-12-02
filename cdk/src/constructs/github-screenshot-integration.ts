@@ -29,6 +29,7 @@ import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import { NagSuppressions } from 'cdk-nag';
 import { Construct } from 'constructs';
+import { integrationSecretArns } from '../deployment/integration-secrets';
 import { ScreenshotBucket } from './screenshot-bucket';
 import { ComponentUaAspect } from './solution-ua-aspect';
 
@@ -107,6 +108,12 @@ export interface GitHubScreenshotIntegrationProps {
    * @default 'Preview'
    */
   readonly screenshotTargetEnvironment?: string;
+
+  /**
+   * Keep the account-wide legacy credential grants next to the deployment-scoped ones (#1085).
+   * @default true
+   */
+  readonly legacySecretGrants?: boolean;
 }
 
 /**
@@ -168,6 +175,8 @@ export class GitHubScreenshotIntegration extends Construct {
 
   constructor(scope: Construct, id: string, props: GitHubScreenshotIntegrationProps) {
     super(scope, id);
+
+    const legacySecretGrants = props.legacySecretGrants ?? true;
 
     // Solution-attribution component label (#319): every Lambda in this GitHub
     // screenshot integration is part of the webhook ingest surface. One aspect
@@ -312,12 +321,7 @@ export class GitHubScreenshotIntegration extends Construct {
       this.webhookProcessorFn.addToRolePolicy(new iam.PolicyStatement({
         actions: ['secretsmanager:GetSecretValue', 'secretsmanager:PutSecretValue'],
         resources: [
-          Stack.of(this).formatArn({
-            service: 'secretsmanager',
-            resource: 'secret',
-            arnFormat: ArnFormat.COLON_RESOURCE_NAME,
-            resourceName: 'bgagent-linear-oauth-*',
-          }),
+          ...integrationSecretArns(this, 'linear', legacySecretGrants),
         ],
       }));
     }
@@ -329,12 +333,7 @@ export class GitHubScreenshotIntegration extends Construct {
       props.jiraWorkspaceRegistryTable.grantReadData(this.webhookProcessorFn);
       this.webhookProcessorFn.addToRolePolicy(new iam.PolicyStatement({
         actions: ['secretsmanager:GetSecretValue', 'secretsmanager:PutSecretValue'],
-        resources: [Stack.of(this).formatArn({
-          service: 'secretsmanager',
-          resource: 'secret',
-          arnFormat: ArnFormat.COLON_RESOURCE_NAME,
-          resourceName: 'bgagent-jira-oauth-*',
-        })],
+        resources: [...integrationSecretArns(this, 'jira', legacySecretGrants)],
       }));
     }
 

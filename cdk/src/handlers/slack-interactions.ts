@@ -20,7 +20,8 @@
 import { GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import { logger } from './shared/logger';
-import { getSlackSecret, SLACK_SECRET_PREFIX, verifySlackRequest } from './shared/slack-verify';
+import { getSlackBotToken } from './shared/slack-bot-token';
+import { getSlackSecret, verifySlackRequest } from './shared/slack-verify';
 import { makeDocClient } from './shared/ua';
 
 const ddb = makeDocClient();
@@ -163,7 +164,7 @@ async function handleCancelAction(payload: SlackInteractionPayload, actionId: st
     const channelMeta = taskResult.Item.channel_metadata as Record<string, string> | undefined;
     const channelId = payload.channel?.id ?? channelMeta?.slack_channel_id;
     if (channelMeta && channelId) {
-      const botToken = await getSlackSecret(`${SLACK_SECRET_PREFIX}${teamId}`);
+      const botToken = await getSlackBotToken(teamId);
       if (botToken) {
         if (channelMeta.slack_session_msg_ts) {
           await updateSlackMessage(botToken, channelId, channelMeta.slack_session_msg_ts,

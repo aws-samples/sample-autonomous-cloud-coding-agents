@@ -18,7 +18,7 @@
  */
 
 import * as path from 'path';
-import { ArnFormat, Aspects, Duration, RemovalPolicy, Stack } from 'aws-cdk-lib';
+import { Aspects, Duration, RemovalPolicy, Stack } from 'aws-cdk-lib';
 import * as apigw from 'aws-cdk-lib/aws-apigateway';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
@@ -30,6 +30,7 @@ import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import { NagSuppressions } from 'cdk-nag';
 import { Construct } from 'constructs';
+import { integrationSecretArns } from '../deployment/integration-secrets';
 import { LinearIdentityVault } from './linear-identity-vault';
 import { LinearProjectMappingTable } from './linear-project-mapping-table';
 import { LinearUserMappingTable } from './linear-user-mapping-table';
@@ -187,6 +188,12 @@ export interface LinearIntegrationProps {
    * When unset, Lambda creates `/aws/lambda/<function>` as before.
    */
   readonly metricsLogGroup?: logs.ILogGroup;
+
+  /**
+   * Keep the account-wide legacy credential grants next to the deployment-scoped ones (#1085).
+   * @default true
+   */
+  readonly legacySecretGrants?: boolean;
 }
 
 /**
@@ -235,6 +242,8 @@ export class LinearIntegration extends Construct {
 
   constructor(scope: Construct, id: string, props: LinearIntegrationProps) {
     super(scope, id);
+
+    const legacySecretGrants = props.legacySecretGrants ?? true;
 
     // Solution-attribution component label (#319): every Lambda in this Linear
     // integration is part of the webhook ingest surface. One aspect labels
@@ -449,12 +458,7 @@ export class LinearIntegration extends Construct {
     webhookProcessorFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['secretsmanager:GetSecretValue', 'secretsmanager:PutSecretValue'],
       resources: [
-        Stack.of(this).formatArn({
-          service: 'secretsmanager',
-          resource: 'secret',
-          arnFormat: ArnFormat.COLON_RESOURCE_NAME,
-          resourceName: 'bgagent-linear-oauth-*',
-        }),
+        ...integrationSecretArns(this, 'linear', legacySecretGrants),
       ],
     }));
     // RFC #249 Phase 1: grant the vault token data-plane calls when an identity
@@ -542,12 +546,7 @@ export class LinearIntegration extends Construct {
     webhookFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['secretsmanager:GetSecretValue'],
       resources: [
-        Stack.of(this).formatArn({
-          service: 'secretsmanager',
-          resource: 'secret',
-          arnFormat: ArnFormat.COLON_RESOURCE_NAME,
-          resourceName: 'bgagent-linear-oauth-*',
-        }),
+        ...integrationSecretArns(this, 'linear', legacySecretGrants),
       ],
     }));
     webhookProcessorFn.grantInvoke(webhookFn);
@@ -593,12 +592,7 @@ export class LinearIntegration extends Construct {
     removeWorkspaceFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['secretsmanager:DeleteSecret'],
       resources: [
-        Stack.of(this).formatArn({
-          service: 'secretsmanager',
-          resource: 'secret',
-          arnFormat: ArnFormat.COLON_RESOURCE_NAME,
-          resourceName: 'bgagent-linear-oauth-*',
-        }),
+        ...integrationSecretArns(this, 'linear', legacySecretGrants),
       ],
     }));
 

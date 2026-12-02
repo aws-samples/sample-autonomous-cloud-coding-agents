@@ -23,7 +23,7 @@ import { createTaskCore } from './shared/create-task-core';
 import { logger } from './shared/logger';
 import { lookupRepo } from './shared/repo-config';
 import { slackFetch } from './shared/slack-api';
-import { getSlackSecret, SLACK_SECRET_PREFIX } from './shared/slack-verify';
+import { getSlackBotToken } from './shared/slack-bot-token';
 import type { Attachment } from './shared/types';
 import { makeDocClient } from './shared/ua';
 import { MAX_INLINE_ATTACHMENT_SIZE_BYTES, MAX_TOTAL_INLINE_SIZE_BYTES } from './shared/validation';
@@ -414,7 +414,7 @@ async function getBotToken(teamId: string): Promise<string | null> {
     Key: { team_id: teamId },
   }));
   if (!installation.Item || installation.Item.status !== 'active') return null;
-  return getSlackSecret(`${SLACK_SECRET_PREFIX}${teamId}`);
+  return getSlackBotToken(teamId);
 }
 
 /** Slack error codes that definitively mean the bot cannot post in this channel. */

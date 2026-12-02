@@ -91,6 +91,12 @@ export interface ConsoleLinearProps {
   readonly webhookDedupTable: dynamodb.ITable;
   readonly taskTable: dynamodb.ITable;
   readonly identityVault?: LinearIdentityVault;
+  /**
+   * ARN patterns of the Linear OAuth secrets of the deployment (#1085); the platform stack
+   * names them, since this stack's own name is not the deployment's.
+   * @default the account-wide `bgagent-linear-oauth-*`
+   */
+  readonly oauthSecretArns?: readonly string[];
 }
 
 const HANDLERS_DIR = path.join(__dirname, '..', 'handlers');
@@ -344,7 +350,7 @@ export class OperatorConsoleStack extends Stack {
     // resolver writes back the rotated token when it refreshes an expiring one.
     fn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['secretsmanager:GetSecretValue', 'secretsmanager:PutSecretValue'],
-      resources: [Stack.of(this).formatArn({
+      resources: linear.oauthSecretArns ? [...linear.oauthSecretArns] : [Stack.of(this).formatArn({
         service: 'secretsmanager',
         resource: 'secret',
         arnFormat: ArnFormat.COLON_RESOURCE_NAME,

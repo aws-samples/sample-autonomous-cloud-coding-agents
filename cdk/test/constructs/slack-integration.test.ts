@@ -136,11 +136,53 @@ describe('SlackIntegration construct', () => {
             Action: 'secretsmanager:CreateSecret',
             Effect: 'Allow',
             Condition: {
-              StringLike: { 'secretsmanager:Name': 'bgagent/slack/*' },
+              StringLike: {
+                'secretsmanager:Name': ['bgagent/TestStack/slack/*', 'bgagent/slack/*', 'bgagent-claims/slack/*'],
+              },
             },
           }),
         ]),
       },
     });
+  });
+});
+
+describe('SlackIntegration secret grants (#1085)', () => {
+  function build(legacySecretGrants?: boolean): string {
+    const stack = new Stack(new App(), 'abca-a');
+    const api = new apigw.RestApi(stack, 'TestApi');
+    const userPool = new cognito.UserPool(stack, 'TestUserPool');
+    const taskTable = new dynamodb.Table(stack, 'TaskTable', {
+      partitionKey: { name: 'task_id', type: dynamodb.AttributeType.STRING },
+    });
+    const taskEventsTable = new dynamodb.Table(stack, 'TaskEventsTable', {
+      partitionKey: { name: 'task_id', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'event_id', type: dynamodb.AttributeType.STRING },
+      stream: dynamodb.StreamViewType.NEW_IMAGE,
+    });
+    new SlackIntegration(stack, 'SlackIntegration', {
+      api,
+      userPool,
+      taskTable,
+      taskEventsTable,
+      ...(legacySecretGrants === undefined ? {} : { legacySecretGrants }),
+    });
+    return JSON.stringify(Template.fromStack(stack).toJSON());
+  }
+
+  test('bot tokens are readable under the deployment name, and the account-wide name stays by default', () => {
+    const json = build();
+    expect(json).toContain(':secret:bgagent/abca-a/slack/*');
+    expect(json).toContain(':secret:bgagent/slack/*');
+  });
+
+  test('retiring the legacy grants leaves only the deployment name and the claim secrets', () => {
+    const json = build(false);
+    expect(json).toContain(':secret:bgagent/abca-a/slack/*');
+    expect(json).not.toContain(':secret:bgagent/slack/*');
+    expect(json).not.toMatch(/"bgagent\/slack\/\*"/);
+    // The ownership claim stays readable and creatable by the OAuth callback.
+    expect(json).toContain(':secret:bgagent-claims/slack/*');
+    expect(json).toContain('bgagent-claims/slack/*');
   });
 });

@@ -23,7 +23,8 @@ import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import { logger } from './shared/logger';
 import { slackFetch } from './shared/slack-api';
-import { getSlackSecret, SLACK_SECRET_PREFIX, verifySlackRequest } from './shared/slack-verify';
+import { getSlackBotToken, slackBotTokenSecretIds } from './shared/slack-bot-token';
+import { getSlackSecret, verifySlackRequest } from './shared/slack-verify';
 import { makeClient, makeDocClient } from './shared/ua';
 import type { MentionEvent, SlackFileRef } from './slack-command-processor';
 
@@ -227,7 +228,7 @@ async function handleAppMention(
 
   // React with :eyes: immediately so the user knows the bot saw their message.
   if (mentionTs) {
-    const botToken = await getSlackSecret(`${SLACK_SECRET_PREFIX}${teamId}`);
+    const botToken = await getSlackBotToken(teamId);
     if (botToken) {
       await slackFetch(botToken, 'reactions.add', { channel: channelId, timestamp: mentionTs, name: 'eyes' });
     }
@@ -251,7 +252,7 @@ async function handleAppMention(
     });
     // Mirror the no-repo-found failure UX: swap :eyes: to :x: and reply in thread
     // so the user isn't left staring at a stuck :eyes: reaction forever.
-    const botToken = await getSlackSecret(`${SLACK_SECRET_PREFIX}${teamId}`);
+    const botToken = await getSlackBotToken(teamId);
     if (botToken && mentionTs) {
       await slackFetch(botToken, 'reactions.remove', { channel: channelId, timestamp: mentionTs, name: 'eyes' });
       await slackFetch(botToken, 'reactions.add', { channel: channelId, timestamp: mentionTs, name: 'x' });
@@ -291,10 +292,17 @@ async function revokeInstallation(teamId: string): Promise<void> {
   // on retry (the DDB row is already revoked, so the next delivery just re-tries
   // this step).
   try {
-    await sm.send(new DeleteSecretCommand({
-      SecretId: `${SLACK_SECRET_PREFIX}${teamId}`,
-      RecoveryWindowInDays: SECRET_RECOVERY_DAYS,
-    }));
+    // Delete the secret of this deployment. The legacy account-wide name is
+    // tried only when no scoped secret existed, so that a workspace another
+    // deployment still holds under it is left alone (#1085).
+    for (const secretId of slackBotTokenSecretIds(teamId)) {
+      try {
+        await sm.send(new DeleteSecretCommand({ SecretId: secretId, RecoveryWindowInDays: SECRET_RECOVERY_DAYS }));
+        break;
+      } catch (err) {
+        if ((err as Error)?.name !== 'ResourceNotFoundException') throw err;
+      }
+    }
     logger.info('Slack installation revoked', { team_id: teamId });
   } catch (err) {
     logger.warn('Failed to delete Slack bot token secret', {

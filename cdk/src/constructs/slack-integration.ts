@@ -18,7 +18,7 @@
  */
 
 import * as path from 'path';
-import { ArnFormat, Aspects, Duration, RemovalPolicy, Stack } from 'aws-cdk-lib';
+import { Aspects, Duration, RemovalPolicy, Stack } from 'aws-cdk-lib';
 import * as apigw from 'aws-cdk-lib/aws-apigateway';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
@@ -29,6 +29,8 @@ import * as logs from 'aws-cdk-lib/aws-logs';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import { NagSuppressions } from 'cdk-nag';
 import { Construct } from 'constructs';
+import { claimSecretNamePattern, integrationSecretArns, integrationSecretNamePatterns, secretArnForName } from '../deployment/integration-secrets';
+import { deploymentNameOf } from './deployment-name';
 import { SlackChannelMappingTable } from './slack-channel-mapping-table';
 import { SlackInstallationTable } from './slack-installation-table';
 import { SlackUserMappingTable } from './slack-user-mapping-table';
@@ -93,6 +95,14 @@ export interface SlackIntegrationProps {
    * When unset, Lambda creates `/aws/lambda/<function>` as before.
    */
   readonly metricsLogGroup?: logs.ILogGroup;
+
+  /**
+   * Keep the account-wide `bgagent/slack/*` grant next to the deployment-scoped
+   * one (#1085). Connections made before #1085 sit under that name; turn it off
+   * once they are migrated.
+   * @default true
+   */
+  readonly legacySecretGrants?: boolean;
 }
 
 /**
@@ -178,18 +188,17 @@ export class SlackIntegration extends Construct {
       nodeModules: ['pdf-parse'],
     };
 
-    // Secrets Manager ARN prefix for Slack secrets (bgagent/slack/*)
-    const slackSecretArnPrefix = Stack.of(this).formatArn({
-      service: 'secretsmanager',
-      resource: 'secret',
-      resourceName: 'bgagent/slack/*',
-      arnFormat: ArnFormat.COLON_RESOURCE_NAME,
-    });
+    // Bot tokens of this deployment: `bgagent/<deployment>/slack/*`, plus the
+    // account-wide `bgagent/slack/*` of connections made before #1085 while
+    // legacy grants stay (see deployment/integration-secrets.ts).
+    const legacySecretGrants = props.legacySecretGrants ?? true;
+    const slackSecretArns = integrationSecretArns(this, 'slack', legacySecretGrants);
+    const slackSecretNames = integrationSecretNamePatterns(deploymentNameOf(this), 'slack', legacySecretGrants);
 
     // IAM policy for reading Slack secrets from Secrets Manager
     const readSlackSecretsPolicy = new iam.PolicyStatement({
       actions: ['secretsmanager:GetSecretValue'],
-      resources: [slackSecretArnPrefix],
+      resources: slackSecretArns,
     });
 
     // --- Cognito Authorizer (for /slack/link endpoint) ---
@@ -249,17 +258,23 @@ export class SlackIntegration extends Construct {
     this.clientIdSecret.grantRead(oauthCallbackFn);
     this.clientSecret.grantRead(oauthCallbackFn);
     oauthCallbackFn.addToRolePolicy(readSlackSecretsPolicy);
-    // CreateSecret + UpdateSecret for bot tokens
+    // CreateSecret + UpdateSecret for bot tokens, and the ownership claim of a
+    // workspace (#1085): the callback creates the claim and reads it back when
+    // another deployment already holds it.
     oauthCallbackFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['secretsmanager:CreateSecret'],
       resources: ['*'],
       conditions: {
-        StringLike: { 'secretsmanager:Name': 'bgagent/slack/*' },
+        StringLike: { 'secretsmanager:Name': [...slackSecretNames, claimSecretNamePattern('slack')] },
       },
     }));
     oauthCallbackFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['secretsmanager:UpdateSecret', 'secretsmanager:TagResource', 'secretsmanager:RestoreSecret'],
-      resources: [slackSecretArnPrefix],
+      resources: slackSecretArns,
+    }));
+    oauthCallbackFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['secretsmanager:GetSecretValue'],
+      resources: [secretArnForName(this, claimSecretNamePattern('slack'))],
     }));
 
     // --- Slack Events ---
@@ -287,7 +302,7 @@ export class SlackIntegration extends Construct {
     slackEventsFn.addToRolePolicy(readSlackSecretsPolicy);
     slackEventsFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['secretsmanager:DeleteSecret'],
-      resources: [slackSecretArnPrefix],
+      resources: slackSecretArns,
     }));
 
     // --- Slash Command Processor (async worker) ---

@@ -87,7 +87,7 @@ export interface FanOutConsumerProps {
    * as ``Stack.of(this).formatArn({ ..., resourceName:
    * 'bgagent/slack/*' })``. Found in PR #79 review (#2 CRITICAL).
    */
-  readonly slackSecretArnPattern?: string;
+  readonly slackSecretArnPattern?: string | readonly string[];
 
   /**
    * LinearWorkspaceRegistryTable — the Linear dispatcher reads this to
@@ -104,7 +104,7 @@ export interface FanOutConsumerProps {
    * is set; without it the dispatcher would resolve the registry row but
    * fail at the SM GetSecretValue call.
    */
-  readonly linearOauthSecretArnPattern?: string;
+  readonly linearOauthSecretArnPattern?: string | readonly string[];
 
   /**
    * Linear native agent-session channel (ADR-018 Phase 2). When true, sets
@@ -134,7 +134,7 @@ export interface FanOutConsumerProps {
    * Lambda is trusted stack code, same as the orchestrator + webhook
    * processor).
    */
-  readonly jiraOauthSecretArnPattern?: string;
+  readonly jiraOauthSecretArnPattern?: string | readonly string[];
 
   /**
    * Maximum batch size delivered to the Lambda per invocation.
@@ -243,7 +243,7 @@ export class FanOutConsumer extends Construct {
     if (props.slackSecretArnPattern) {
       this.fn.addToRolePolicy(new iam.PolicyStatement({
         actions: ['secretsmanager:GetSecretValue'],
-        resources: [props.slackSecretArnPattern],
+        resources: [props.slackSecretArnPattern].flat(),
       }));
     }
 
@@ -267,7 +267,7 @@ export class FanOutConsumer extends Construct {
         // grants the LinearIntegration's webhook-processor Lambda holds
         // for the same reason.
         actions: ['secretsmanager:GetSecretValue', 'secretsmanager:PutSecretValue'],
-        resources: [props.linearOauthSecretArnPattern],
+        resources: [props.linearOauthSecretArnPattern].flat(),
       }));
     }
 
@@ -294,7 +294,7 @@ export class FanOutConsumer extends Construct {
         // refreshes it in place — same grants the orchestrator + Jira
         // webhook-processor Lambdas hold.
         actions: ['secretsmanager:GetSecretValue', 'secretsmanager:PutSecretValue'],
-        resources: [props.jiraOauthSecretArnPattern],
+        resources: [props.jiraOauthSecretArnPattern].flat(),
       }));
     }
 

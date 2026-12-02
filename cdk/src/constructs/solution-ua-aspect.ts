@@ -139,11 +139,22 @@ export class ComponentUaAspect implements IAspect {
  * wiring, like `SolutionUaAspect`.
  */
 export class DeploymentIdAspect implements IAspect {
-  public constructor(private readonly deploymentId: string) {}
+  /**
+   * @param legacyIntegrationSecrets false once the account-wide integration secret
+   *   names are retired: the handlers then read only the secrets named for this
+   *   deployment (#1085). True leaves the variable unset, as before.
+   */
+  public constructor(
+    private readonly deploymentId: string,
+    private readonly legacyIntegrationSecrets: boolean = true,
+  ) {}
 
   public visit(node: IConstruct): void {
     if (node instanceof lambda.Function) {
       node.addEnvironment(DEPLOYMENT_ID_ENV, this.deploymentId);
+      if (!this.legacyIntegrationSecrets) {
+        node.addEnvironment('ABCA_LEGACY_INTEGRATION_SECRETS', 'false');
+      }
     }
   }
 }

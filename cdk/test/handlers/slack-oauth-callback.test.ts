@@ -199,4 +199,78 @@ describe('slack-oauth-callback handler', () => {
     const restoreCalled = smSend.mock.calls.some(([cmd]) => cmd._type === 'RestoreSecret');
     expect(restoreCalled).toBe(true);
   });
+
+  describe('one owner per workspace (#1085)', () => {
+    const exchange = () => fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: () => Promise.resolve({
+        ok: true,
+        access_token: 'xoxb-owned',
+        team: { id: 'T_own', name: 'Own Team' },
+      }),
+    });
+
+    /** Secrets Manager answers: the claim is created or already exists, with the given owner. */
+    function withClaim(owner: string | null) {
+      smSend.mockImplementation((cmd: { _type: string; input?: { SecretId?: string; Name?: string } }) => {
+        if (cmd._type === 'GetSecretValue') {
+          if (cmd.input?.SecretId === process.env.SLACK_CLIENT_ID_SECRET_ARN) return Promise.resolve({ SecretString: 'client-id-123' });
+          if (cmd.input?.SecretId === process.env.SLACK_CLIENT_SECRET_ARN) return Promise.resolve({ SecretString: 'client-secret-xyz' });
+          if (cmd.input?.SecretId === 'bgagent-claims/slack/T_own') {
+            return Promise.resolve({ SecretString: JSON.stringify({ deployment: owner, region: 'us-east-1', claimed_at: 't' }) });
+          }
+        }
+        if (cmd._type === 'CreateSecret' && cmd.input?.Name === 'bgagent-claims/slack/T_own' && owner !== null) {
+          return Promise.reject(Object.assign(new Error('exists'), { name: 'ResourceExistsException' }));
+        }
+        return Promise.resolve({});
+      });
+    }
+
+    beforeEach(() => {
+      process.env.ABCA_DEPLOYMENT_ID = 'abca-a';
+      process.env.AWS_REGION = 'us-east-1';
+    });
+    afterEach(() => {
+      delete process.env.ABCA_DEPLOYMENT_ID;
+    });
+
+    test('claims the workspace and stores the bot token under this deployment\'s name', async () => {
+      withClaim(null);
+      exchange();
+      ddbSend.mockResolvedValueOnce({});
+      // UpdateSecret misses, so the token secret is created.
+      const base = smSend.getMockImplementation()!;
+      smSend.mockImplementation((cmd: { _type: string; input?: { SecretId?: string } }) =>
+        cmd._type === 'UpdateSecret' ? Promise.reject(new MockResourceNotFoundException()) : base(cmd));
+
+      const result = await handler(makeEvent('code'));
+      expect(result.statusCode).toBe(200);
+      const created = smSend.mock.calls.map(([c]) => c).filter((c) => c._type === 'CreateSecret').map((c) => c.input.Name);
+      expect(created).toEqual(['bgagent-claims/slack/T_own', 'bgagent/abca-a/slack/T_own']);
+      const put = ddbSend.mock.calls.find(([c]) => c._type === 'Put')![0];
+      expect(put.input.Item.bot_token_secret_arn).toBe('bgagent/abca-a/slack/T_own');
+    });
+
+    test('a reconnect by the owner goes through', async () => {
+      withClaim('abca-a');
+      exchange();
+      ddbSend.mockResolvedValueOnce({});
+      const result = await handler(makeEvent('code'));
+      expect(result.statusCode).toBe(200);
+    });
+
+    test('refuses a workspace another deployment owns, before any token is stored', async () => {
+      withClaim('abca-other');
+      exchange();
+      const result = await handler(makeEvent('code'));
+      expect(result.statusCode).toBe(409);
+      expect(result.body).toContain('abca-other');
+      const writes = smSend.mock.calls.map(([c]) => c._type).filter((t) => ['UpdateSecret', 'RestoreSecret'].includes(t));
+      expect(writes).toEqual([]);
+      const tokenCreated = smSend.mock.calls.map(([c]) => c).some((c) => c._type === 'CreateSecret' && String(c.input.Name).startsWith('bgagent/'));
+      expect(tokenCreated).toBe(false);
+      expect(ddbSend).not.toHaveBeenCalled();
+    });
+  });
 });

@@ -30,6 +30,7 @@ import {
 import { buildAppId, DeploymentIdAspect, SolutionUaAspect } from './constructs/solution-ua-aspect';
 import { assertCapabilitiesAvailable } from './deployment/capabilities';
 import { readDeploymentProfile, resolveAccountLoggingOwner, resolveDeploymentFeatures } from './deployment/features';
+import { integrationSecretArns, resolveLegacyIntegrationSecretGrants } from './deployment/integration-secrets';
 import { resolveComputeBackends } from './handlers/shared/compute-backend';
 import { AgentStack } from './stacks/agent';
 import { DEFAULT_CONSOLE_ASSET_DIRECTORY, OperatorConsoleStack } from './stacks/console';
@@ -199,6 +200,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<App> {
         webhookDedupTable: stack.linearIntegration.webhookDedupTable,
         taskTable: stack.taskTable.table,
         identityVault: stack.linearIdentityVault,
+        oauthSecretArns: integrationSecretArns(stack, 'linear', resolveLegacyIntegrationSecretGrants(app.node)),
       } : undefined,
       assetDirectory: options.operatorConsoleAssetDirectory,
       additionalOrigins: devOrigins,
@@ -243,7 +245,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<App> {
       priority: AspectPriority.MUTATING,
     });
     // Name the deployment on every Lambda so its metric lines carry the Deployment dimension.
-    Aspects.of(deploymentStack).add(new DeploymentIdAspect(stackName), { priority: AspectPriority.MUTATING });
+    Aspects.of(deploymentStack).add(
+      new DeploymentIdAspect(stackName, resolveLegacyIntegrationSecretGrants(app.node)),
+      { priority: AspectPriority.MUTATING },
+    );
     Tags.of(deploymentStack).add('compute_type', computeType, { excludeResourceTypes });
     for (const key of githubTagKeys) {
       const value = app.node.tryGetContext(`github:${key}`);

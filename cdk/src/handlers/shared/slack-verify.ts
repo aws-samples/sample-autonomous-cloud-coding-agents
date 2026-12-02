@@ -28,6 +28,9 @@ const sm = makeClient(SecretsManagerClient);
 /** Prefix for Slack-related secrets in Secrets Manager. */
 export const SLACK_SECRET_PREFIX = 'bgagent/slack/';
 
+/** Bot tokens named for their deployment: `bgagent/<deployment>/slack/<team_id>` (#1085). */
+const SCOPED_SLACK_SECRET_NAME = /^bgagent\/[^/]+\/slack\//;
+
 // In-memory secret cache with 5-minute TTL (same pattern as webhook handler).
 const secretCache = new Map<string, { secret: string; expiresAt: number }>();
 const CACHE_TTL_MINUTES = 5;
@@ -75,7 +78,7 @@ export async function getSlackSecret(secretId: string, forceRefresh = false): Pr
     // signing secret and the OAuth credentials are read by ARN), so that a
     // signing secret never looks "not populated yet" to its callers.
     const pendingDeletion = errorName === 'InvalidRequestException'
-      && secretId.startsWith(SLACK_SECRET_PREFIX)
+      && (secretId.startsWith(SLACK_SECRET_PREFIX) || SCOPED_SLACK_SECRET_NAME.test(secretId))
       && String((err as Error).message).includes('marked for deletion');
     if (errorName === 'ResourceNotFoundException' || pendingDeletion) {
       logger.error('Slack secret not found in Secrets Manager', { secret_id: secretId, pending_deletion: pendingDeletion });

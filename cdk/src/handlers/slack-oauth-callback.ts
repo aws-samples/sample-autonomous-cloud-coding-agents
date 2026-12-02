@@ -20,6 +20,8 @@
 import { CreateSecretCommand, RestoreSecretCommand, SecretsManagerClient, UpdateSecretCommand, ResourceNotFoundException, InvalidRequestException } from '@aws-sdk/client-secrets-manager';
 import { PutCommand } from '@aws-sdk/lib-dynamodb';
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
+import { deploymentId } from './shared/deployment-id';
+import { claimConflictMessage, claimIntegration, scopedSecretName } from './shared/integration-ownership';
 import { logger } from './shared/logger';
 import { getSlackSecret, SLACK_SECRET_PREFIX } from './shared/slack-verify';
 import { makeClient, makeDocClient } from './shared/ua';
@@ -96,8 +98,25 @@ export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayPr
     const botToken = tokenResponse.access_token;
     const now = new Date().toISOString();
 
-    // Store the bot token in Secrets Manager.
-    const secretName = `${SLACK_SECRET_PREFIX}${teamId}`;
+    // One deployment owns an installation (#1085). Claim the workspace before
+    // anything is stored: a workspace another deployment of this account and
+    // Region holds is refused here, so its connection is never replaced.
+    const deployment = deploymentId();
+    if (deployment !== undefined) {
+      const claim = await claimIntegration(sm, 'slack', teamId, deployment, process.env.AWS_REGION ?? '');
+      if (claim.status === 'conflict') {
+        logger.warn('Slack install refused: workspace is owned by another deployment', {
+          team_id: teamId,
+          owner: claim.claim.deployment,
+        });
+        return htmlResponse(409, `<h2>Workspace already connected</h2><p>${escapeHtml(claimConflictMessage('slack', teamId, claim.claim))}</p>`);
+      }
+    }
+
+    // Store the bot token in Secrets Manager, under a name scoped to this deployment.
+    const secretName = deployment === undefined
+      ? `${SLACK_SECRET_PREFIX}${teamId}`
+      : scopedSecretName(deployment, 'slack', teamId);
     await upsertSecret(secretName, botToken, teamId);
 
     // Write installation record to DynamoDB.
