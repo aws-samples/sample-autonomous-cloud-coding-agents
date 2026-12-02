@@ -297,7 +297,7 @@ bgagent platform doctor \
   --output <text|json>         Output format (default: text)
 ```
 
-Exits with code 1 when any check fails (warnings are acceptable). It also warns when an integration credential under an account-wide name is readable by two or more deployments of the Region. That check reads secret names and stack outputs only.
+Exits with code 1 when any check fails (warnings are acceptable). It also warns when an integration credential under an account-wide name is readable by two or more deployments of the Region, or by none (that connection no longer works). That check reads secret names and stack outputs only.
 
 ### `bgagent platform integrations`
 
@@ -305,12 +305,12 @@ Show which deployment owns each Slack workspace, Jira site and Linear workspace 
 
 ```
 bgagent platform integrations list [--region <region>] [--output <text|json>]
-bgagent platform integrations handoff <slack|jira|linear> <id> --to <deployment> [--from <owner>]
-bgagent platform integrations release <slack|jira|linear> <id> [--owner <deployment>]
+bgagent platform integrations handoff <slack|jira|linear> <id> --to <deployment> [--from <owner>] [--slug <slug>]
+bgagent platform integrations release <slack|jira|linear> <id> [--owner <deployment>] [--slug <slug>]
 bgagent platform integrations migrate <slack|jira|linear> <id> [--stack-name <owner>]
 ```
 
-`list` reads the ownership claims (`bgagent-claims/*`), which hold no credential. `handoff` changes the claim only while `--from` (default: the configured stack) still owns it, and `--to` must be a live deployment. `release` deletes the claim of an installation so that any deployment can connect it; it refuses a claim another deployment holds, and `--owner` names a retired stack. `migrate` claims the installation, copies its credential to `bgagent/<deployment>/<provider>/<id>` and points the Jira or Linear registry row at the copy. It leaves the legacy secret in place and is safe to repeat. The `<id>` is the Slack team id, the Jira cloud id, or the Linear workspace slug (`list` shows the Linear workspace id that the claim is keyed by).
+`list` reads the ownership claims (`bgagent-claims/*`), which hold no credential. `handoff` changes the claim only while `--from` (default: the configured stack) still owns it, and `--to` must be a live deployment; it reports whether the claim moved, was not owned by `--from`, did not exist, or changed while it was handed over. `release` deletes the claim of an installation so that any deployment can connect it; it refuses a claim another deployment holds, and `--owner` names a retired stack. For a Linear workspace on the identity vault, `--slug` also hands over or releases its `slug=<slug>` claim. `migrate` first checks that the connection belongs to the deployment (an active installation or registry row and an existing credential), then claims the installation, copies its credential to `bgagent/<deployment>/<provider>/<id>` and points the Jira or Linear registry row at the copy. It leaves the legacy secret in place and is safe to repeat. The `<id>` is the Slack team id or the Jira cloud id. For Linear, `handoff` and `release` take the Linear workspace id that the claim is keyed by (`list` shows it), and `migrate` takes the workspace slug.
 
 ### `bgagent repo list`
 

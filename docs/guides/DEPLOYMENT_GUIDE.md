@@ -334,13 +334,15 @@ API Gateway method logging needs a CloudWatch role in the account. When no role 
 - A new deployment in an account and Region where another live ABCA deployment owns the settings defaults to `accountLoggingOwner: false`, says so, and writes it to its profile. Pass `--account-logging-owner true` to take the settings over instead.
 - With no live owner, a new deployment owns them.
 - An existing deployment keeps the value in its profile, or else the value its stack published.
-- Setting an owner to `false` warns you to hand the settings to another deployment first, because the stack then deletes its log group.
+- Setting an owner to `false` warns you to hand the settings to another deployment first, because the stack then deletes its log group. If no other live deployment owns the settings, `setup` refuses to deploy that change: deploy the successor with `--account-logging-owner true` first, or pass `--accept-data-loss` to deploy anyway.
+- When `setup` cannot read the current owners (a denied or failed read, or an owning stack it cannot check) and nothing else decides the value, it stops and asks you to pass `--account-logging-owner true` or `false`. It does not guess, because a wrong guess either takes the settings over or leaves them without an owner.
 
 `bgagent platform doctor` repeats the report as two checks and warns when:
 
 - Bedrock logging points at a log group that does not exist, or at a stack that no longer exists;
 - Bedrock logging is not configured, or points at a log group that no ABCA deployment created;
-- the API Gateway role belongs to a deleted stack (the role is retained, so logging still works), is not an ABCA role, or is not set.
+- the API Gateway role belongs to a deleted stack (the role is retained, so logging still works), is not an ABCA role, or is not set;
+- the owner of the API Gateway role cannot be checked (for example a denied CloudFormation read). The check then says the owner is unknown, not that there is none.
 
 The reads need `bedrock:GetModelInvocationLoggingConfiguration`, `apigateway:GET` on `/account`, `logs:DescribeLogGroups`, and `cloudformation:DescribeStacks` and `DescribeStackResources`. A read that is denied is a warning, not a verdict. The bootstrap policies already allow the first two for the CloudFormation execution role, so no re-bootstrap is needed.
 
@@ -370,6 +372,8 @@ A Slack workspace, a Jira site or a Linear workspace can be connected to one dep
 
 Before a deployment stores anything for an installation, it claims it. The claim is a small Secrets Manager secret, `bgagent-claims/<provider>/<id>`, that holds the name and Region of the owning deployment and no credential. It is created with `CreateSecret`, which fails when the name exists, so two deployments that connect the same workspace at the same moment cannot both win.
 
+Each claim carries the tag `bgagent:deployment=<owner>`. A deployment's Lambda functions can create a claim only with their own name in that tag, and can delete only claims tagged with their own name. They can read any claim, to name the owner in a refusal. The CLI acts with your own AWS credentials, so `handoff` and `release` are limited by your IAM permissions, not by the tag.
+
 | Provider | Claimed by | Claim id |
 |----------|-----------|----------|
 | Slack | the OAuth callback of the deployment's Slack app | team id |
@@ -380,7 +384,7 @@ A claim covers one AWS account and Region, because Secrets Manager is regional. 
 
 ### Where credentials are stored
 
-A new connection stores its credential under `bgagent/<deployment>/<provider>/<id>`. The id is the Slack team id, the Jira cloud id or the Linear workspace slug. Each deployment's IAM grants cover `bgagent/<deployment>/<provider>/*`, including the grants that write back a refreshed Jira or Linear token. A stack name cannot contain `/`, so that pattern never matches the secrets of another deployment.
+A new connection stores its credential under `bgagent/<deployment>/<provider>/<id>`. The id is the Slack team id, the Jira cloud id or the Linear workspace slug. Each deployment's IAM grants cover `bgagent/<deployment>/<provider>/*`, including the grants that write back a refreshed Jira or Linear token. A stack name cannot contain `/`, so that pattern never matches the secrets of another deployment. The stack names `slack` and `webhook` are refused at synth, because `bgagent/slack/...` and `bgagent/webhook/...` are the names of older account-wide secrets.
 
 Connections made before this release sit under the account-wide names `bgagent/slack/<team>`, `bgagent-jira-oauth-<cloudId>` and `bgagent-linear-oauth-<slug>`. Every deployment keeps the grants for those names until you retire them, so an upgrade breaks nothing. The stack output `LegacyIntegrationSecretGrants` shows whether a deployment still holds them.
 
@@ -389,10 +393,12 @@ The claim stops a competing install. It does not take away the old access. While
 ### Commands
 
 - `bgagent platform integrations list` lists the claimed installations of the Region and their owners. It reads the claims only.
-- `bgagent platform integrations handoff <provider> <id> --to <deployment> [--from <owner>]` hands an installation over. It changes the claim only while `--from` still owns it, and `--to` must be a live deployment of the Region. Secrets Manager cannot make the write conditional, so the command reads the claim back and fails if another handoff replaced it in between. Do not run two handoffs of one installation at once. A retired owner can be named with `--from`. Reconnect the installation from the new owner afterwards, so that its credential is stored under that deployment's name.
-- `bgagent platform integrations release <provider> <id> [--owner <deployment>]` deletes the claim of an installation, so that any deployment can connect it. It deletes the claim only, never a credential, and refuses a claim that another deployment holds. Name a retired stack with `--owner`. The Slack uninstall event and `bgagent linear remove-workspace` run the same release for the deployment that handles them. Jira has no removal command, so release a Jira site with this command. A Linear claim is keyed by the Linear workspace id, not the slug. `list` shows it. If a Slack event never arrives, for example because the deployment was already deleted, run this command.
-- `bgagent platform integrations migrate <provider> <id> --stack-name <owner>` moves a connection made before this release. It claims the installation, copies the credential to the deployment's name, and points the Jira or Linear registry row at the copy. It leaves the legacy secret in place and is safe to run again.
-- `bgagent platform doctor` warns when a credential under an account-wide name is readable by two or more deployments of the Region. It reads secret names and stack outputs only, never a secret value.
+- `bgagent platform integrations handoff <provider> <id> --to <deployment> [--from <owner>] [--slug <slug>]` hands an installation over. It changes the claim only while `--from` still owns it, and `--to` must be a live deployment of the Region. Secrets Manager cannot make the write conditional, so each claim holds a random value that the command checks after writing. If the claim changed in between, the command says so and names the current owner; a claim made by another deployment in that moment can be overwritten, so do not run a handoff while the installation is being connected or released elsewhere. For a Linear workspace on the identity vault, pass `--slug` to hand over its slug claim too; without it the command lists the slug claims the same owner still holds. A retired owner can be named with `--from`. Reconnect the installation from the new owner afterwards, so that its credential is stored under that deployment's name.
+- `bgagent platform integrations release <provider> <id> [--owner <deployment>]` deletes the claim of an installation, so that any deployment can connect it. It deletes the claim only, never a credential, and refuses a claim that another deployment holds. For a Linear workspace on the vault, `--slug <slug>` releases its slug claim too. Name a retired stack with `--owner`. The Slack uninstall event and `bgagent linear remove-workspace` run the same release for the deployment that handles them. Jira has no removal command, so release a Jira site with this command. A Linear claim is keyed by the Linear workspace id, not the slug. `list` shows it. If a Slack event never arrives, for example because the deployment was already deleted, run this command.
+- `bgagent platform integrations migrate <provider> <id> --stack-name <owner>` moves a connection made before this release. Here a Linear `<id>` is the workspace slug, not the workspace id that `handoff` and `release` take. The command first checks that the connection belongs to `<owner>`: an active row in its Slack installation table, Jira registry or Linear registry, and a credential under the legacy or the scoped name. Only then does it claim the installation (and, for a Linear workspace on the vault, its slug), copy the credential to the deployment's name, and point the Jira or Linear registry row at the copy. A mistyped id therefore leaves no claim. It leaves the legacy secret in place and is safe to run again.
+- `bgagent platform doctor` warns when a credential under an account-wide name is readable by two or more deployments of the Region, and when such a credential exists but no deployment holds the grants that read it (its connection no longer works). It reads secret names and stack outputs only, never a secret value.
+
+`bgagent linear remove-workspace` reports what happened to the workspace's claims (`released`, `absent`, `not-owner` or `failed`) and prints the `release` command to run after a failure. When the registry row names no secret, it tries the account-wide legacy name only if no other deployment holds the workspace or slug claim, and deletes it with the normal recovery window. A Slack uninstall deletes a bot token under the legacy name only when this deployment owns the workspace.
 
 ### Migrating existing connections
 
