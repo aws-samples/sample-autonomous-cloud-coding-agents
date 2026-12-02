@@ -229,6 +229,14 @@ token cannot attribute work to the human who triggered it; per-user attribution 
 until the unresolved task-user propagation (P6) lands. And the vault does not prevent a provider from
 revoking a grant — it changes who stores and refreshes the token, not whether the vendor kills it.
 
+## Channel credentials belong to one deployment (#1085)
+
+[RFC #1085](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/1085) makes the deployment the isolation boundary inside an AWS account and Region, which narrows the `(surface, workspace)` credential domain above to `(deployment, surface, workspace)`:
+
+- **One owner per installation.** Setup, or the Slack OAuth callback, claims the Slack team, Jira site or Linear workspace in `bgagent-claims/<surface>/<id>` with a create-only `CreateSecret`. The owner may reconnect. Any other deployment is refused before it reads or replaces a credential. Ownership moves only through an explicit handoff.
+- **Names and grants are scoped to the owner.** The Secrets Manager credential of a new connection is `bgagent/<deployment>/<surface>/<id>`, and the read and refresh grants of a deployment cover only `bgagent/<deployment>/<surface>/*`. The account-wide `bgagent/slack/*`, `bgagent-jira-oauth-*` and `bgagent-linear-oauth-*` grants stay during the migration and are retired per deployment with `legacyIntegrationSecretGrants=false`.
+- **The vault is not covered yet.** AgentCore Identity provider names are still per workspace and account-wide (`bgagent-linear-oauth-<slug>`). With `enableLinearIdentityVault`, `bgagent linear setup` registers the provider before it learns the workspace id that the claim is keyed by, so a second deployment can update the owner's provider before it is refused. Scoping provider names to the deployment, or claiming by slug before the registration, is follow-up work.
+
 ## Out of scope (this ADR)
 
 - **The descriptor and resolver implementation code**, and the RFC-249 Phase-0 spike script. This ADR records the decision; the code is follow-up work tracked on #249.

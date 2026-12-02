@@ -360,6 +360,51 @@ If the deployment you retire does not own the settings, nothing needs handing ov
 
 Retiring an owner without these steps leaves Bedrock logging pointing at a deleted log group (no per-task cost data until another deployment takes it over) and an API Gateway role no live deployment manages.
 
+## Integration ownership
+
+A Slack workspace, a Jira site or a Linear workspace can be connected to one deployment of an AWS account and Region. The factories of that deployment share the connection. Before this rule, two deployments in one account could read each other's tokens, and installing a second deployment into a Slack workspace replaced the first one's bot token.
+
+### How a connection is claimed
+
+Before a deployment stores anything for an installation, it claims it. The claim is a small Secrets Manager secret, `bgagent-claims/<provider>/<id>`, that holds the name and Region of the owning deployment and no credential. It is created with `CreateSecret`, which fails when the name exists, so two deployments that connect the same workspace at the same moment cannot both win.
+
+| Provider | Claimed by | Claim id |
+|----------|-----------|----------|
+| Slack | the OAuth callback of the deployment's Slack app | team id |
+| Jira | `bgagent jira setup` | cloud id |
+| Linear | `bgagent linear setup` and `bgagent linear add-workspace` | workspace id |
+
+The owner can reconnect at any time. Any other deployment is refused before it reads or replaces a credential, and the refusal names the owner. One exception remains: with the Linear identity vault (`enableLinearIdentityVault`), setup registers the AgentCore provider, whose name is per workspace slug and shared by the account, before the claim is checked. Do not run `bgagent linear setup` with the vault for a workspace another deployment owns. The Slack callback answers with HTTP 409 and an error page. The CLI exits with an error.
+
+### Where credentials are stored
+
+A new connection stores its credential under `bgagent/<deployment>/<provider>/<id>`. The id is the Slack team id, the Jira cloud id or the Linear workspace slug. Each deployment's IAM grants cover `bgagent/<deployment>/<provider>/*`, including the grants that write back a refreshed Jira or Linear token. A stack name cannot contain `/`, so that pattern never matches the secrets of another deployment.
+
+Connections made before this release sit under the account-wide names `bgagent/slack/<team>`, `bgagent-jira-oauth-<cloudId>` and `bgagent-linear-oauth-<slug>`. Every deployment keeps the grants for those names until you retire them, so an upgrade breaks nothing. The stack output `LegacyIntegrationSecretGrants` shows whether a deployment still holds them.
+
+### Commands
+
+- `bgagent platform integrations list` lists the claimed installations of the Region and their owners. It reads the claims only.
+- `bgagent platform integrations handoff <provider> <id> --to <deployment> [--from <owner>]` hands an installation over. It changes the claim only while `--from` still owns it, and `--to` must be a live deployment of the Region. A retired owner can be named with `--from`. Reconnect the installation from the new owner afterwards, so that its credential is stored under that deployment's name.
+- `bgagent platform integrations migrate <provider> <id> --stack-name <owner>` moves a connection made before this release. It claims the installation, copies the credential to the deployment's name, and points the Jira or Linear registry row at the copy. It leaves the legacy secret in place and is safe to run again.
+- `bgagent platform doctor` warns when a credential under an account-wide name is readable by two or more deployments of the Region. It reads secret names and stack outputs only, never a secret value.
+
+### Migrating existing connections
+
+Move one connection at a time:
+
+1. Run `bgagent platform integrations migrate <provider> <id> --stack-name <owner>`.
+2. Wait a few minutes and run it again. Lambda functions keep the old registry row in their cache for up to a minute, and a Jira or Linear token refresh in that time lands on the legacy secret. The second run copies a newer legacy value over the copy.
+3. Check that the connection still works: for Slack, mention the bot in a mapped channel; for Jira and Linear, start a task from an issue.
+
+When every connection of every deployment in the Region is migrated:
+
+4. Deploy each deployment with `-c legacyIntegrationSecretGrants=false`. The handlers then read only the names of their deployment, and the account-wide grants are removed.
+5. Run `bgagent platform doctor` on each deployment and check that the integration check passes.
+6. Wait until no task started before the migration is still running, because such a task carries the ARN of the legacy secret. Then delete the legacy secrets with `aws secretsmanager delete-secret --secret-id <name>`. They have a recovery window of 30 days by default.
+
+**Rollback:** deploy without `-c legacyIntegrationSecretGrants=false` to restore the account-wide grants. A connection that was migrated keeps working from its copy. To move a Jira or Linear connection back, point its registry row at the legacy secret again with `aws dynamodb update-item`.
+
 ## Bedrock inference geography
 
 The shipped `cdk/cdk.json` sets `bedrockGeoRegion: "global"`, so inference routes to
@@ -611,6 +656,7 @@ In that call, `ModelInvocationLogging` writes the stack's log group and role to 
 
 - **Operator commands use the configured stack.** Without `--stack-name`, `bgagent` operator commands now act on the stack that `bgagent setup` or `bgagent configure --stack-name` saved in `~/.bgagent/config.json`, and only otherwise on `backgroundagent-dev`. They print a note on stderr when that stack has another name. A script that must act on `backgroundagent-dev` whatever the configuration should pass `--stack-name backgroundagent-dev`. To roll back, install the previous CLI. The operator commands section of `cli/README.md` describes the order.
 - **MicroVM roles are named per Region.** The build and connector roles of the Lambda MicroVMs backend are replaced on the next deploy. See [Deployment roles](../design/DEPLOYMENT_ROLES.md).
+- **Integrations have one owner.** A new Slack install and `bgagent jira|linear setup` claim the workspace or site and refuse one that another deployment owns. New connections are stored under `bgagent/<deployment>/<provider>/<id>`. Existing connections keep working under their old names, because every deployment keeps the account-wide grants until you deploy it with `-c legacyIntegrationSecretGrants=false`. To roll back, install the previous version: it reads only the old names, so a connection made by this version must be reconnected. See [Integration ownership](#integration-ownership).
 - **Account-level logging has one owner.** `accountLoggingOwner` defaults to `true`, so an upgrade changes nothing until you set it. To roll back a deployment that you set to `false`, set it to `true` and deploy: the stack creates its log group and role again and takes the account settings back. Lines that Bedrock wrote to another owner's log group stay there. See [Account-level logging](#account-level-logging).
 
 ### Deploys stop once the input guardrail reaches its version quota (#1079)

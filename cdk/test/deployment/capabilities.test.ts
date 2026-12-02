@@ -217,10 +217,14 @@ describe('compute roles read only deployed trackers\' OAuth secrets', () => {
   test('no backend role is granted tracker secrets when both trackers are off', () => {
     expect(minimal).not.toContain('bgagent-linear-oauth-');
     expect(minimal).not.toContain('bgagent-jira-oauth-');
+    // Nor the deployment-scoped names of #1085.
+    expect(minimal).not.toMatch(/bgagent\/[^/"]+\/(linear|jira)\//);
   });
 
   test('enabling Linear grants only the Linear prefix', () => {
     expect(linearOnly).toContain('bgagent-linear-oauth-');
     expect(linearOnly).not.toContain('bgagent-jira-oauth-');
+    expect(linearOnly).toMatch(/bgagent\/[^/"]+\/linear\//);
+    expect(linearOnly).not.toMatch(/bgagent\/[^/"]+\/jira\//);
   });
 });

@@ -297,7 +297,19 @@ bgagent platform doctor \
   --output <text|json>         Output format (default: text)
 ```
 
-Exits with code 1 when any check fails (warnings are acceptable).
+Exits with code 1 when any check fails (warnings are acceptable). It also warns when an integration credential under an account-wide name is readable by two or more deployments of the Region. That check reads secret names and stack outputs only.
+
+### `bgagent platform integrations`
+
+Show which deployment owns each Slack workspace, Jira site and Linear workspace of the Region, hand one over, and move connections made before the ownership rule to the secret name of their deployment. See [Integration ownership](../docs/guides/DEPLOYMENT_GUIDE.md#integration-ownership).
+
+```
+bgagent platform integrations list [--region <region>] [--output <text|json>]
+bgagent platform integrations handoff <slack|jira|linear> <id> --to <deployment> [--from <owner>]
+bgagent platform integrations migrate <slack|jira|linear> <id> [--stack-name <owner>]
+```
+
+`list` reads the ownership claims (`bgagent-claims/*`), which hold no credential. `handoff` changes the claim only while `--from` (default: the configured stack) still owns it, and `--to` must be a live deployment. `migrate` claims the installation, copies its credential to `bgagent/<deployment>/<provider>/<id>` and points the Jira or Linear registry row at the copy. It leaves the legacy secret in place and is safe to repeat. The `<id>` is the Slack team id, the Jira cloud id, or the Linear workspace slug (`list` shows the Linear workspace id that the claim is keyed by).
 
 ### `bgagent repo list`
 

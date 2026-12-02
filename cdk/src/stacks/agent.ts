@@ -2499,7 +2499,7 @@ export class AgentStack extends Stack {
     });
     new CfnOutput(this, 'LegacyIntegrationSecretGrants', {
       value: String(legacyIntegrationSecretGrants),
-      description: 'Whether this deployment can still read the account-wide integration secrets of before #1085 (bgagent/slack/*, bgagent-jira-oauth-*, bgagent-linear-oauth-*)',
+      description: 'Whether this deployment can still read the Slack, Jira and Linear credentials stored under the account-wide names used before #1085',
     });
 
     // Authoritative record of the optional modules in this stack; `bgagent

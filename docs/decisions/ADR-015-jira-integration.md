@@ -2,7 +2,7 @@
 
 **Status:** accepted
 **Date:** 2026-06-08
-**Revised:** 2026-08-05 by [#709](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/709)
+**Revised:** 2026-08-05 by [#709](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/709); 2026-12-02 by [#1085](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/1085)
 
 ## Context
 
@@ -56,6 +56,10 @@ Payloads that do carry `cloudId` can still use the per-tenant copy. For stack-wi
 ### Token refresh ownership
 
 Atlassian **rotates the `refresh_token` on every use**. Only trusted Lambda code (`jira-oauth-resolver.ts`, with `secretsmanager:PutSecretValue`) refreshes tokens and writes the rotated bundle back. The **agent never refreshes** — it has `GetSecretValue` only, so a refresh would consume the stored `refresh_token`, keep the rotated replacement in memory for one task, and leave Secrets Manager holding a dead token (bricking the tenant). The agent uses whatever access token the Lambdas most-recently wrote and fails closed (skips the advisory comment) if that token is already expiring.
+
+### One owning deployment per Jira site (#1085)
+
+A Jira site is connected to one deployment of an AWS account and Region. `bgagent jira setup` claims the site's `cloudId` in `bgagent-claims/jira/<cloudId>` before it stores anything, and refuses a site that another deployment holds. A new connection stores its OAuth bundle as `bgagent/<deployment>/jira/<cloudId>` instead of `bgagent-jira-oauth-<cloudId>`, and the grants of each deployment, including the refresh write-back above, cover `bgagent/<deployment>/jira/*`. Every reader follows the registry row's `oauth_secret_arn`, so a migrated site needs no code path of its own. The account-wide `bgagent-jira-oauth-*` grant stays until the operator retires it with `legacyIntegrationSecretGrants=false`. The [deployment guide](../guides/DEPLOYMENT_GUIDE.md#integration-ownership) describes the claim, the migration and the handoff.
 
 ## Consequences
 
