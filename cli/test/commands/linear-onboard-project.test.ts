@@ -17,6 +17,16 @@
  *  SOFTWARE.
  */
 
+// Ownership of an installation (#1085) has its own tests; here the claim succeeds
+// and an existing connection is found under its legacy name, so the Secrets Manager
+// replies these tests queue stay in order.
+const claimOrRefuseMock = jest.fn(async (..._args: unknown[]) => true);
+jest.mock('../../src/integration-secrets', () => ({
+  ...jest.requireActual('../../src/integration-secrets'),
+  claimOrRefuse: (...args: unknown[]) => claimOrRefuseMock(...args),
+  findExistingSecretId: async (_sm: unknown, candidates: readonly string[]) => candidates[candidates.length - 1],
+}));
+
 // `bgagent linear onboard-project`, run as a command. It writes the project mapping, and the
 // value that matters in that row is the owning workspace: the webhook path checks the project
 // of a delivery against it, and lets a mapping without one through with a warning only.

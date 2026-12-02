@@ -19,6 +19,7 @@
 
 import * as crypto from 'crypto';
 import { CliError } from './errors';
+import { scopedSecretName } from './integration-ownership';
 
 /**
  * Linear OAuth endpoint URLs. Fixed across all workspaces.
@@ -113,9 +114,13 @@ export const LINEAR_OAUTH_SECRET_PREFIX = 'bgagent-linear-oauth-';
  * Build the secret name for a given Linear workspace slug. Matches the
  * naming convention encoded in the runtime's IAM policy resource pattern,
  * so changes here MUST be matched by the IAM resource pattern in CDK.
+ * With a deployment the name is the one scoped to it, `bgagent/<deployment>/linear/<slug>`
+ * (#1085); without, the account-wide legacy name.
  */
-export function linearOauthSecretName(workspaceSlug: string): string {
-  return `${LINEAR_OAUTH_SECRET_PREFIX}${workspaceSlug}`;
+export function linearOauthSecretName(workspaceSlug: string, deployment?: string): string {
+  return deployment === undefined
+    ? `${LINEAR_OAUTH_SECRET_PREFIX}${workspaceSlug}`
+    : scopedSecretName(deployment, 'linear', workspaceSlug);
 }
 
 /**

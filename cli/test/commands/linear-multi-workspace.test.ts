@@ -17,6 +17,16 @@
  *  SOFTWARE.
  */
 
+// Ownership of an installation (#1085) has its own tests; here the claim succeeds
+// and an existing connection is found under its legacy name, so the Secrets Manager
+// replies these tests queue stay in order.
+const claimOrRefuseMock = jest.fn(async (..._args: unknown[]) => true);
+jest.mock('../../src/integration-secrets', () => ({
+  ...jest.requireActual('../../src/integration-secrets'),
+  claimOrRefuse: (...args: unknown[]) => claimOrRefuseMock(...args),
+  findExistingSecretId: async (_sm: unknown, candidates: readonly string[]) => candidates[candidates.length - 1],
+}));
+
 // `add-workspace`, `invite-user`, `update-webhook-secret` and `list-projects` on a stack whose
 // registry already holds a workspace, driven through `parseAsync` with the OAuth flow, Linear
 // and AWS replaced by doubles.
@@ -266,14 +276,17 @@ describe('linear commands on a registry that already holds a workspace', () => {
       expect(puts('registry-table')).toEqual([expect.objectContaining({
         linear_workspace_id: 'org-beta',
         workspace_slug: 'beta',
-        oauth_secret_arn: 'arn:bgagent-linear-oauth-beta',
+        // A new workspace is stored under the name of its deployment (#1085).
+        oauth_secret_arn: 'arn:bgagent/backgroundagent-dev/linear/beta',
         status: 'active',
         webhook_secret_owned: true,
       })]);
+      // The workspace was claimed for this deployment before anything was stored.
+      expect(claimOrRefuseMock).toHaveBeenCalledWith(expect.anything(), 'linear', 'org-beta', 'backgroundagent-dev', expect.any(String));
       // One write, which already carries the secret: no moment at which the row is active
       // and its bundle has no signing secret.
       expect(bundleWrites).toEqual([expect.objectContaining({
-        name: 'bgagent-linear-oauth-beta',
+        name: 'bgagent/backgroundagent-dev/linear/beta',
         workspace_id: 'org-beta',
         access_token: 'tok-beta',
         webhook_signing_secret: 'lin_wh_beta',

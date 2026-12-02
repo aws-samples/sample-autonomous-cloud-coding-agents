@@ -17,6 +17,16 @@
  *  SOFTWARE.
  */
 
+// Ownership of an installation (#1085) has its own tests; here the claim succeeds
+// and an existing connection is found under its legacy name, so the Secrets Manager
+// replies these tests queue stay in order.
+const claimOrRefuseMock = jest.fn(async (..._args: unknown[]) => true);
+jest.mock('../../src/integration-secrets', () => ({
+  ...jest.requireActual('../../src/integration-secrets'),
+  claimOrRefuse: (...args: unknown[]) => claimOrRefuseMock(...args),
+  findExistingSecretId: async (_sm: unknown, candidates: readonly string[]) => candidates[candidates.length - 1],
+}));
+
 // #612 review B2 (issue #611 AC#3): end-to-end `linear setup` regression test
 // for the SECOND-WORKSPACE RE-RUN case. The fail-closed pre-read
 // (`readExistingWebhookSecret`) is unit-tested in linear-oauth.test.ts; this

@@ -19,6 +19,7 @@
 
 import * as crypto from 'crypto';
 import { CliError } from './errors';
+import { scopedSecretName } from './integration-ownership';
 import { describeTokenShape } from './linear-oauth';
 
 /**
@@ -138,9 +139,13 @@ const JIRA_OAUTH_SECRET_PREFIX = 'bgagent-jira-oauth-';
  * Build the secret name for a given Jira cloudId. Matches the naming
  * convention encoded in the runtime's IAM policy resource pattern, so
  * changes here MUST be matched by the IAM resource pattern in CDK.
+ * With a deployment the name is the one scoped to it, `bgagent/<deployment>/jira/<cloudId>`
+ * (#1085); without, the account-wide legacy name.
  */
-export function jiraOauthSecretName(cloudId: string): string {
-  return `${JIRA_OAUTH_SECRET_PREFIX}${cloudId}`;
+export function jiraOauthSecretName(cloudId: string, deployment?: string): string {
+  return deployment === undefined
+    ? `${JIRA_OAUTH_SECRET_PREFIX}${cloudId}`
+    : scopedSecretName(deployment, 'jira', cloudId);
 }
 
 /**

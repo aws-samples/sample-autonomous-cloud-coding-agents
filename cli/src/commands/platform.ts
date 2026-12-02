@@ -17,14 +17,19 @@
  *  SOFTWARE.
  */
 
+import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { Command } from 'commander';
 import { tryLoadConfig } from '../config';
 import { CliError } from '../errors';
+import { migrateIntegration } from '../integration-migrate';
+import { handOffClaim, readClaim } from '../integration-ownership';
+import { listClaims, parseProvider } from '../integration-secrets';
 import { makeLinearRefreshVerifier } from '../linear-auth-health';
 import { resolveOperatorContext, STACK_NAME_HELP } from '../operator-context';
 import { doctorChecksPassed, runPlatformDoctor } from '../platform-doctor';
 import { listDeployments } from '../platform-list';
-import { listStackOutputs, resolveOperatorRegion } from '../stack-outputs';
+import { getStackOutputs, listStackOutputs, resolveOperatorRegion } from '../stack-outputs';
+import { makeClient, makeDocClient } from '../ua';
 
 /** Stack outputs most operators need during setup (shown first in text mode). */
 const HIGHLIGHT_OUTPUT_KEYS = [
@@ -168,5 +173,108 @@ export function makePlatformCommand(): Command {
       }),
   );
 
+  platform.addCommand(makeIntegrationsCommand());
+
   return platform;
+}
+
+/**
+ * `bgagent platform integrations`: which deployment owns each Slack workspace,
+ * Jira site and Linear workspace of the account and Region (#1085), and the
+ * explicit handoff of one to another deployment.
+ */
+function makeIntegrationsCommand(): Command {
+  const integrations = new Command('integrations')
+    .description('Show and hand over which deployment owns each Slack, Jira and Linear installation');
+
+  integrations.addCommand(
+    new Command('list')
+      .description('List the claimed installations of the Region and their owning deployments (reads no credential)')
+      .option('--region <region>', 'AWS region (defaults to configured region or AWS_REGION)')
+      .option('--output <format>', 'Output format: text or json', 'text')
+      .action(async (opts) => {
+        const region = resolveOperatorRegion(opts, tryLoadConfig()?.region);
+        const claims = await listClaims(makeClient(SecretsManagerClient, { region }));
+        if (opts.output === 'json') {
+          console.log(JSON.stringify({ region, installations: claims }, null, 2));
+          return;
+        }
+        if (claims.length === 0) {
+          console.log(`No claimed installations in ${region}.`);
+          return;
+        }
+        console.log(`Installations in ${region}:`);
+        for (const c of claims) {
+          console.log(`  ${c.provider.padEnd('linear'.length)}  ${c.installation_id}  owned by ${c.deployment}${c.claimed_at ? ` since ${c.claimed_at}` : ''}`);
+        }
+      }),
+  );
+
+  integrations.addCommand(
+    new Command('handoff')
+      .description(
+        'Hand an installation over to another deployment of the Region. Only the claim changes: reconnect the '
+        + 'installation from the new owner afterwards (`bgagent slack|jira|linear setup`) so its credential is '
+        + 'stored under that deployment\'s name.',
+      )
+      .argument('<provider>', 'slack, jira or linear')
+      .argument('<installation-id>', 'Slack team id, Jira cloud id or Linear workspace id')
+      .requiredOption('--to <deployment>', 'Stack name of the deployment that takes the installation over')
+      .option('--from <deployment>', 'Stack name of the current owner (default: --stack-name, else the configured stack)')
+      .option('--region <region>', 'AWS region (defaults to configured region or AWS_REGION)')
+      .option('--stack-name <name>', STACK_NAME_HELP)
+      .action(async (providerArg: string, installationId: string, opts) => {
+        const provider = parseProvider(providerArg);
+        const { region, stackName } = resolveOperatorContext(opts);
+        const from: string = opts.from ?? stackName;
+        const to: string = opts.to;
+        if (from === to) throw new CliError(`'${to}' already is the owner named by --from.`);
+        const live = (await listDeployments(region)).map((d) => d.stack_name);
+        if (!live.includes(to)) {
+          throw new CliError(`No deployment '${to}' in ${region}. Run \`bgagent platform list\` for the deployments there.`);
+        }
+        const sm = makeClient(SecretsManagerClient, { region });
+        const moved = await handOffClaim(sm, provider, installationId, from, to, region);
+        if (!moved) {
+          const current = await readClaim(sm, provider, installationId);
+          throw new CliError(current
+            ? `The ${provider} installation '${installationId}' is owned by '${current.deployment}', not '${from}'. Nothing was changed.`
+            : `The ${provider} installation '${installationId}' has no owner yet; connect it from '${to}' instead.`);
+        }
+        console.log(`✓ The ${provider} installation '${installationId}' is now owned by ${to}.`);
+        console.log(`  Reconnect it from ${to} so its credential moves to that deployment's name.`);
+      }),
+  );
+
+  integrations.addCommand(
+    new Command('migrate')
+      .description(
+        'Move a connection made before #1085 to the secret name of this deployment: claim it, copy its '
+        + 'credential to bgagent/<deployment>/<provider>/<id> and point the registry at the copy. Safe to repeat; '
+        + 'the legacy secret is left in place.',
+      )
+      .argument('<provider>', 'slack, jira or linear')
+      .argument('<installation-id>', 'Slack team id, Jira cloud id or Linear workspace slug')
+      .option('--region <region>', 'AWS region (defaults to configured region or AWS_REGION)')
+      .option('--stack-name <name>', STACK_NAME_HELP)
+      .action(async (providerArg: string, installationId: string, opts) => {
+        const provider = parseProvider(providerArg);
+        const { region, stackName } = resolveOperatorContext(opts);
+        const outputKey = provider === 'jira' ? 'JiraWorkspaceRegistryTableName' : 'LinearWorkspaceRegistryTableName';
+        const registryTable = provider === 'slack' ? undefined : (await getStackOutputs(region, stackName, [outputKey]))[outputKey] ?? undefined;
+        const result = await migrateIntegration(
+          makeClient(SecretsManagerClient, { region }),
+          makeDocClient({ region }),
+          { provider, id: installationId, deployment: stackName, region, registryTable },
+        );
+        const copied = { copied: 'copied to', updated: 'refreshed in', current: 'already current in' }[result.copy];
+        console.log(`✓ ${provider} '${installationId}' is claimed by ${stackName}; its credential is ${copied} ${result.scopedSecret}.`);
+        if (result.rowUpdated) console.log('  ✓ The registry row now points at the copy.');
+        console.log(`  The legacy secret ${result.legacySecret} is left in place. Run this command again in a few`);
+        console.log('  minutes to carry over a token refresh that landed there, then see');
+        console.log('  docs/guides/DEPLOYMENT_GUIDE.md#integration-ownership for retiring the legacy grants.');
+      }),
+  );
+
+  return integrations;
 }

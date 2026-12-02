@@ -23,6 +23,7 @@ import {
   DescribeUserPoolClientCommand,
   DescribeUserPoolCommand,
 } from '@aws-sdk/client-cognito-identity-provider';
+import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { ScanCommand } from '@aws-sdk/lib-dynamodb';
 import {
   AccountLoggingState,
@@ -33,6 +34,12 @@ import {
 } from './account-logging';
 import { documentClient } from './dynamo-clients';
 import { isGithubTokenConfigured } from './github-token';
+import {
+  integrationExposure,
+  listLegacyIntegrationSecrets,
+  type DeploymentGrants,
+  type IntegrationExposure,
+} from './integration-exposure';
 import {
   LAMBDA_MICROVM_REMEDY,
   LambdaMicrovmProbeClientFactory,
@@ -45,6 +52,7 @@ import {
   type LinearRefreshVerifier,
 } from './linear-auth-health';
 import { BEDROCK_GEO_PREFIXES } from './model-id';
+import { listDeployments } from './platform-list';
 import { PLATFORM_REPO_DEFAULTS } from './repo-display';
 import { listRepoConfigs, RepoConfigRow } from './repo-lookup';
 import { getStackOutputs } from './stack-outputs';
@@ -121,6 +129,8 @@ export interface RunPlatformDoctorOptions {
   readonly linearVerifyRefresh?: LinearRefreshVerifier;
   /** Reads the account-level logging settings; tests supply a fake, production reads AWS. */
   readonly accountLogging?: (region: string) => Promise<AccountLoggingState>;
+  /** Reads which integration credentials several deployments can read; tests supply a fake. */
+  readonly integrationExposure?: (region: string) => Promise<IntegrationExposure>;
 }
 
 /** Smoke-check deployed platform readiness (operator AWS credentials). */
@@ -185,8 +195,79 @@ export async function runPlatformDoctor(
   checks.push(await checkLinearSecretProvenance(region, linearRegistryTableName));
   checks.push(await checkLinearProjectWorkspaces(region, linearProjectMappingTableName, linearRegistryTableName));
   checks.push(await checkJiraAppIdentity(region, jiraRegistryTableName));
+  checks.push(await checkIntegrationExposure(options.integrationExposure ?? readIntegrationExposure, region, stackName));
 
   return checks;
+}
+
+/** How many secret names a check detail lists before it summarizes the rest. */
+const LISTED_SECRETS = 5;
+
+/** Where the operator reads how to move integration credentials to deployment-scoped names. */
+const INTEGRATION_OWNERSHIP_GUIDE = 'docs/guides/DEPLOYMENT_GUIDE.md#integration-ownership';
+
+/** The legacy credential secrets of the Region and the deployments that still hold the legacy grants. */
+export async function readIntegrationExposure(region: string): Promise<IntegrationExposure> {
+  const sm = makeClient(SecretsManagerClient, { region });
+  const [deployments, secrets] = await Promise.all([listDeployments(region), listLegacyIntegrationSecrets(sm)]);
+  const grants: DeploymentGrants[] = [];
+  for (const deployment of deployments) {
+    const { LegacyIntegrationSecretGrants: output } = await getStackOutputs(
+      region, deployment.stack_name, ['LegacyIntegrationSecretGrants'],
+    );
+    grants.push({ stackName: deployment.stack_name, legacyGrants: output === null ? undefined : output !== 'false' });
+  }
+  return integrationExposure(grants, secrets);
+}
+
+/**
+ * Warn when an integration credential is readable by more than one deployment:
+ * a secret under an account-wide legacy name while two or more deployments of the
+ * Region still hold the legacy grants (#1085). Names only; no secret is read.
+ */
+export async function checkIntegrationExposure(
+  read: (region: string) => Promise<IntegrationExposure>,
+  region: string,
+  stackName: string,
+): Promise<DoctorCheckResult> {
+  const id = 'integration_secret_exposure';
+  const label = 'Integration credentials readable by one deployment';
+  let exposure: IntegrationExposure;
+  try {
+    exposure = await read(region);
+  } catch (err) {
+    return {
+      id,
+      label,
+      status: 'warn',
+      detail: `${err instanceof Error ? err.message : String(err)}. The check did not complete. Re-run with credentials `
+        + 'holding secretsmanager:ListSecrets and cloudformation:ListStacks/DescribeStacks.',
+    };
+  }
+  const { readers, secrets } = exposure;
+  if (secrets.length === 0) {
+    return { id, label, status: 'pass', detail: 'No integration credential uses an account-wide name.' };
+  }
+  const list = secrets.length > LISTED_SECRETS ? `${secrets.slice(0, LISTED_SECRETS).join(', ')} and ${secrets.length - LISTED_SECRETS} more` : secrets.join(', ');
+  if (readers.length < 2) {
+    return {
+      id,
+      label,
+      status: 'pass',
+      detail: `${secrets.length} credential(s) still use an account-wide name (${list}), but only `
+        + `${readers.length === 1 ? `deployment ${readers[0]}` : 'no deployment'} holds the grants that read them. `
+        + `Migrate them before adding a deployment here. See ${INTEGRATION_OWNERSHIP_GUIDE}.`,
+    };
+  }
+  const self = readers.includes(stackName) ? '' : ` This deployment (${stackName}) is not one of them.`;
+  return {
+    id,
+    label,
+    status: 'warn',
+    detail: `${secrets.length} credential(s) use an account-wide name (${list}) and ${readers.length} deployments `
+      + `can read them: ${readers.join(', ')}.${self} Reconnect each one from its owning deployment, then deploy the others `
+      + `with -c legacyIntegrationSecretGrants=false. See ${INTEGRATION_OWNERSHIP_GUIDE}.`,
+  };
 }
 
 /** Where the operator reads how account-level logging is handed from one deployment to another. */

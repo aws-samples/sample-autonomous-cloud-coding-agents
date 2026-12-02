@@ -17,6 +17,16 @@
  *  SOFTWARE.
  */
 
+// Ownership of an installation (#1085) has its own tests; here the claim succeeds
+// and an existing connection is found under its legacy name, so the Secrets Manager
+// replies these tests queue stay in order.
+const claimOrRefuseMock = jest.fn(async (..._args: unknown[]) => true);
+jest.mock('../../src/integration-secrets', () => ({
+  ...jest.requireActual('../../src/integration-secrets'),
+  claimOrRefuse: (...args: unknown[]) => claimOrRefuseMock(...args),
+  findExistingSecretId: async (_sm: unknown, candidates: readonly string[]) => candidates[candidates.length - 1],
+}));
+
 import { ScanCommand } from '@aws-sdk/lib-dynamodb';
 import {
   chooseSetupRedirect,

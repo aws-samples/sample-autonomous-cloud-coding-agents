@@ -2497,6 +2497,10 @@ export class AgentStack extends Stack {
       value: String(accountLoggingOwner),
       description: 'Whether this deployment owns the account-level logging settings of its account and Region: Bedrock model invocation logging and the API Gateway CloudWatch role (#1085)',
     });
+    new CfnOutput(this, 'LegacyIntegrationSecretGrants', {
+      value: String(legacyIntegrationSecretGrants),
+      description: 'Whether this deployment can still read the account-wide integration secrets of before #1085 (bgagent/slack/*, bgagent-jira-oauth-*, bgagent-linear-oauth-*)',
+    });
 
     // Authoritative record of the optional modules in this stack; `bgagent
     // setup` preselects from it so a rerun never proposes an accidental removal.

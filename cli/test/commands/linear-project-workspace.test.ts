@@ -17,6 +17,16 @@
  *  SOFTWARE.
  */
 
+// Ownership of an installation (#1085) has its own tests; here the claim succeeds
+// and an existing connection is found under its legacy name, so the Secrets Manager
+// replies these tests queue stay in order.
+const claimOrRefuseMock = jest.fn(async (..._args: unknown[]) => true);
+jest.mock('../../src/integration-secrets', () => ({
+  ...jest.requireActual('../../src/integration-secrets'),
+  claimOrRefuse: (...args: unknown[]) => claimOrRefuseMock(...args),
+  findExistingSecretId: async (_sm: unknown, candidates: readonly string[]) => candidates[candidates.length - 1],
+}));
+
 // Resolving which workspace owns a Linear project. The mapping table is keyed on the
 // project id alone, so this resolution is what lets a later webhook check a
 // body-supplied `projectId` against the workspace that actually signed the delivery.

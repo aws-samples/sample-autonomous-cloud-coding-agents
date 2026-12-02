@@ -245,6 +245,35 @@ describe('slack-events handler', () => {
     expect(deleteCalled).toBe(true);
   });
 
+  describe('revocation in a deployment (#1085)', () => {
+    afterEach(() => { delete process.env.ABCA_DEPLOYMENT_ID; });
+
+    function revoke(missing: string[]) {
+      process.env.ABCA_DEPLOYMENT_ID = 'abca-a';
+      ddbSend.mockResolvedValueOnce({});
+      smSend.mockImplementation((cmd: { _type: string; input?: { SecretId?: string } }) => {
+        if (cmd._type === 'GetSecretValue') return Promise.resolve({ SecretString: SIGNING_SECRET });
+        if (cmd._type === 'DeleteSecret' && missing.includes(cmd.input?.SecretId ?? '')) {
+          return Promise.reject(Object.assign(new Error('missing'), { name: 'ResourceNotFoundException' }));
+        }
+        return Promise.resolve({});
+      });
+      const body = JSON.stringify({ type: 'event_callback', team_id: 'T_dep', event: { type: 'app_uninstalled' } });
+      return handler(signedEvent(body));
+    }
+    const deleted = () => smSend.mock.calls.filter(([cmd]) => cmd._type === 'DeleteSecret').map(([cmd]) => cmd.input.SecretId);
+
+    test('deletes the deployment\'s own bot token and leaves the legacy name alone', async () => {
+      expect((await revoke([])).statusCode).toBe(200);
+      expect(deleted()).toEqual(['bgagent/abca-a/slack/T_dep']);
+    });
+
+    test('falls back to the legacy name for a workspace connected before #1085', async () => {
+      expect((await revoke(['bgagent/abca-a/slack/T_dep'])).statusCode).toBe(200);
+      expect(deleted()).toEqual(['bgagent/abca-a/slack/T_dep', 'bgagent/slack/T_dep']);
+    });
+  });
+
   test('does not delete bot token if DDB revocation update failed', async () => {
     ddbSend.mockRejectedValueOnce(new Error('ddb throttle'));
     const body = JSON.stringify({

@@ -33,6 +33,7 @@ import { loadConfig } from '../config';
 import { CliError } from '../errors';
 import { requireDeployedFeature } from '../feature-guard';
 import { formatJson } from '../format';
+import { claimOrRefuse, findExistingSecretId, secretIdCandidates } from '../integration-secrets';
 import { generateInviteCode } from '../invite-code';
 import {
   buildAuthorizationUrl,
@@ -63,7 +64,7 @@ import {
   upsertLinearCredentialProvider,
 } from '../linear-vault';
 import { awaitOauthCallback, CALLBACK_URL, openBrowser, randomState } from '../oauth-callback-server';
-import { STACK_NAME_HELP } from '../operator-context';
+import { DEFAULT_STACK_NAME, STACK_NAME_HELP } from '../operator-context';
 import { promptLine, promptSecret } from '../prompt-secret';
 import { findStackOutput } from '../stack-outputs';
 import type { CliConfig } from '../types';
@@ -737,6 +738,21 @@ export function classifyWebhookSecretProvenance(
   return workspaceSecret === stackWideSecret ? 'inherited' : 'own';
 }
 
+/**
+ * The deployment a Linear command acts on and the secret its workspace bundle lives
+ * under (#1085): an existing bundle keeps its name, a legacy one included, until it
+ * is migrated; a new one is named for the deployment.
+ */
+export async function resolveLinearOauthSecretId(
+  sm: SecretsManagerClient,
+  stackName: string | undefined,
+  slug: string,
+): Promise<{ deployment: string; oauthSecretId: string }> {
+  const deployment = stackName ?? DEFAULT_STACK_NAME;
+  const existing = await findExistingSecretId(sm, secretIdCandidates(deployment, 'linear', slug, linearOauthSecretName(slug)));
+  return { deployment, oauthSecretId: existing ?? linearOauthSecretName(slug, deployment) };
+}
+
 /** Outcome of resolving a usable Linear access token for one workspace. */
 export type WorkspaceTokenResult =
   | { readonly kind: 'token'; readonly accessToken: string }
@@ -764,8 +780,11 @@ export async function resolveWorkspaceAccessToken(args: {
 }): Promise<WorkspaceTokenResult> {
   const { slug, sm, ddb, registryTableName, vaultWorkloadName } = args;
 
+  let oauthSecretId = linearOauthSecretName(slug);
   if (ddb && registryTableName) {
     const row = await findWorkspaceRowBySlug(ddb, registryTableName, slug).catch(() => undefined);
+    // The row names the secret, so a workspace migrated to a deployment-scoped name is found too (#1085).
+    if (typeof row?.oauth_secret_arn === 'string' && row.oauth_secret_arn) oauthSecretId = row.oauth_secret_arn;
     const providerName = row?.provider_name as string | undefined;
     if (providerName) {
       const workspaceId = row?.linear_workspace_id as string | undefined;
@@ -783,16 +802,16 @@ export async function resolveWorkspaceAccessToken(args: {
   }
 
   try {
-    const resp = await sm.send(new GetSecretValueCommand({ SecretId: linearOauthSecretName(slug) }));
+    const resp = await sm.send(new GetSecretValueCommand({ SecretId: oauthSecretId }));
     const stored = JSON.parse(resp.SecretString ?? '{}') as { access_token?: string };
     if (!stored.access_token) {
-      return { kind: 'unavailable', reason: `secret ${linearOauthSecretName(slug)} is missing access_token` };
+      return { kind: 'unavailable', reason: `secret ${oauthSecretId} is missing access_token` };
     }
     return { kind: 'token', accessToken: stored.access_token };
   } catch (err) {
     return {
       kind: 'unavailable',
-      reason: `failed to read ${linearOauthSecretName(slug)}: ${err instanceof Error ? err.message : String(err)}`,
+      reason: `failed to read ${oauthSecretId}: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
 }
@@ -1084,11 +1103,14 @@ export function makeLinearCommand(): Command {
         // answer changes the question: with nothing stored there is nothing to keep,
         // so skipping could only leave the workspace unverifiable.
         const sm = makeClient(SecretsManagerClient, { region });
+        // Where this workspace's bundle lives: a connection made before #1085 keeps its
+        // account-wide name until it is migrated; a new one is named for this deployment.
+        const { deployment, oauthSecretId } = await resolveLinearOauthSecretId(sm, stackName, slug);
         let existingWebhookSecret: string | undefined;
         try {
           existingWebhookSecret = await readExistingWebhookSecret(
             async () => {
-              const prior = await sm.send(new GetSecretValueCommand({ SecretId: linearOauthSecretName(slug) }));
+              const prior = await sm.send(new GetSecretValueCommand({ SecretId: oauthSecretId }));
               return prior.SecretString;
             },
             (err) => (err as { name?: string }).name === 'ResourceNotFoundException',
@@ -1102,7 +1124,7 @@ export function makeLinearCommand(): Command {
             + 'this workspace\'s webhook signing secret with the stack-wide value (a 401 on every '
             + 'delivery). Likely an IAM/KMS gap: confirm your CLI principal has '
             + '`secretsmanager:GetSecretValue` (and kms:Decrypt if a CMK) on '
-            + `${linearOauthSecretName(slug)}, or run \`bgagent linear update-webhook-secret ${slug}\` `
+            + `${oauthSecretId}, or run \`bgagent linear update-webhook-secret ${slug}\` `
             + 'after fixing access.',
           );
         }
@@ -1564,6 +1586,9 @@ export function makeLinearCommand(): Command {
           );
         }
 
+        // One deployment owns a workspace (#1085): claim it before anything is stored.
+        await claimOrRefuse(sm, 'linear', identity.organization.id, deployment, region);
+
         // ─── Step 4: Persist token to per-workspace Secrets Manager ───
         process.stdout.write('  → Storing OAuth token...');
         const now = new Date().toISOString();
@@ -1579,7 +1604,7 @@ export function makeLinearCommand(): Command {
             preservedTokens = await readExistingOauthTokens(
               async () => {
                 const prior = await sm.send(
-                  new GetSecretValueCommand({ SecretId: linearOauthSecretName(slug) }),
+                  new GetSecretValueCommand({ SecretId: oauthSecretId }),
                 );
                 return prior.SecretString;
               },
@@ -1621,7 +1646,7 @@ export function makeLinearCommand(): Command {
             + 're-check that the Linear OAuth app permits refresh-token grants.',
           );
         }
-        const secretName = linearOauthSecretName(slug);
+        const secretName = oauthSecretId;
         const oauthSecretArn = await upsertOauthSecret(sm, secretName, stored, slug);
         console.log(` ✓ (${secretName})`);
         // After the progress line closes, not during it.
@@ -1755,6 +1780,7 @@ export function makeLinearCommand(): Command {
         const config = loadConfig();
         const region = opts.region || config.region;
         const stackName = opts.stackName;
+        const deployment = stackName ?? DEFAULT_STACK_NAME;
 
         // ─── Stack outputs ─────────────────────────────────────────────
         // Subset of `setup`'s outputs — webhook secret ARN is intentionally
@@ -1911,6 +1937,9 @@ export function makeLinearCommand(): Command {
           );
         }
 
+        // One deployment owns a workspace (#1085): refuse one another deployment holds.
+        await claimOrRefuse(sm, 'linear', identity.organization.id, deployment, region);
+
         // ─── Refuse re-install of an already-onboarded workspace ───────
         // Different from `setup`, which is intentionally idempotent: the
         // explicit add-workspace verb implies "new workspace", and silently
@@ -1985,7 +2014,7 @@ export function makeLinearCommand(): Command {
         // stack-wide secret here — that's reserved for the FIRST install
         // (back-compat fallback).
         process.stdout.write('  → Storing OAuth token...');
-        const secretName = linearOauthSecretName(slug);
+        const secretName = linearOauthSecretName(slug, deployment);
         const oauthSecretArn = await upsertOauthSecret(
           sm, secretName, { ...stored, webhook_signing_secret: webhookSigningSecret }, slug,
         );
@@ -2080,7 +2109,7 @@ export function makeLinearCommand(): Command {
         const region = opts.region || config.region;
 
         const sm = makeClient(SecretsManagerClient, { region });
-        const secretName = linearOauthSecretName(slug);
+        const { oauthSecretId: secretName } = await resolveLinearOauthSecretId(sm, opts.stackName, slug);
 
         // ─── Read existing bundle ───────────────────────────────────
         let stored: StoredLinearOauthToken;
