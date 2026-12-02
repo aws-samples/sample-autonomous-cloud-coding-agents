@@ -585,6 +585,34 @@ In that call, `ModelInvocationLogging` writes the stack's log group and role to 
 
 **What to do:** nothing for the deploy itself. Move any Logs Insights query, metric filter, subscription filter or saved search that you built on the `/aws/lambda/` group of one of these functions to `/abca/<stack-name>/metrics`. To keep the approval-metrics publisher's earlier lines, export the `ApprovalMetricsPublisherLogs` group (for example to S3) before you deploy. See [Observability: The Deployment dimension](../design/OBSERVABILITY.md#the-deployment-dimension).
 
+**Rollback:** deploying the previous version sends the functions back to their own log groups. It also deletes `/abca/<stack-name>/metrics`, whose removal policy is `DESTROY`, with every line written to it since the upgrade. Export the group first if you need those lines. The metrics that CloudWatch extracted from them stay.
+
+### Metrics name their deployment on upgrade (#1085)
+
+**Affects:** every existing stack, on its first deploy of a version that adds the `Deployment` dimension. It matters most where two deployments share an AWS account and Region, because before this change their `ABCA/*` metrics merged into one series.
+
+**What changes:** each metric line declares every metric twice: once with its old dimensions, and once more with a `Deployment` dimension whose value is the stack name. The old series keep receiving data, so charts and alarms that you built on them keep working. The stack's own dashboard and its alarms (`BudgetAlerts` and `WebhookScreeningFailedAlarm`) now read only the `Deployment` series of their deployment. The new series start empty at the upgrade, so for the first days the dashboard's 30-day numbers cover only the time since then.
+
+**What to do:** move your own charts, alarms and metric math to the `Deployment` series of the deployment they are about, by adding `Deployment=<stack-name>` to their dimensions. Do this before the old format is removed. The maintainers announce that cutoff at least 60 days after a release writes both formats, and the old format is not removed earlier. Until you move them, a chart or alarm on the old series adds up every deployment in the account and Region. See [Observability: The Deployment dimension](../design/OBSERVABILITY.md#the-deployment-dimension).
+
+**Rollback:** deploying the previous version writes the old format only. Its dashboard and alarms read the old series, which never stopped receiving data. Charts and alarms that you moved to the `Deployment` series stop receiving data until you deploy this version again.
+
+### The task dashboard is renamed on upgrade (#1085)
+
+**Affects:** every existing stack, on its first deploy of a version that names the dashboard after its Region.
+
+**What changes:** the dashboard `BackgroundAgent-Tasks-<stack-name>` is replaced by `BackgroundAgent-Tasks-<stack-name>-<region>`. Dashboard names are global to an AWS account, so two stacks with the same name in two Regions wrote to one dashboard before. The deploy deletes the old dashboard and creates the new one. The dashboard gains a row, **Every deployment in this account and Region**, with one series for each deployment that reported in the last 14 days.
+
+**What to do:** update bookmarks and links to the dashboard. If two stacks with the same name run in two Regions, deploy both: each deploy of the old version wrote the shared dashboard, and each deploy of this version creates its own.
+
+**Rollback:** deploying the previous version deletes the new dashboard and creates `BackgroundAgent-Tasks-<stack-name>` again.
+
+### Other changes of the deployment operations release (#1085)
+
+- **Operator commands use the configured stack.** Without `--stack-name`, `bgagent` operator commands now act on the stack that `bgagent setup` or `bgagent configure --stack-name` saved in `~/.bgagent/config.json`, and only otherwise on `backgroundagent-dev`. They print a note on stderr when that stack has another name. A script that must act on `backgroundagent-dev` whatever the configuration should pass `--stack-name backgroundagent-dev`. To roll back, install the previous CLI. The operator commands section of `cli/README.md` describes the order.
+- **MicroVM roles are named per Region.** The build and connector roles of the Lambda MicroVMs backend are replaced on the next deploy. See [Deployment roles](../design/DEPLOYMENT_ROLES.md).
+- **Account-level logging has one owner.** `accountLoggingOwner` defaults to `true`, so an upgrade changes nothing until you set it. To roll back a deployment that you set to `false`, set it to `true` and deploy: the stack creates its log group and role again and takes the account settings back. Lines that Bedrock wrote to another owner's log group stay there. See [Account-level logging](#account-level-logging).
+
 ### Deploys stop once the input guardrail reaches its version quota (#1079)
 
 **Affects:** a stack deployed from a version between [#904](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/904) and the fix of [#1079](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/1079). Nearly every deploy of such a version published a new version of the input guardrail and kept the one before it, also when the guardrail had not changed. Before the first deploy with the fix, count the guardrail's versions with the first two commands under **Resolution**: that deploy publishes one more version, and on a guardrail that is already at its quota it fails and the stack rolls back.

@@ -166,6 +166,7 @@ A CloudWatch dashboard (`BackgroundAgent-Tasks-${stackName}-${region}`) is deplo
 - Duration distribution
 - Build and lint pass rates
 - AgentCore built-in metrics (invocations, errors, latency)
+- Every deployment in this account and Region, the row after the factory scoreboard: tasks finished, verified pull requests and spend on coding tasks per day, with one series for each ABCA deployment that reported in the last 14 days. Each widget is a Metrics Insights query grouped by the `Deployment` dimension, and 14 days is the most such a query reads. The row reads metrics only. It holds no credential of another deployment and writes nothing, and a deployment that predates the dimension is not in it
 - The factory scoreboard, the first row: `ABCA/Factory` metric widgets that cover the last 30 days whatever time range the dashboard shows, for time to verified pull request, time to merged pull request, verified pull requests with no stop for a person, human touchpoints and spend per verified pull request, guardrail stops and blanket approvals, tasks finished per day by outcome, and pull requests merged and closed per day (see [Factory scoreboard](#factory-scoreboard))
 
 The "Task Success Rate (24h)" widget counts what the agent reported at the end of its own run: a task that stopped to ask a question and a pull request on a build that was already failing both count as success, and tasks that were cancelled or that the platform failed are not in it. The factory scoreboard row is the outcome view.

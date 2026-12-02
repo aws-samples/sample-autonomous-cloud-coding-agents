@@ -184,6 +184,62 @@ function factoryScoreboardWidgets(deployment: string): cloudwatch.IWidget[] {
   ];
 }
 
+/** The every-deployment row looks back two weeks: the most that a Metrics Insights query can read. */
+const EVERY_DEPLOYMENT_START = '-P14D';
+
+/**
+ * A Metrics Insights query over the factory metrics of every deployment in the account and
+ * Region, one series per deployment. It reads the `Deployment` twin of a dimension set
+ * (`handlers/shared/deployment-id.ts`), so a deployment that predates the dimension is not in it.
+ */
+function everyDeploymentQuery(metricName: string, dimension: string, where?: string): cloudwatch.MathExpression {
+  const filter = where === undefined ? '' : ` WHERE ${where}`;
+  return new cloudwatch.MathExpression({
+    expression:
+      `SELECT SUM(${metricName}) FROM SCHEMA("${FACTORY_METRIC_NAMESPACE}", ${DEPLOYMENT_DIMENSION}, ${dimension})${filter} `
+      + `GROUP BY ${DEPLOYMENT_DIMENSION}`,
+    usingMetrics: {},
+    // The default label of a grouped series is its deployment. Without a label of its own the
+    // library would label every series with the query text.
+    label: '${LABEL}',
+    period: Duration.days(1),
+  });
+}
+
+/**
+ * The every-deployment row (RFC #1085, section 7): the same numbers for each ABCA deployment
+ * in this account and Region, so one dashboard shows them all. It holds no credential of
+ * another deployment and writes nothing: it reads the metrics that each deployment puts its
+ * name on.
+ */
+function everyDeploymentWidgets(): cloudwatch.IWidget[] {
+  const perDeploymentPerDay = { stacked: true, start: EVERY_DEPLOYMENT_START, width: 8, height: 6 } as const;
+  return [
+    new cloudwatch.TextWidget({
+      markdown: '## Every deployment in this account and Region\n'
+        + 'One series for each ABCA deployment that reported in the last 14 days, whatever time range the dashboard shows. '
+        + 'A deployment shows up once it runs a version that names its deployment on its metrics.',
+      width: 24,
+      height: 2,
+    }),
+    new cloudwatch.GraphWidget({
+      title: 'Tasks finished per day, by deployment',
+      left: [everyDeploymentQuery(FACTORY_METRICS.tasksFinished, FACTORY_DIMENSIONS.outcome)],
+      ...perDeploymentPerDay,
+    }),
+    new cloudwatch.GraphWidget({
+      title: 'Verified pull requests per day, by deployment',
+      left: [everyDeploymentQuery(FACTORY_METRICS.tasksFinished, FACTORY_DIMENSIONS.outcome, `${FACTORY_DIMENSIONS.outcome} = '${VERIFIED_PR}'`)],
+      ...perDeploymentPerDay,
+    }),
+    new cloudwatch.GraphWidget({
+      title: 'Spend on coding tasks per day, by deployment (USD)',
+      left: [everyDeploymentQuery(FACTORY_METRICS.costUsd, FACTORY_DIMENSIONS.work, `${FACTORY_DIMENSIONS.work} = '${FACTORY_WORK.coding}'`)],
+      ...perDeploymentPerDay,
+    }),
+  ];
+}
+
 /**
  * Properties for the TaskDashboard construct.
  */
@@ -236,6 +292,7 @@ export class TaskDashboard extends Construct {
 
     // --- Factory scoreboard: first, as the summary; the rows below are diagnostics ---
     this.dashboard.addWidgets(...factoryScoreboardWidgets(deploymentNameOf(this)));
+    this.dashboard.addWidgets(...everyDeploymentWidgets());
 
     // --- Row 1: Task outcomes ---
     this.dashboard.addWidgets(

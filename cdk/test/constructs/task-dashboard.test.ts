@@ -451,4 +451,74 @@ describe('TaskDashboard construct', () => {
       });
     });
   });
+
+  describe('every-deployment row', () => {
+    const TITLES = [
+      'Tasks finished per day, by deployment',
+      'Verified pull requests per day, by deployment',
+      'Spend on coding tasks per day, by deployment (USD)',
+    ];
+    let template: Template;
+    beforeAll(() => {
+      template = createStack().template;
+    });
+
+    /** The one expression a widget of the row shows. */
+    function queryOf(title: string): Readonly<Record<string, unknown>> {
+      const rows = widgetTitled(template, title).properties.metrics ?? [];
+      expect(rows).toHaveLength(1);
+      return rows[0][0] as Readonly<Record<string, unknown>>;
+    }
+
+    test('comes right after the factory scoreboard row, under its heading', () => {
+      const widgets = widgetsOf(template);
+      const heading = widgets.findIndex((widget) => widget.properties.markdown?.startsWith('## Every deployment in this account and Region'));
+      const lastScoreboard = widgets.findIndex((widget) => widget.properties.title === 'Pull requests merged and closed per day');
+      expect(heading).toBe(lastScoreboard + 1);
+      expect(widgets.slice(heading + 1, heading + 1 + TITLES.length).map((widget) => widget.properties.title)).toEqual(TITLES);
+    });
+
+    test('groups each number by deployment, over the two weeks a Metrics Insights query can read', () => {
+      expect(TITLES.map((title) => queryOf(title).expression)).toEqual([
+        `SELECT SUM(TasksFinished) FROM SCHEMA("${FACTORY_METRIC_NAMESPACE}", Deployment, Outcome) GROUP BY Deployment`,
+        `SELECT SUM(TasksFinished) FROM SCHEMA("${FACTORY_METRIC_NAMESPACE}", Deployment, Outcome) WHERE Outcome = 'verified_pr' GROUP BY Deployment`,
+        `SELECT SUM(CostUsd) FROM SCHEMA("${FACTORY_METRIC_NAMESPACE}", Deployment, Work) WHERE Work = 'coding' GROUP BY Deployment`,
+      ]);
+      for (const title of TITLES) {
+        // The default label: each series takes the name of its deployment.
+        expect(queryOf(title).label).toBe('${LABEL}');
+        expect(queryOf(title).period).toBe(86400);
+        expect(widgetTitled(template, title).properties).toMatchObject({ view: 'timeSeries', stacked: true, start: '-P14D' });
+      }
+    });
+
+    test('reads dimension sets that the metric line of a deployed stack declares', () => {
+      const previous = process.env.ABCA_DEPLOYMENT_ID;
+      process.env.ABCA_DEPLOYMENT_ID = 'backgroundagent-dev-b';
+      try {
+        const facts = taskFacts({
+          task_id: 'task-1',
+          status: TaskStatus.COMPLETED,
+          repo: 'Owner/Repo',
+          resolved_workflow: { id: CODING_WORKFLOW_ID, version: '1.0.0' },
+          created_at: '2026-11-18T10:00:00.000Z',
+          completed_at: '2026-11-18T10:24:00Z',
+          updated_at: '2026-11-18T10:24:00Z',
+          pr_url: 'https://github.com/Owner/Repo/pull/12',
+          build_passed: true,
+          cost_usd: '3.87',
+        })!;
+        const line = JSON.parse(taskMetricLine(facts, {}, 0));
+        const declared = (line._aws.CloudWatchMetrics as { Dimensions: string[][]; Metrics: { Name: string }[] }[])
+          .flatMap((directive) => directive.Dimensions.flatMap((set) =>
+            directive.Metrics.map((metric) => `${metric.Name} ${[...set].sort().join(',')}`)));
+        // SCHEMA matches a metric whose dimensions are exactly those listed.
+        expect(declared).toEqual(expect.arrayContaining(['TasksFinished Deployment,Outcome', 'CostUsd Deployment,Work']));
+        expect(line.Deployment).toBe('backgroundagent-dev-b');
+      } finally {
+        if (previous === undefined) delete process.env.ABCA_DEPLOYMENT_ID;
+        else process.env.ABCA_DEPLOYMENT_ID = previous;
+      }
+    });
+  });
 });
