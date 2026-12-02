@@ -188,6 +188,21 @@ describe('resolveWorkspaceAccessToken', () => {
     expect(result.kind).toBe('unavailable');
   });
 
+  test('a failed registry lookup is unavailable, never a fall back to the legacy secret', async () => {
+    const result = await resolveWorkspaceAccessToken({
+      slug: 'acme',
+      sm: fakeSm({ 'bgagent-linear-oauth-acme': { access_token: 'stale' } }),
+      ddb: { send: async () => { throw new Error('AccessDeniedException'); } } as never,
+      registryTableName: 'LinReg',
+      region: 'us-east-1',
+      vaultWorkloadName: 'wl',
+    });
+    expect(result).toEqual({
+      kind: 'unavailable',
+      reason: "the registry row of 'acme' could not be read (AccessDeniedException)",
+    });
+  });
+
   test('treats a bundle with no access_token as unavailable, not as an empty token', async () => {
     const result = await resolveWorkspaceAccessToken({
       slug: 'acme',

@@ -65,7 +65,7 @@ import {
   upsertLinearCredentialProvider,
 } from '../linear-vault';
 import { awaitOauthCallback, CALLBACK_URL, openBrowser, randomState } from '../oauth-callback-server';
-import { DEFAULT_STACK_NAME, STACK_NAME_HELP } from '../operator-context';
+import { resolveStackName, STACK_NAME_HELP } from '../operator-context';
 import { promptLine, promptSecret } from '../prompt-secret';
 import { findStackOutput } from '../stack-outputs';
 import type { CliConfig } from '../types';
@@ -749,7 +749,7 @@ async function resolveLinearOauthSecretId(
   stackName: string | undefined,
   slug: string,
 ): Promise<{ deployment: string; oauthSecretId: string }> {
-  const deployment = stackName ?? DEFAULT_STACK_NAME;
+  const deployment = resolveStackName(stackName).stackName;
   const existing = await findExistingSecretId(sm, secretIdCandidates(deployment, 'linear', slug, linearOauthSecretName(slug)));
   return { deployment, oauthSecretId: existing ?? linearOauthSecretName(slug, deployment) };
 }
@@ -783,7 +783,14 @@ export async function resolveWorkspaceAccessToken(args: {
 
   let oauthSecretId = linearOauthSecretName(slug);
   if (ddb && registryTableName) {
-    const row = await findWorkspaceRowBySlug(ddb, registryTableName, slug).catch(() => undefined);
+    let row: Record<string, unknown> | undefined;
+    try {
+      row = await findWorkspaceRowBySlug(ddb, registryTableName, slug);
+    } catch (err) {
+      // Falling back to the legacy secret name would read a stale token after a migration.
+      const detail = err instanceof Error ? err.message : String(err);
+      return { kind: 'unavailable', reason: `the registry row of '${slug}' could not be read (${detail})` };
+    }
     // The row names the secret, so a workspace migrated to a deployment-scoped name is found too (#1085).
     if (typeof row?.oauth_secret_arn === 'string' && row.oauth_secret_arn) oauthSecretId = row.oauth_secret_arn;
     const providerName = row?.provider_name as string | undefined;
@@ -1104,6 +1111,8 @@ export function makeLinearCommand(): Command {
         // answer changes the question: with nothing stored there is nothing to keep,
         // so skipping could only leave the workspace unverifiable.
         const sm = makeClient(SecretsManagerClient, { region });
+        // Read only: the existing bundle is read before the claim because the workspace id,
+        // which the claim is keyed by, is unknown until the OAuth consent. Nothing is written here.
         // Where this workspace's bundle lives: a connection made before #1085 keeps its
         // account-wide name until it is migrated; a new one is named for this deployment.
         const { deployment, oauthSecretId } = await resolveLinearOauthSecretId(sm, stackName, slug);
@@ -1786,7 +1795,7 @@ export function makeLinearCommand(): Command {
         const config = loadConfig();
         const region = opts.region || config.region;
         const stackName = opts.stackName;
-        const deployment = stackName ?? DEFAULT_STACK_NAME;
+        const deployment = resolveStackName(stackName).stackName;
 
         // ─── Stack outputs ─────────────────────────────────────────────
         // Subset of `setup`'s outputs — webhook secret ARN is intentionally

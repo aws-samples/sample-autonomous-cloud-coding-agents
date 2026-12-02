@@ -58,7 +58,7 @@ import {
   StoredJiraOauthToken,
 } from '../jira-oauth';
 import { awaitOauthCallback, CALLBACK_URL, openBrowser, randomState } from '../oauth-callback-server';
-import { DEFAULT_STACK_NAME, STACK_NAME_HELP } from '../operator-context';
+import { resolveStackName, STACK_NAME_HELP } from '../operator-context';
 import { promptLine, promptSecret } from '../prompt-secret';
 import { loadActiveRepoConfig } from '../repo-lookup';
 import { findStackOutput } from '../stack-outputs';
@@ -646,7 +646,7 @@ export function makeJiraCommand(): Command {
         };
         // One deployment owns a Jira site (#1085): claim it before anything is stored.
         // A site connected before #1085 keeps its legacy secret until it is migrated.
-        const deployment = stackName ?? DEFAULT_STACK_NAME;
+        const deployment = resolveStackName(stackName).stackName;
         await claimOrRefuse(sm, 'jira', cloudId, deployment, region);
         const secretName = await findExistingSecretId(
           sm, secretIdCandidates(deployment, 'jira', cloudId, jiraOauthSecretName(cloudId)),

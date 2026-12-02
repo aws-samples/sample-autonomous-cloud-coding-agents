@@ -353,12 +353,16 @@ function makeIntegrationsCommand(): Command {
       .action(async (providerArg: string, installationId: string, opts) => {
         const provider = parseProvider(providerArg);
         const { region, stackName } = resolveOperatorContext(opts);
-        const outputKey = provider === 'jira' ? 'JiraWorkspaceRegistryTableName' : 'LinearWorkspaceRegistryTableName';
-        const registryTable = provider === 'slack' ? undefined : (await getStackOutputs(region, stackName, [outputKey]))[outputKey] ?? undefined;
+        const outputKey = { slack: 'SlackInstallationTableName', jira: 'JiraWorkspaceRegistryTableName', linear: 'LinearWorkspaceRegistryTableName' }[provider];
+        const registryTable = (await getStackOutputs(region, stackName, [outputKey]))[outputKey];
+        if (!registryTable) {
+          throw new CliError(`Stack '${stackName}' has no output ${outputKey}; is the ${provider} feature deployed?`);
+        }
+        const common = { deployment: stackName, region, registryTable };
         const result = await migrateIntegration(
           makeClient(SecretsManagerClient, { region }),
           makeDocClient({ region }),
-          { provider, id: installationId, deployment: stackName, region, registryTable },
+          provider === 'linear' ? { ...common, provider, slug: installationId } : { ...common, provider, id: installationId },
         );
         const copied = { copied: 'copied to', updated: 'refreshed in', current: 'already current in' }[result.copy];
         console.log(`✓ ${provider} '${installationId}' is claimed by ${stackName}; its credential is ${copied} ${result.scopedSecret}.`);

@@ -19,13 +19,14 @@
 
 import {
   CreateSecretCommand,
+  DescribeSecretCommand,
   GetSecretValueCommand,
   PutSecretValueCommand,
   type SecretsManagerClient,
 } from '@aws-sdk/client-secrets-manager';
 import { GetCommand, ScanCommand, UpdateCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { CliError } from './errors';
-import { linearSlugClaimId, scopedSecretName, type IntegrationProvider } from './integration-ownership';
+import { linearSlugClaimId, scopedSecretName } from './integration-ownership';
 import { claimOrRefuse } from './integration-secrets';
 import { jiraOauthSecretName } from './jira-oauth';
 import { linearOauthSecretName } from './linear-oauth';
@@ -43,15 +44,17 @@ import { linearOauthSecretName } from './linear-oauth';
  * legacy grants are retired.
  */
 
-export interface MigrationTarget {
-  readonly provider: IntegrationProvider;
-  /** Slack team id, Jira cloud id, or Linear workspace slug. */
-  readonly id: string;
+interface MigrationTargetBase {
   readonly deployment: string;
   readonly region: string;
-  /** Registry table of the provider (Jira and Linear only). */
-  readonly registryTable?: string;
 }
+
+/** Slack, Jira and Linear each need the provider's registry table to find evidence of the connection. */
+export type MigrationTarget = MigrationTargetBase & (
+  | { readonly provider: 'slack'; /** Slack team id. */ readonly id: string; /** SlackInstallationTable name. */ readonly registryTable: string }
+  | { readonly provider: 'jira'; /** Jira cloud id. */ readonly id: string; readonly registryTable: string }
+  | { readonly provider: 'linear'; /** Linear workspace slug. */ readonly slug: string; readonly registryTable: string }
+);
 
 export interface MigrationResult {
   readonly legacySecret: string;
@@ -86,34 +89,66 @@ function expiresAt(value: string | undefined): number {
   }
 }
 
-function legacyName(provider: IntegrationProvider, id: string): string {
-  if (provider === 'slack') return `bgagent/slack/${id}`;
-  return provider === 'jira' ? jiraOauthSecretName(id) : linearOauthSecretName(id);
+/** The id the secret names are built from: team id, cloud id or slug. */
+function secretId(target: MigrationTarget): string {
+  return target.provider === 'linear' ? target.slug : target.id;
 }
 
-/** The installation id a claim is keyed by, and the registry row to repoint. */
-async function registryRow(
-  ddb: DynamoDBDocumentClient,
-  target: MigrationTarget,
-): Promise<{ claimId: string; key: Record<string, string>; row: Record<string, unknown> } | undefined> {
-  if (target.provider === 'slack') return undefined;
+function legacyName(target: MigrationTarget): string {
+  if (target.provider === 'slack') return `bgagent/slack/${target.id}`;
+  return target.provider === 'jira' ? jiraOauthSecretName(target.id) : linearOauthSecretName(target.slug);
+}
+
+interface RegistryEntry {
+  /** The installation id a claim is keyed by. */
+  readonly claimId: string;
+  /** Key of the row to repoint; absent for Slack, whose row is only evidence. */
+  readonly key?: Record<string, string>;
+  readonly row: Record<string, unknown>;
+}
+
+/** The active Linear rows of a slug, following pagination. */
+async function linearRowsBySlug(ddb: DynamoDBDocumentClient, table: string, slug: string): Promise<Array<Record<string, unknown>>> {
+  const rows: Array<Record<string, unknown>> = [];
+  let startKey: Record<string, unknown> | undefined;
+  do {
+    const res = await ddb.send(new ScanCommand({
+      TableName: table,
+      FilterExpression: 'workspace_slug = :s AND #status = :active',
+      ExpressionAttributeNames: { '#status': 'status' },
+      ExpressionAttributeValues: { ':s': slug, ':active': 'active' },
+      ExclusiveStartKey: startKey,
+    }));
+    rows.push(...(res.Items ?? []));
+    startKey = res.LastEvaluatedKey;
+  } while (startKey);
+  return rows;
+}
+
+/** The registry row that is evidence of this connection in this deployment. */
+async function registryRow(ddb: DynamoDBDocumentClient, target: MigrationTarget): Promise<RegistryEntry> {
   if (!target.registryTable) {
     throw new CliError(`The deployment publishes no ${target.provider} registry table; is the ${target.provider} feature deployed?`);
+  }
+  if (target.provider === 'slack') {
+    const res = await ddb.send(new GetCommand({ TableName: target.registryTable, Key: { team_id: target.id }, ConsistentRead: true }));
+    if (!res.Item || res.Item.status !== 'active') {
+      throw new CliError(`No active Slack installation '${target.id}' in ${target.registryTable}. Only a workspace installed through this deployment can be migrated to it.`);
+    }
+    return { claimId: target.id, row: res.Item };
   }
   if (target.provider === 'jira') {
     const res = await ddb.send(new GetCommand({ TableName: target.registryTable, Key: { jira_cloud_id: target.id }, ConsistentRead: true }));
     if (!res.Item) throw new CliError(`No Jira tenant '${target.id}' in ${target.registryTable}.`);
     return { claimId: target.id, key: { jira_cloud_id: target.id }, row: res.Item };
   }
-  const res = await ddb.send(new ScanCommand({
-    TableName: target.registryTable,
-    FilterExpression: 'workspace_slug = :s AND #status = :active',
-    ExpressionAttributeNames: { '#status': 'status' },
-    ExpressionAttributeValues: { ':s': target.id, ':active': 'active' },
-  }));
-  const row = (res.Items ?? [])[0];
+  const rows = await linearRowsBySlug(ddb, target.registryTable, target.slug);
+  if (rows.length > 1) {
+    throw new CliError(`${rows.length} active Linear rows in ${target.registryTable} carry the slug '${target.slug}'. Resolve the duplicates before migrating.`);
+  }
+  const row = rows[0];
   const workspaceId = row?.linear_workspace_id;
-  if (!row || typeof workspaceId !== 'string') throw new CliError(`No active Linear workspace '${target.id}' in ${target.registryTable}.`);
+  if (!row || typeof workspaceId !== 'string') throw new CliError(`No active Linear workspace '${target.slug}' in ${target.registryTable}.`);
   return { claimId: workspaceId, key: { linear_workspace_id: workspaceId }, row };
 }
 
@@ -122,51 +157,55 @@ export async function migrateIntegration(
   ddb: DynamoDBDocumentClient,
   target: MigrationTarget,
 ): Promise<MigrationResult> {
-  const legacySecret = legacyName(target.provider, target.id);
-  const scopedSecret = scopedSecretName(target.deployment, target.provider, target.id);
+  const id = secretId(target);
+  const legacySecret = legacyName(target);
+  const scopedSecret = scopedSecretName(target.deployment, target.provider, id);
   const registry = await registryRow(ddb, target);
 
-  // Claim first: an installation another deployment owns is refused before anything is written.
-  await claimOrRefuse(sm, target.provider, registry?.claimId ?? target.id, target.deployment, target.region);
-  // A Linear workspace is also claimed by its slug, which names its Identity vault provider.
-  if (target.provider === 'linear') {
-    await claimOrRefuse(sm, 'linear', linearSlugClaimId(target.id), target.deployment, target.region);
-  }
-
+  // Check what there is to copy before claiming, so a typo leaves no orphan claim.
   const legacyValue = await readValue(sm, legacySecret);
-  const scopedValue = await readValue(sm, scopedSecret);
+  let scopedValue = await readValue(sm, scopedSecret);
   if (legacyValue === undefined && scopedValue === undefined) {
     throw new CliError(`Neither '${scopedSecret}' nor '${legacySecret}' exists. Connect the installation with setup instead.`);
   }
 
+  // An installation another deployment owns is refused before any secret is written.
+  await claimOrRefuse(sm, target.provider, registry.claimId, target.deployment, target.region);
+  // A Linear workspace on the Identity vault (its row names a provider) is also claimed by its slug,
+  // which names the vault provider.
+  if (target.provider === 'linear' && registry.row.provider_name) {
+    await claimOrRefuse(sm, 'linear', linearSlugClaimId(target.slug), target.deployment, target.region);
+  }
+
   let copy: MigrationResult['copy'] = 'current';
-  let scopedArn: string | undefined;
   if (scopedValue === undefined) {
-    const created = await sm.send(new CreateSecretCommand({
-      Name: scopedSecret,
-      SecretString: legacyValue,
-      Description: `${target.provider} credential of ${target.id}, owned by ${target.deployment}`,
-    }));
-    scopedArn = created.ARN;
-    copy = 'copied';
-  } else if (legacyValue !== undefined && legacyValue !== scopedValue
+    try {
+      await sm.send(new CreateSecretCommand({
+        Name: scopedSecret,
+        SecretString: legacyValue,
+        Description: `${target.provider} credential of ${id}, owned by ${target.deployment}`,
+      }));
+      copy = 'copied';
+    } catch (err) {
+      if (!isNamed(err, 'ResourceExistsException')) throw err;
+      // Created by a concurrent run: compare against it like any existing copy.
+      scopedValue = await readValue(sm, scopedSecret);
+    }
+  }
+  if (scopedValue !== undefined && legacyValue !== undefined && legacyValue !== scopedValue
     && target.provider !== 'slack' && expiresAt(legacyValue) > expiresAt(scopedValue)) {
     // A token refresh landed on the legacy secret after the copy: carry it over,
     // or the copy would hold a refresh token the provider has already rotated away.
-    const put = await sm.send(new PutSecretValueCommand({ SecretId: scopedSecret, SecretString: legacyValue }));
-    scopedArn = put.ARN;
+    await sm.send(new PutSecretValueCommand({ SecretId: scopedSecret, SecretString: legacyValue }));
     copy = 'updated';
   }
 
   let rowUpdated = false;
-  if (registry) {
+  if (registry.key) {
     const pointer = registry.row.oauth_secret_arn;
     const pointsAtScoped = typeof pointer === 'string' && (pointer === scopedSecret || pointer.includes(`:secret:${scopedSecret}-`));
     if (!pointsAtScoped) {
-      const arn = scopedArn ?? (await sm.send(new PutSecretValueCommand({
-        SecretId: scopedSecret,
-        SecretString: scopedValue ?? legacyValue,
-      }))).ARN ?? scopedSecret;
+      const described = await sm.send(new DescribeSecretCommand({ SecretId: scopedSecret }));
       await ddb.send(new UpdateCommand({
         TableName: target.registryTable,
         Key: registry.key,
@@ -174,7 +213,7 @@ export async function migrateIntegration(
         // Only from the pointer read above: a concurrent change is not overwritten.
         ConditionExpression: pointer === undefined ? 'attribute_not_exists(oauth_secret_arn)' : 'oauth_secret_arn = :prior',
         ExpressionAttributeValues: {
-          ':scoped': arn,
+          ':scoped': described.ARN ?? scopedSecret,
           ':now': new Date().toISOString(),
           ...(pointer === undefined ? {} : { ':prior': pointer }),
         },
