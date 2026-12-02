@@ -960,6 +960,7 @@ describe('linear-remove-workspace handler without its registry table configured'
 
 describe('linear-remove-workspace in a deployment (#1085)', () => {
   const CLAIM = 'bgagent-claims/linear/ws-uuid-1';
+  const SLUG_CLAIM = 'bgagent-claims/linear/slug=acme';
 
   beforeEach(() => {
     ddbSend.mockReset();
@@ -971,10 +972,10 @@ describe('linear-remove-workspace in a deployment (#1085)', () => {
   const claimOwnedBy = (owner: string) => JSON.stringify({ deployment: owner, region: 'us-east-1', claimed_at: 't' });
   const deletedIds = () => smSend.mock.calls.filter(([c]) => c._type === 'DeleteSecret').map(([c]) => c.input.SecretId);
 
-  test('releases the workspace claim of this deployment after the secret is gone', async () => {
+  test('releases the workspace and slug claims of this deployment after the secret is gone', async () => {
     routeDdb();
     smSend.mockImplementation((c: { _type: string; input: { SecretId?: string } }) => (
-      c._type === 'GetSecretValue' && c.input.SecretId === CLAIM
+      c._type === 'GetSecretValue' && (c.input.SecretId === CLAIM || c.input.SecretId === SLUG_CLAIM)
         ? Promise.resolve({ SecretString: claimOwnedBy('abca-a') })
         : Promise.resolve({})
     ));
@@ -983,7 +984,20 @@ describe('linear-remove-workspace in a deployment (#1085)', () => {
     expect(deletedIds()).toEqual([
       'arn:aws:secretsmanager:us-east-1:123:secret:bgagent-linear-oauth-acme-AbCd',
       CLAIM,
+      SLUG_CLAIM,
     ]);
+  });
+
+  test('a workspace without a slug claim (no Identity vault) is removed as before', async () => {
+    routeDdb();
+    smSend.mockImplementation((c: { _type: string; input: { SecretId?: string } }) => {
+      if (c._type !== 'GetSecretValue') return Promise.resolve({});
+      if (c.input.SecretId === CLAIM) return Promise.resolve({ SecretString: claimOwnedBy('abca-a') });
+      return Promise.reject(Object.assign(new Error('missing'), { name: 'ResourceNotFoundException' }));
+    });
+    expect((await handler(makeEvent({ slug: 'acme', userId: ADMIN }))).statusCode).toBe(200);
+    expect(deletedIds()).toContain(CLAIM);
+    expect(deletedIds()).not.toContain(SLUG_CLAIM);
   });
 
   test('leaves a claim another deployment holds', async () => {

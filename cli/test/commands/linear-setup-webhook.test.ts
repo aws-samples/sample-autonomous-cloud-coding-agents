@@ -47,6 +47,7 @@ import {
 import { PutCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
 import { makeLinearCommand } from '../../src/commands/linear';
 import * as configMod from '../../src/config';
+import { CliError } from '../../src/errors';
 import { savePendingConsent, takePendingConsent } from '../../src/linear-pending-consent';
 
 // ─── Mocks: external I/O the setup wizard touches before the secret logic ───
@@ -883,6 +884,51 @@ describe('linear setup — second-workspace re-run preserves the per-workspace w
 
       expect(beginVaultConsentMock).toHaveBeenCalledTimes(1);
       expect(writes()).toEqual(expect.arrayContaining(['PutSecretValueCommand', 'PutCommand']));
+    });
+
+    describe('the slug claim on the Identity vault path (#1085)', () => {
+      afterEach(() => {
+        claimOrRefuseMock.mockImplementation(async () => true);
+      });
+
+      test('claims the slug before the vault provider is registered', async () => {
+        deployConsentPage();
+        upsertLinearCredentialProviderMock.mockResolvedValue({
+          providerName: 'bgagent-linear-oauth-demo', callbackUrl: 'https://callback.example.test/', created: false,
+        });
+        beginVaultConsentMock.mockResolvedValue({ kind: 'already-consented', poll: async () => 'vault-token' });
+        stubSecrets(priorWorkspaceBundle());
+        stubRegistry(() => Promise.resolve({ Items: [] }));
+        authorize({ id: 'org-demo', urlKey: 'demo' });
+        claimOrRefuseMock.mockClear();
+
+        await runSetup('');
+
+        const slugClaim = claimOrRefuseMock.mock.calls.findIndex((call) => call[2] === 'slug=demo');
+        expect(slugClaim).toBeGreaterThanOrEqual(0);
+        expect(claimOrRefuseMock.mock.calls[slugClaim]).toEqual([expect.anything(), 'linear', 'slug=demo', 'backgroundagent-dev', 'us-west-2']);
+        expect(claimOrRefuseMock.mock.invocationCallOrder[slugClaim])
+          .toBeLessThan(upsertLinearCredentialProviderMock.mock.invocationCallOrder[0]);
+        // The workspace-id claim still follows the consent.
+        expect(claimOrRefuseMock.mock.calls.some((call) => call[2] === 'org-demo')).toBe(true);
+      });
+
+      test('a slug another deployment holds is refused before the provider or any secret is touched', async () => {
+        deployConsentPage();
+        stubSecrets(priorWorkspaceBundle());
+        stubRegistry(() => Promise.resolve({ Items: [] }));
+        authorize({ id: 'org-demo', urlKey: 'demo' });
+        claimOrRefuseMock.mockImplementation(async (...args: unknown[]) => {
+          if (args[2] === 'slug=demo') throw new CliError("The linear installation 'slug=demo' is already connected to deployment 'abca-other'.");
+          return true;
+        });
+
+        await expect(runSetup('')).rejects.toThrow(/abca-other/);
+
+        expect(upsertLinearCredentialProviderMock).not.toHaveBeenCalled();
+        expect(beginVaultConsentMock).not.toHaveBeenCalled();
+        expect(writes()).toEqual([]);
+      });
     });
   });
 });

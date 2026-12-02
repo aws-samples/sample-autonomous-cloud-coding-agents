@@ -60,6 +60,17 @@ export type ClaimResult =
   | { readonly status: 'claimed' | 'owned'; readonly claim: IntegrationClaim }
   | { readonly status: 'conflict'; readonly claim: IntegrationClaim };
 
+/**
+ * Claim id of a Linear workspace by its slug (#1085). A Linear workspace is claimed
+ * by its workspace id, which is known only after the OAuth consent. With the
+ * Identity vault, setup registers the AgentCore provider, whose name is per slug and
+ * shared by the account, before that consent, so it claims the slug first. `=`
+ * cannot appear in a slug or a workspace id, so the two kinds of id never collide.
+ */
+export function linearSlugClaimId(slug: string): string {
+  return `slug=${slug}`;
+}
+
 /** Name of the claim secret of an installation. */
 export function claimSecretName(provider: IntegrationProvider, installationId: string): string {
   assertSafeSegment('installation id', installationId);

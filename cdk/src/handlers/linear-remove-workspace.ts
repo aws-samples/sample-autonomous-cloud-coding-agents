@@ -23,7 +23,7 @@ import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import { ulid } from 'ulid';
 import { deploymentId } from './shared/deployment-id';
 import { extractUserId } from './shared/gateway';
-import { releaseClaim, scopedSecretName } from './shared/integration-ownership';
+import { linearSlugClaimId, releaseClaim, scopedSecretName } from './shared/integration-ownership';
 import type { LinearRevocationReason } from './shared/linear-oauth-resolver';
 import { logger } from './shared/logger';
 import { ErrorCode, errorResponse, successResponse } from './shared/response';
@@ -503,7 +503,11 @@ export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayPr
     if (deployment !== undefined) {
       try {
         const released = await releaseClaim(sm, 'linear', linearWorkspaceId, deployment);
-        logger.info('Linear installation claim', { request_id: requestId, linear_workspace_id: linearWorkspaceId, result: released });
+        // Setup with the Identity vault also claims the slug before consent.
+        const releasedSlug = await releaseClaim(sm, 'linear', linearSlugClaimId(slug), deployment);
+        logger.info('Linear installation claim', {
+          request_id: requestId, linear_workspace_id: linearWorkspaceId, result: released, slug_result: releasedSlug,
+        });
       } catch (releaseErr) {
         logger.warn('Failed to release the Linear installation claim', {
           request_id: requestId,

@@ -25,7 +25,7 @@ import {
 } from '@aws-sdk/client-secrets-manager';
 import { GetCommand, ScanCommand, UpdateCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { CliError } from './errors';
-import { scopedSecretName, type IntegrationProvider } from './integration-ownership';
+import { linearSlugClaimId, scopedSecretName, type IntegrationProvider } from './integration-ownership';
 import { claimOrRefuse } from './integration-secrets';
 import { jiraOauthSecretName } from './jira-oauth';
 import { linearOauthSecretName } from './linear-oauth';
@@ -128,6 +128,10 @@ export async function migrateIntegration(
 
   // Claim first: an installation another deployment owns is refused before anything is written.
   await claimOrRefuse(sm, target.provider, registry?.claimId ?? target.id, target.deployment, target.region);
+  // A Linear workspace is also claimed by its slug, which names its Identity vault provider.
+  if (target.provider === 'linear') {
+    await claimOrRefuse(sm, 'linear', linearSlugClaimId(target.id), target.deployment, target.region);
+  }
 
   const legacyValue = await readValue(sm, legacySecret);
   const scopedValue = await readValue(sm, scopedSecret);

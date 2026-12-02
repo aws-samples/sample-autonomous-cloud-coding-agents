@@ -124,6 +124,8 @@ describe('migrateIntegration', () => {
     );
     await migrateIntegration(f.sm, f.ddb, { provider: 'linear', id: 'acme', deployment: 'abca-a', region: 'us-east-1', registryTable: 'LinReg' });
     expect(claimOf(f.store, 'bgagent-claims/linear/org1')).toBe('abca-a');
+    // The slug, which names the Identity vault provider, is claimed too.
+    expect(claimOf(f.store, 'bgagent-claims/linear/slug=acme')).toBe('abca-a');
     expect(f.store.has('bgagent/abca-a/linear/acme')).toBe(true);
     expect(f.updates[0].Key).toEqual({ linear_workspace_id: 'org1' });
   });

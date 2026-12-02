@@ -33,6 +33,7 @@ import { loadConfig } from '../config';
 import { CliError } from '../errors';
 import { requireDeployedFeature } from '../feature-guard';
 import { formatJson } from '../format';
+import { linearSlugClaimId } from '../integration-ownership';
 import { claimOrRefuse, findExistingSecretId, secretIdCandidates } from '../integration-secrets';
 import { generateInviteCode } from '../invite-code';
 import {
@@ -1277,6 +1278,11 @@ export function makeLinearCommand(): Command {
         let vaultAccessToken: string | undefined;
         if (useVault) {
           let provider: { providerName: string; callbackUrl: string; created: boolean } | undefined;
+          // The provider is named for the slug and shared by the account, and the
+          // workspace id is not known until after consent (#1085). Claim the slug
+          // first, so that a workspace another deployment owns is refused before its
+          // provider can be updated with this deployment's OAuth app.
+          await claimOrRefuse(sm, 'linear', linearSlugClaimId(slug), deployment, region);
           try {
             process.stdout.write('  → Registering the Linear app with the Identity vault...');
             provider = await upsertLinearCredentialProvider({
