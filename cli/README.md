@@ -255,6 +255,39 @@ bgagent platform outputs \
   --output <text|json>         Output format (default: text)
 ```
 
+### `bgagent platform list`
+
+List the ABCA deployments in a Region, so you can see what `--stack-name` can name. It is read-only: it calls CloudFormation `ListStacks` only and writes nothing.
+
+```
+bgagent platform list \
+  --region <region>            AWS region (defaults to configured region or AWS_REGION)
+  --output <text|json>         Output format (default: text)
+```
+
+A stack is a deployment when it is live (not deleted), is not a nested stack, and its template description is the one `AgentStack` is deployed with. The `-network` and `-console` stacks of a split topology are not listed. Per deployment the command shows the stack name, its status, the time of its last update (its creation time if it was never updated), and marks the one the CLI is configured for in that Region (`~/.bgagent/config.json`). Text output:
+
+```
+ABCA deployments in us-east-1:
+
+  STACK                STATUS           LAST UPDATED
+  backgroundagent-dev  UPDATE_COMPLETE  2026-02-03T04:05:06.000Z  (configured)
+  abca-staging         CREATE_COMPLETE  2026-01-20T10:00:00.000Z
+```
+
+JSON output (`configured` is `false` for every entry when the CLI is not configured for a stack in that Region):
+
+```json
+{
+  "region": "us-east-1",
+  "deployments": [
+    { "stack_name": "backgroundagent-dev", "status": "UPDATE_COMPLETE", "last_updated": "2026-02-03T04:05:06.000Z", "configured": true }
+  ]
+}
+```
+
+Exit codes: `0` when the listing succeeds, including when no deployment is found (text prints `No ABCA deployments found in <region>.`, JSON prints an empty `deployments` array). `1` when AWS rejects the call (for example missing `cloudformation:ListStacks` permission) or no Region can be resolved.
+
 ### `bgagent platform doctor`
 
 Smoke-check deployed platform readiness: Task API reachable, Cognito pool/client valid, platform GitHub token populated, at least one active onboarded repo, Bedrock model visible.

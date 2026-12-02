@@ -18,11 +18,13 @@
  */
 
 import { Command } from 'commander';
+import { tryLoadConfig } from '../config';
 import { CliError } from '../errors';
 import { makeLinearRefreshVerifier } from '../linear-auth-health';
 import { resolveOperatorContext, STACK_NAME_HELP } from '../operator-context';
 import { doctorChecksPassed, runPlatformDoctor } from '../platform-doctor';
-import { listStackOutputs } from '../stack-outputs';
+import { listDeployments } from '../platform-list';
+import { listStackOutputs, resolveOperatorRegion } from '../stack-outputs';
 
 /** Stack outputs most operators need during setup (shown first in text mode). */
 const HIGHLIGHT_OUTPUT_KEYS = [
@@ -128,6 +130,40 @@ export function makePlatformCommand(): Command {
 
         if (!passed) {
           throw new CliError('Platform doctor found failing checks.', 1);
+        }
+      }),
+  );
+
+  platform.addCommand(
+    new Command('list')
+      .description(
+        'List the ABCA deployments in a Region (read-only; marks the one the CLI is configured for). '
+        + 'Exit codes: 0 when the listing succeeds, including when no deployment is found; '
+        + '1 when AWS rejects the call or the Region is missing.',
+      )
+      .option('--region <region>', 'AWS region (defaults to configured region or AWS_REGION)')
+      .option('--output <format>', 'Output format: text or json', 'text')
+      .action(async (opts) => {
+        const region = resolveOperatorRegion(opts, tryLoadConfig()?.region);
+        const deployments = await listDeployments(region);
+
+        if (opts.output === 'json') {
+          console.log(JSON.stringify({ region, deployments }, null, 2));
+          return;
+        }
+
+        if (deployments.length === 0) {
+          console.log(`No ABCA deployments found in ${region}.`);
+          return;
+        }
+        const nameWidth = Math.max(...deployments.map((d) => d.stack_name.length), 'STACK'.length);
+        const statusWidth = Math.max(...deployments.map((d) => d.status.length), 'STATUS'.length);
+        console.log(`ABCA deployments in ${region}:`);
+        console.log();
+        console.log(`  ${'STACK'.padEnd(nameWidth)}  ${'STATUS'.padEnd(statusWidth)}  LAST UPDATED`);
+        for (const d of deployments) {
+          const mark = d.configured ? '  (configured)' : '';
+          console.log(`  ${d.stack_name.padEnd(nameWidth)}  ${d.status.padEnd(statusWidth)}  ${d.last_updated ?? '-'}${mark}`);
         }
       }),
   );

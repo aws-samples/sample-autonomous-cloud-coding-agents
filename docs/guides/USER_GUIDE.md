@@ -585,6 +585,9 @@ Stack admins can introspect deployment state and run smoke checks **without Cogn
 # Print stack outputs (ApiUrl, UserPoolId, AppClientId, GitHubTokenSecretArn, …)
 bgagent platform outputs --stack-name backgroundagent-dev
 
+# List the ABCA deployments in a Region (read-only; exits 0 on success, 1 on an AWS error)
+bgagent platform list --region us-east-1
+
 # Smoke-check API, Cognito, GitHub token, Bedrock model, onboarded repos
 bgagent platform doctor --stack-name backgroundagent-dev
 
