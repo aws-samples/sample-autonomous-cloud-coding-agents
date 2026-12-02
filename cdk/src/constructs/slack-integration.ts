@@ -304,6 +304,11 @@ export class SlackIntegration extends Construct {
       actions: ['secretsmanager:DeleteSecret'],
       resources: slackSecretArns,
     }));
+    // Releasing the workspace claim when the app is uninstalled (#1085).
+    slackEventsFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['secretsmanager:GetSecretValue', 'secretsmanager:DeleteSecret'],
+      resources: [secretArnForName(this, claimSecretNamePattern('slack'))],
+    }));
 
     // --- Slash Command Processor (async worker) ---
     // Memory bumped from default 128 MB → 512 MB after module-init OOM

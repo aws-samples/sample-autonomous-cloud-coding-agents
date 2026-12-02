@@ -235,6 +235,24 @@ describe('slack-oauth-callback handler', () => {
       delete process.env.ABCA_DEPLOYMENT_ID;
     });
 
+    test('refuses to install inside a deployed function that has no deployment name', async () => {
+      delete process.env.ABCA_DEPLOYMENT_ID;
+      process.env.AWS_LAMBDA_FUNCTION_NAME = 'OAuthCallbackFn';
+      try {
+        fetchMock.mockResolvedValue({
+          ok: true,
+          json: () => Promise.resolve({ ok: true, access_token: 'xoxb-1', team: { id: 'T_own', name: 'Own' } }),
+        });
+        const result = await handler(makeEvent('code-x'));
+        expect(result.statusCode).toBe(500);
+        const created = smSend.mock.calls.filter(([c]) => c._type === 'CreateSecret');
+        expect(created).toEqual([]);
+        expect(ddbSend).not.toHaveBeenCalled();
+      } finally {
+        delete process.env.AWS_LAMBDA_FUNCTION_NAME;
+      }
+    });
+
     test('claims the workspace and stores the bot token under this deployment\'s name', async () => {
       withClaim(null);
       exchange();

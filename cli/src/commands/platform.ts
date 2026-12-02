@@ -22,7 +22,7 @@ import { Command } from 'commander';
 import { tryLoadConfig } from '../config';
 import { CliError } from '../errors';
 import { migrateIntegration } from '../integration-migrate';
-import { handOffClaim, readClaim } from '../integration-ownership';
+import { handOffClaim, readClaim, releaseClaim } from '../integration-ownership';
 import { listClaims, parseProvider } from '../integration-secrets';
 import { makeLinearRefreshVerifier } from '../linear-auth-health';
 import { resolveOperatorContext, STACK_NAME_HELP } from '../operator-context';
@@ -243,6 +243,34 @@ function makeIntegrationsCommand(): Command {
         }
         console.log(`✓ The ${provider} installation '${installationId}' is now owned by ${to}.`);
         console.log(`  Reconnect it from ${to} so its credential moves to that deployment's name.`);
+      }),
+  );
+
+  integrations.addCommand(
+    new Command('release')
+      .description(
+        'Give up an installation of this deployment, so that any deployment can connect it. Use it when a stack is '
+        + 'retired or an app was removed without the uninstall event reaching the deployment. Only the claim is '
+        + 'deleted; no credential is touched. Another deployment\'s claim is left alone.',
+      )
+      .argument('<provider>', 'slack, jira or linear')
+      .argument('<installation-id>', 'Slack team id, Jira cloud id or Linear workspace id')
+      .option('--owner <deployment>', 'Stack name of the owner to release for (default: --stack-name, else the configured stack). Name a retired stack here.')
+      .option('--region <region>', 'AWS region (defaults to configured region or AWS_REGION)')
+      .option('--stack-name <name>', STACK_NAME_HELP)
+      .action(async (providerArg: string, installationId: string, opts) => {
+        const provider = parseProvider(providerArg);
+        const { region, stackName } = resolveOperatorContext(opts);
+        const owner: string = opts.owner ?? stackName;
+        const sm = makeClient(SecretsManagerClient, { region });
+        const result = await releaseClaim(sm, provider, installationId, owner);
+        if (result === 'not-owner') {
+          const current = await readClaim(sm, provider, installationId);
+          throw new CliError(`The ${provider} installation '${installationId}' is owned by '${current?.deployment ?? 'another deployment'}', not '${owner}'. Nothing was changed.`);
+        }
+        console.log(result === 'released'
+          ? `✓ The ${provider} installation '${installationId}' is no longer owned by ${owner}. Any deployment can connect it now.`
+          : `The ${provider} installation '${installationId}' has no owner. Nothing to release.`);
       }),
   );
 

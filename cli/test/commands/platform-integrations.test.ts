@@ -44,6 +44,10 @@ jest.mock('@aws-sdk/client-secrets-manager', () => {
       claims.set(command.input.SecretId, command.input.SecretString);
       return {};
     }
+    if (kind === 'DeleteSecretCommand') {
+      claims.delete(command.input.SecretId);
+      return {};
+    }
     throw new Error(`unexpected ${kind}`);
   };
   return { ...actual, SecretsManagerClient: jest.fn(() => ({ send })) };
@@ -119,5 +123,25 @@ describe('platform integrations handoff', () => {
     claims.set('bgagent-claims/jira/cloud-1', claim('abca-retired'));
     await run('handoff', 'jira', 'cloud-1', '--from', 'abca-retired', '--to', 'abca-a');
     expect(JSON.parse(claims.get('bgagent-claims/jira/cloud-1')!).deployment).toBe('abca-a');
+  });
+});
+
+describe('platform integrations release', () => {
+  test('deletes the claim of the named owner', async () => {
+    claims.set('bgagent-claims/slack/T1', claim('abca-retired'));
+    const out = await run('release', 'slack', 'T1', '--owner', 'abca-retired');
+    expect(out).toContain('Any deployment can connect it now');
+    expect(claims.has('bgagent-claims/slack/T1')).toBe(false);
+  });
+
+  test('leaves the claim of another deployment alone', async () => {
+    claims.set('bgagent-claims/slack/T1', claim('abca-a'));
+    await expect(run('release', 'slack', 'T1', '--owner', 'abca-b')).rejects.toThrow(/owned by 'abca-a'/);
+    expect(claims.has('bgagent-claims/slack/T1')).toBe(true);
+    expect(smCalls).not.toContain('DeleteSecretCommand');
+  });
+
+  test('says so when there is no claim', async () => {
+    expect(await run('release', 'slack', 'T1', '--owner', 'abca-a')).toContain('has no owner');
   });
 });

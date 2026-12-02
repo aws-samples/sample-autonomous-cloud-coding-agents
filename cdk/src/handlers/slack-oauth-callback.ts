@@ -102,6 +102,13 @@ export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayPr
     // anything is stored: a workspace another deployment of this account and
     // Region holds is refused here, so its connection is never replaced.
     const deployment = deploymentId();
+    if (deployment === undefined && process.env.AWS_LAMBDA_FUNCTION_NAME) {
+      // Every deployed function carries its deployment name. Without it the
+      // claim cannot be made, and storing the token under the account-wide name
+      // would let a competing deployment replace it, so stop here.
+      logger.error('Slack install refused: the deployment name is missing from the function environment', { team_id: teamId });
+      return htmlResponse(500, 'The deployment name is not configured, so the workspace cannot be claimed. Redeploy the stack and try again.');
+    }
     if (deployment !== undefined) {
       const claim = await claimIntegration(sm, 'slack', teamId, deployment, process.env.AWS_REGION ?? '');
       if (claim.status === 'conflict') {

@@ -19,6 +19,7 @@
 
 import {
   CreateSecretCommand,
+  DeleteSecretCommand,
   GetSecretValueCommand,
   PutSecretValueCommand,
   type SecretsManagerClient,
@@ -28,7 +29,9 @@ import {
  * One owner for each integration installation (RFC #1085, Phase 1).
  *
  * A Slack workspace, a Jira site or a Linear workspace can be connected to one
- * deployment of an AWS account and Region. Before a deployment writes the
+ * deployment of an AWS account and Region. Secrets Manager is regional, so the
+ * claim does not reach across Regions: a deployment in another Region of the
+ * same account is not stopped by it. Before a deployment writes the
  * credential of an installation it claims the installation here. The claim is a
  * small Secrets Manager secret, `bgagent-claims/<provider>/<id>`, created with
  * `CreateSecret`, which fails when the name exists, so two deployments racing
@@ -160,9 +163,12 @@ export async function claimIntegration(
 }
 
 /**
- * Hand an installation over from `from` to `to`. It changes the claim only
- * while `from` still holds it, so a handoff cannot overwrite a claim that moved
- * in the meantime. Returns the new claim, or `null` when `from` is not the owner.
+ * Hand an installation over from `from` to `to`. It reads the claim and writes
+ * the new one only when `from` holds it. Secrets Manager has no conditional
+ * write, so two handoffs of one installation at the same moment can both pass
+ * the check. The write is therefore read back: a handoff whose claim was
+ * replaced meanwhile returns `null` and changes nothing it can see. Returns
+ * the new claim, or `null` when `from` is not the owner.
  */
 export async function handOffClaim(
   sm: Pick<SecretsManagerClient, 'send'>,
@@ -180,7 +186,37 @@ export async function handOffClaim(
     SecretId: claimSecretName(provider, installationId),
     SecretString: JSON.stringify(claim),
   }));
-  return claim;
+  const stored = await readClaim(sm, provider, installationId);
+  return stored !== null && stored.deployment === to && stored.claimed_at === claim.claimed_at ? claim : null;
+}
+
+export type ReleaseResult = 'released' | 'absent' | 'not-owner';
+
+/**
+ * Give an installation up, so that any deployment can claim it again. Only the
+ * owner can release: another deployment's claim is left alone (`not-owner`).
+ * The claim holds no credential, so it is deleted without a recovery window and
+ * the name is free at once.
+ */
+export async function releaseClaim(
+  sm: Pick<SecretsManagerClient, 'send'>,
+  provider: IntegrationProvider,
+  installationId: string,
+  deployment: string,
+): Promise<ReleaseResult> {
+  const existing = await readClaim(sm, provider, installationId);
+  if (existing === null) return 'absent';
+  if (existing.deployment !== deployment) return 'not-owner';
+  try {
+    await sm.send(new DeleteSecretCommand({
+      SecretId: claimSecretName(provider, installationId),
+      ForceDeleteWithoutRecovery: true,
+    }));
+  } catch (err) {
+    if (!isErrorNamed(err, 'ResourceNotFoundException')) throw err;
+    return 'absent';
+  }
+  return 'released';
 }
 
 /** The message that refuses an install for an installation another deployment owns. */
@@ -191,5 +227,6 @@ export function claimConflictMessage(
 ): string {
   return `The ${provider} installation '${installationId}' is already connected to deployment `
     + `'${owner.deployment}'${owner.region ? ` (${owner.region})` : ''}. Nothing was changed. `
-    + 'Reconnect it from that deployment, or hand it over with `bgagent platform integrations handoff`.';
+    + 'Reconnect it from that deployment, or hand it over with `bgagent platform integrations handoff`. '
+    + 'A claim covers one AWS account and Region.';
 }

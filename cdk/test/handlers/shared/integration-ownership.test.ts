@@ -23,6 +23,7 @@ import {
   claimSecretName,
   handOffClaim,
   readClaim,
+  releaseClaim,
   scopedSecretName,
   scopedSecretPattern,
 } from '../../../src/handlers/shared/integration-ownership';
@@ -49,6 +50,10 @@ function fakeSecrets() {
       }
       if (kind === 'PutSecretValueCommand') {
         store.set(command.input.SecretId, command.input.SecretString);
+        return {};
+      }
+      if (kind === 'DeleteSecretCommand') {
+        if (!store.delete(command.input.SecretId)) throw Object.assign(new Error('missing'), { name: 'ResourceNotFoundException' });
         return {};
       }
       throw new Error(`unexpected ${kind}`);
@@ -160,5 +165,48 @@ describe('readClaim and handOffClaim', () => {
     const { sm, calls } = fakeSecrets();
     expect(await handOffClaim(sm, 'slack', 'T1', 'abca-a', 'abca-b', 'us-east-1')).toBeNull();
     expect(calls).not.toContain('PutSecretValueCommand');
+  });
+});
+
+describe('handOffClaim read-back', () => {
+  test('a handoff whose claim was replaced meanwhile returns null', async () => {
+    const { sm, store } = fakeSecrets();
+    await claimIntegration(sm, 'slack', 'T1', 'abca-a', 'us-east-1');
+    // Another operator's handoff lands between our write and our read-back.
+    const wrapped = {
+      send: async (command: { constructor: { name: string }; input: Record<string, string> }) => {
+        const result = await (sm as unknown as { send: (c: unknown) => Promise<unknown> }).send(command);
+        if (command.constructor.name === 'PutSecretValueCommand') {
+          store.set('bgagent-claims/slack/T1', JSON.stringify({ deployment: 'abca-c', region: 'us-east-1', claimed_at: 'other' }));
+        }
+        return result;
+      },
+    } as never;
+    expect(await handOffClaim(wrapped, 'slack', 'T1', 'abca-a', 'abca-b', 'us-east-1', () => 't2')).toBeNull();
+    expect((await readClaim(sm, 'slack', 'T1'))?.deployment).toBe('abca-c');
+  });
+});
+
+describe('releaseClaim', () => {
+  test('the owner releases, and another deployment can then claim', async () => {
+    const { sm } = fakeSecrets();
+    await claimIntegration(sm, 'slack', 'T1', 'abca-a', 'us-east-1');
+    expect((await claimIntegration(sm, 'slack', 'T1', 'abca-b', 'us-east-1')).status).toBe('conflict');
+    expect(await releaseClaim(sm, 'slack', 'T1', 'abca-a')).toBe('released');
+    expect((await claimIntegration(sm, 'slack', 'T1', 'abca-b', 'us-east-1')).status).toBe('claimed');
+  });
+
+  test('another deployment cannot release the claim', async () => {
+    const { sm, calls } = fakeSecrets();
+    await claimIntegration(sm, 'slack', 'T1', 'abca-a', 'us-east-1');
+    expect(await releaseClaim(sm, 'slack', 'T1', 'abca-b')).toBe('not-owner');
+    expect(calls).not.toContain('DeleteSecretCommand');
+    expect((await readClaim(sm, 'slack', 'T1'))?.deployment).toBe('abca-a');
+  });
+
+  test('releasing an unclaimed installation does nothing', async () => {
+    const { sm, calls } = fakeSecrets();
+    expect(await releaseClaim(sm, 'slack', 'T1', 'abca-a')).toBe('absent');
+    expect(calls).not.toContain('DeleteSecretCommand');
   });
 });

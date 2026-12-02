@@ -148,8 +148,8 @@ describe('SlackIntegration construct', () => {
 });
 
 describe('SlackIntegration secret grants (#1085)', () => {
-  function build(legacySecretGrants?: boolean): string {
-    const stack = new Stack(new App(), 'abca-a');
+  function build(legacySecretGrants?: boolean, stackName = 'abca-a'): string {
+    const stack = new Stack(new App(), stackName);
     const api = new apigw.RestApi(stack, 'TestApi');
     const userPool = new cognito.UserPool(stack, 'TestUserPool');
     const taskTable = new dynamodb.Table(stack, 'TaskTable', {
@@ -184,5 +184,35 @@ describe('SlackIntegration secret grants (#1085)', () => {
     // The ownership claim stays readable and creatable by the OAuth callback.
     expect(json).toContain(':secret:bgagent-claims/slack/*');
     expect(json).toContain('bgagent-claims/slack/*');
+  });
+
+  test('with the legacy grants retired, a second deployment holds no grant on the first one\'s bot tokens', () => {
+    const loser = build(false, 'abca-b');
+    expect(loser).toContain(':secret:bgagent/abca-b/slack/*');
+    expect(loser).not.toContain('bgagent/abca-a/');
+    expect(loser).not.toContain(':secret:bgagent/slack/*');
+  });
+
+  test('the events function can read and delete the workspace claim, to release it on uninstall', () => {
+    const stack = new Stack(new App(), 'abca-a');
+    const api = new apigw.RestApi(stack, 'TestApi');
+    const userPool = new cognito.UserPool(stack, 'TestUserPool');
+    const taskTable = new dynamodb.Table(stack, 'TaskTable', {
+      partitionKey: { name: 'task_id', type: dynamodb.AttributeType.STRING },
+    });
+    const taskEventsTable = new dynamodb.Table(stack, 'TaskEventsTable', {
+      partitionKey: { name: 'task_id', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'event_id', type: dynamodb.AttributeType.STRING },
+      stream: dynamodb.StreamViewType.NEW_IMAGE,
+    });
+    new SlackIntegration(stack, 'SlackIntegration', { api, userPool, taskTable, taskEventsTable, legacySecretGrants: false });
+    const policies = Template.fromStack(stack).findResources('AWS::IAM::Policy');
+    const statements = Object.values(policies).flatMap((p) => (p as { Properties: { PolicyDocument: { Statement: unknown[] } } }).Properties.PolicyDocument.Statement) as Array<{ Action: string | string[]; Resource: unknown }>;
+    const release = statements.filter((st) => {
+      const actions = ([] as string[]).concat(st.Action);
+      return actions.includes('secretsmanager:DeleteSecret') && JSON.stringify(st.Resource).includes('bgagent-claims/slack/*');
+    });
+    expect(release).toHaveLength(1);
+    expect(([] as string[]).concat(release[0].Action).sort()).toEqual(['secretsmanager:DeleteSecret', 'secretsmanager:GetSecretValue']);
   });
 });

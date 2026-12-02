@@ -21,6 +21,8 @@ import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { DeleteSecretCommand, SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
+import { deploymentId } from './shared/deployment-id';
+import { releaseClaim } from './shared/integration-ownership';
 import { logger } from './shared/logger';
 import { slackFetch } from './shared/slack-api';
 import { getSlackBotToken, slackBotTokenSecretIds } from './shared/slack-bot-token';
@@ -310,6 +312,22 @@ async function revokeInstallation(teamId: string): Promise<void> {
       error: err instanceof Error ? err.message : String(err),
     });
     throw err;
+  }
+
+  // Give the workspace up (#1085), so that any deployment can connect it again.
+  // Best effort: a claim left behind is released with
+  // `bgagent platform integrations release`, and must not fail the revocation.
+  const deployment = deploymentId();
+  if (deployment !== undefined) {
+    try {
+      const released = await releaseClaim(sm, 'slack', teamId, deployment);
+      logger.info('Slack installation claim', { team_id: teamId, result: released });
+    } catch (err) {
+      logger.warn('Failed to release the Slack installation claim', {
+        team_id: teamId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 }
 
