@@ -181,11 +181,9 @@ describe.each(['global', 'eu', 'us', undefined])('LambdaMicrovmCompute — bedro
     ]);
     const expectedGeo = geo ?? 'us';
     const resources = statements[0].Resource;
-    // Two ARNs per model, plus the account's default Bedrock project.
-    expect(resources).toHaveLength(DEFAULT_BEDROCK_MODEL_IDS.length * 2 + 1);
+    expect(resources).toHaveLength(DEFAULT_BEDROCK_MODEL_IDS.length * 2);
     expect(resources).not.toContain('*');
     const rendered = JSON.stringify(resources);
-    expect(rendered).toContain(':bedrock:us-east-1:123456789012:project/default');
     for (const modelId of DEFAULT_BEDROCK_MODEL_IDS) {
       expect(rendered).toContain(`:bedrock:*::foundation-model/${modelId}`);
       expect(rendered).toContain(`:bedrock:us-east-1:123456789012:inference-profile/${expectedGeo}.${modelId}`);
@@ -872,11 +870,9 @@ describe('LambdaMicrovmCompute — image provisioned from a managed base image',
     const resources = statement.Resource as unknown[];
     // Two ARNs per model: the all-Regions foundation model and its `us.`
     // cross-Region inference profile — the same derivation the AgentCore runtime
-    // and the ECS task role use, from the same shared model list — plus the
-    // account's default Bedrock project, which newer models also authorize against.
-    expect(resources).toHaveLength(DEFAULT_BEDROCK_MODEL_IDS.length * 2 + 1);
+    // and the ECS task role use, from the same shared model list.
+    expect(resources).toHaveLength(DEFAULT_BEDROCK_MODEL_IDS.length * 2);
     const rendered = JSON.stringify(resources);
-    expect(rendered).toContain(':project/default');
     for (const modelId of DEFAULT_BEDROCK_MODEL_IDS) {
       expect(rendered).toContain(`:bedrock:*::foundation-model/${modelId}`);
       expect(rendered).toContain(`inference-profile/us.${modelId}`);

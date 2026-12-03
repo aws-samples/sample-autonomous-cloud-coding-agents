@@ -55,7 +55,6 @@ jest.mock('../../src/handlers/shared/orchestrator', () => ({
   loadBlueprintConfig: jest.fn(),
   loadTask: jest.fn(),
   pollTaskStatus: jest.fn(),
-  recordSessionStart: jest.fn(),
   transitionTask: jest.fn(),
 }));
 jest.mock('../../src/handlers/shared/preflight', () => ({
