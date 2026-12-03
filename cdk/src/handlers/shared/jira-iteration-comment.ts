@@ -48,8 +48,6 @@ export function jiraPreviewDocument(screenshotUrl: unknown, previewUrl: unknown)
 function renderIterationComment(task: TaskRecord): Record<string, unknown> {
   const terminal = TERMINAL_STATUSES.includes(task.status);
   const saved = task.jira_iteration_status;
-  // Only build a fallback when no usable status was persisted. Runtime result
-  // metrics may be numeric strings, just as in the fan-out notification path.
   const metric = (field: 'cost_usd' | 'turns_completed' | 'max_turns' | 'duration_s') =>
     coerceNumericOrNull(task[field], { field, task_id: task.task_id }, logger);
   const body = saved && (!terminal || saved.terminal) ? saved.body : terminal

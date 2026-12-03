@@ -517,11 +517,6 @@ export class AgentStack extends Stack {
     let runtime: agentcore.Runtime | undefined;
     let agentLogGroup: logs.ILogGroup | undefined;
     if (agentCoreEnabled) {
-      // The platform is passed, as for the ECS image below. agent/Dockerfile selects its own
-      // binaries by the image's architecture and checks them, so an image built without it is
-      // correct too; passing it keeps what BuildKit derives from the platform the build
-      // targets, which is the host's when none is passed (TARGETARCH, a `COPY --from` of a
-      // registry image), in line with the image (#1112).
       const artifact = agentcore.AgentRuntimeArtifact.fromAsset(repoRoot, {
         file: 'agent/Dockerfile',
         platform: ecr_assets.Platform.LINUX_ARM64,

@@ -6,10 +6,8 @@ ARG GH_SHA256_ARM64=ee32df2323c8847f5fac6cb6b4b69ca75828e9329a8f22f677021f7b3306
 # Each digest is a multi-platform index, so `--platform=$TARGETPLATFORM` still
 # selects the right architecture.
 FROM --platform=$TARGETPLATFORM jdxcode/mise:2026.11.6@sha256:d4de1845114f6d73e90e15f7642885f74f3ca93074491038a2b9c43e4b897f21 AS mise
-# uv, as a stage: a `COPY --from=<registry image>` takes the image for the platform the
-# build targets, which without `--platform` is the host's and on an x86-64 host is not this
-# image's (#1112). As a FROM line Dependabot bumps it; agent-image-pins.test.ts requires its
-# tag to equal the `uv` version of mise.toml and agent/mise.toml, so bump the three together.
+# A `COPY --from=<registry image>` takes the image for the platform the build targets, which
+# without `--platform` is the host's (#1112). Dependabot's docker updates change only FROM lines.
 FROM --platform=$TARGETPLATFORM ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 AS uv
 
 FROM --platform=$TARGETPLATFORM python:3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90
@@ -32,9 +30,7 @@ RUN apt-get update && \
 ARG GH_VERSION
 ARG GH_SHA256_AMD64
 ARG GH_SHA256_ARM64
-# The archive is chosen by the architecture of this image (dpkg), not by TARGETARCH:
-# without `--platform` that is the build host's, and an x86-64 host then installs an
-# x86-64 gh into the arm64 image, where `gh --version` below still passes (#1112).
+# Not TARGETARCH: without `--platform`, BuildKit sets it to the build host's architecture (#1112).
 RUN set -eu; \
     image_arch="$(dpkg --print-architecture)"; \
     case "${image_arch}" in \
@@ -79,16 +75,10 @@ RUN npm install -g npm@latest && \
     node "${CLAUDE_NPM_ROOT}/install.cjs" && \
     claude --version
 
-# Install uv (fast Python package manager) from the `uv` stage at the top of the file,
-# where it is pinned by digest and to this image's platform. This COPY sits above the
-# dependency sync, so a silent move of that pin invalidates it.
 COPY --from=uv /uv /usr/local/bin/uv
 
-# Safety net for the two installs above and for whatever is added later: gh and uv must be
-# in /usr/local/bin, and every binary there must be built for the image's own architecture. Running a binary here
-# proves nothing, since a host of the other architecture executes it natively (that is how
-# an x86-64 gh passed `gh --version` in an arm64 image, #1112). So compare the ELF machine
-# field (bytes 18-19) of each with that of the image's own shell.
+# Running a binary proves nothing: a build host of the other architecture executes it
+# natively (#1112). Bytes 18-19 of an ELF file are its machine field.
 RUN set -eu; \
     want="$(od -An -tx1 -j18 -N2 "$(readlink -f /bin/sh)" | tr -d ' \n')"; \
     [ -n "$want" ] || { echo "cannot read the ELF header of /bin/sh (is od installed?)" >&2; exit 1; }; \

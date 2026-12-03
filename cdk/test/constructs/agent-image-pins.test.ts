@@ -63,8 +63,6 @@ describe('agent image base pins', () => {
   });
 
   test('the uv image has the uv version of mise.toml and agent/mise.toml', () => {
-    // uv is a FROM line (#1112), so Dependabot's docker updates can move it. The agent's
-    // lockfile is written by the uv of mise; the image must sync it with the same one.
     const repoRoot = join(__dirname, '..', '..', '..');
     const uvOf = (file: string): string | undefined =>
       /^uv = "([^"]+)"$/m.exec(readFileSync(join(repoRoot, file), 'utf-8'))?.[1];

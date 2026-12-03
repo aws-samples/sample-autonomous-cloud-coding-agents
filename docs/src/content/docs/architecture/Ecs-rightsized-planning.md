@@ -57,7 +57,7 @@ workflows.
 
 ### 2b. Stack wiring — `agent.ts` + `task-orchestrator.ts`
 - Pass the new ARN into the orchestrator's `ecsConfig` as `planningTaskDefinitionArn`
-  (alongside the existing `taskDefinitionArn` at `agent.ts:994`).
+  (alongside the existing `taskDefinitionArn` at `agent.ts:997`).
 - The orchestrator construct (`task-orchestrator.ts:353–357`) injects a new env var,
   `ECS_PLANNING_TASK_DEFINITION_ARN`, next to `ECS_TASK_DEFINITION_ARN`.
 
