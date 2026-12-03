@@ -289,12 +289,13 @@ function sanitizeEventType(eventType: string): string {
 }
 
 /**
- * Free text as one table cell: line breaks become spaces and a ``|`` is
- * escaped, so the row stays one row, and a zero-width space after each ``@``
- * keeps a quoted ``@name`` from notifying anyone. The text quotes the agent.
+ * Free text as one table cell: line breaks become spaces, a backslash and then a
+ * ``|`` are escaped (the backslash first, so an input ``\|`` cannot leave a bare
+ * ``|``), so the row stays one row, and a zero-width space after each ``@`` keeps
+ * a quoted ``@name`` from notifying anyone. The text quotes the agent.
  */
 function tableCellText(text: string): string {
-  return text.replace(/\s+/g, ' ').replace(/\|/g, '\\|').replace(/@/g, '@\u200b');
+  return text.replace(/\s+/g, ' ').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/@/g, '@\u200b');
 }
 
 /**

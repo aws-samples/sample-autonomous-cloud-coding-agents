@@ -419,6 +419,24 @@ describe('github-comment: renderCommentBody', () => {
     );
   });
 
+  test('a backslash before a pipe in the reason cannot end the table cell', () => {
+    const body = renderCommentBody({
+      taskId: 'abc',
+      status: 'COMPLETED',
+      repo: 'o/r',
+      latestEventType: 'task_completed',
+      latestEventAt: '2026-04-30T12:00:00Z',
+      prUrl: null,
+      durationS: null,
+      costUsd: null,
+      noChangeReason: 'No change made: Bash `grep a\\|b x > .env` was denied.',
+    });
+    // Each backslash is escaped before the pipe, so Markdown never reads a bare "|".
+    const row = body.split('\n').find((line) => line.startsWith('| Result |'))!;
+    expect(row).toBe('| Result | No change made: Bash `grep a\\\\\\|b x > .env` was denied. |');
+    expect(row.replace(/\\\\/g, '').replace(/\\\|/g, '').match(/\|/g)).toHaveLength(3);
+  });
+
   test('sanitizes event types that contain Markdown-breaking characters', () => {
     // Defensive against future writers emitting freer-form event
     // strings — today all event types are snake_case enum values.
