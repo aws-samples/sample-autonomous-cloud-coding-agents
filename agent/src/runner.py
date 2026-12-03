@@ -494,8 +494,13 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
     config: TaskConfig,
     cwd: str = AGENT_WORKSPACE,
     trajectory: _TrajectoryWriter | None = None,
+    resume_session_id: str | None = None,
 ) -> AgentResult:
-    """Invoke the Claude Agent SDK and stream output."""
+    """Invoke the Claude Agent SDK and stream output.
+
+    ``resume_session_id`` continues an earlier SDK session (``model_retry``
+    resumes one after a temporary model API error); None starts a new one.
+    """
     from claude_agent_sdk import (
         AssistantMessage,
         ClaudeAgentOptions,
@@ -601,6 +606,7 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
         setting_sources=_resolve_setting_sources(config),
         hooks=hooks,
         max_budget_usd=config.max_budget_usd,
+        resume=resume_session_id,
         stderr=_on_stderr,
         # An empty dict is the option's default, so it is passed as it is.
         mcp_servers=mcp_servers,
@@ -694,6 +700,7 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
                         tool_use_id = getattr(block, "id", "") or getattr(block, "tool_use_id", "")
                         if tool_use_id:
                             tool_use_id_to_name[tool_use_id] = block.name
+                            result.last_tool_use_id = tool_use_id
 
                 # Write trajectory event for this message. The results of its
                 # tool calls are not known yet: write_tool_result records each
@@ -749,6 +756,7 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
                     log("ERROR", err_text)
                     result.error = err_text
                     result.status = "error"
+                    result.api_error_status = getattr(message, "api_error_status", None)
                 elif subtype == "error" and err_payload:
                     result.error = str(err_payload)
                     log("ERROR", result.error)
@@ -892,4 +900,9 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
             "agent metrics (cost, turns) will be unavailable",
         )
 
+    result.denied_approvals = list(getattr(_policy_engine, "denied_approvals", None) or [])
+    result.platform_blocks = list(getattr(_policy_engine, "platform_blocks", None) or [])
+    result.approval_gate_count = getattr(_policy_engine, "approval_gate_count", 0)
+    allowlist = getattr(_policy_engine, "allowlist", None)
+    result.approval_scopes = list(allowlist.scopes) if allowlist is not None else []
     return result

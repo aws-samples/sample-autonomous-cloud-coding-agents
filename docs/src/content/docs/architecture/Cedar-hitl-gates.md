@@ -350,7 +350,7 @@ If instead the user runs `bgagent deny <task_id> <req_id> --reason "use --force-
     - On a cancelled task, the agent turn terminates anyway; there is no "next turn" for the between-turns injection to act on.
     - Queued denial rows remain in DDB with status=DENIED for the 90-day audit window, so operators can retrospectively see what the user said even when the model didn't receive it.
   - c. Milestone emission: `approval_denied` (best-effort; the audit record in TaskEventsTable owned by `DenyTaskFn` is authoritative).
-  - d. Return to SDK: `{"permissionDecision": "deny", "permissionDecisionReason": "AUTHORITATIVE DENY from human reviewer: <sanitized reason> (matching rule: <rule_id>). Do NOT retry this class of action with trivial variations; …"}`, with `permissionDecisionReason` held to 500 chars. This is the guaranteed surface — included directly as the SDK's rejection hint so the model sees the user's intent even when the Stop-seam injection is pre-empted. The stop-language, from "Do NOT retry" on, answers issue #113: given a bare reason, the agent retried the denied rule with variations until it ran out of turns. When the text would exceed 500 chars, the user's reason is shortened and the stop-language is kept. A TIMED_OUT gate returns its plain reason, without stop-language.
+  - d. Return to SDK: `{"permissionDecision": "deny", "permissionDecisionReason": "AUTHORITATIVE DENY from human reviewer: <sanitized reason> (matching rule: <rule_id>). Do NOT retry this action or disguise it with variations; …"}`, with `permissionDecisionReason` held to 500 chars. This is the guaranteed surface — included directly as the SDK's rejection hint so the model sees the user's intent even when the Stop-seam injection is pre-empted. The stop-language, from "Do NOT retry" on, answers issue #113: given a bare reason, the agent retried the denied rule with variations until it ran out of turns. It then tells the agent to carry on with the work the denial does not cover and, if the task cannot be finished without the denied action, to push what it has and say what was denied, as the "Platform controls" rule of the system prompt does. When the text would exceed 500 chars, the user's reason is shortened and the stop-language is kept. A TIMED_OUT gate returns its plain reason, without stop-language.
 
 Why the dual path: the Claude Agent SDK's `permissionDecisionReason` reaches the model as a tool-call-rejected system hint, which the model treats as a reason-to-retry-differently signal. The Phase-2 `between_turns_hooks` mechanism injects the denial as authoritative user context, which is richer and more steerable. We use both because neither alone is sufficient: `permissionDecisionReason` is always delivered but is a terse hint; the between-turns injection is richer but can be pre-empted by a concurrent cancel. Together they cover the matrix of (tool denied, task cancelled) × (next turn runs, next turn doesn't).
 
@@ -507,6 +507,8 @@ forbid (principal, action == Agent::Action::"write_file", resource)
   when { context.file_path like "*credentials*" };
 ```
 
+**File rules cover shell writes too.** A `write_file` rule (these two, the `.git` hard-deny rules, and any a blueprint adds) applies to the Write and Edit tools and also to every path a Bash command writes: redirects (`>`, `>>`, `&>`), `tee`, the destination of `cp` / `mv` / `install` / `ln`, `dd of=`, in-place `sed -i` / `perl -i`, `truncate` and `touch`, including after `cd DIR` or `pushd DIR`, inside `bash -c` / `sh -lc` and `eval '...'`, after `if` / `then` / `do` / `{` / `!` and the `sudo` / `env` / `timeout` prefixes, across comments and continued lines, and with ANSI-C quoting (`$'...'`). Each path is evaluated as its own `write_file` request at the same tier, and every match counts (a soft-deny merges their annotations). This reads the command text (`agent/src/bash_writes.py`), so it is a heuristic: a target built at run time (`"$F"`, `$(...)`), files that other programs write (`python -c`, `rsync`, a command run by `xargs`, `git config`) and the directory a `cd` in an earlier Bash call left are not recognised.
+
 **Optional patterns (not shipped by default — copy into your blueprint if your repo needs them):**
 ```cedar
 // Gate writes under a conventional infrastructure/ directory. Not in the
@@ -629,8 +631,11 @@ def evaluate_tool_use(self, tool_name: str, tool_input: dict) -> PolicyDecision:
                               reason=f"Hard-deny: {hard.rule_ids}",
                               duration_ms=_elapsed(start))
 
-    # STEP 2 — Allowlist fast-path (covers tool_type, bash_pattern, write_path, all_session)
-    if self._allowlist.matches(tool_name, tool_input):
+    # STEP 2 — Allowlist fast-path (covers tool_type, bash_pattern, write_path, all_session).
+    # For Bash, a tool_type/bash_pattern match covers the command's own rules only:
+    # a path the command writes still meets the file rules in STEP 3 unless a
+    # write_path / tool_group:file_write scope approves that path.
+    if self._allowlist.matches(tool_name, tool_input) and not gated_bash_writes(tool_input):
         return PolicyDecision(outcome=Outcome.ALLOW,
                               reason="Pre-approved by allowlist",
                               duration_ms=_elapsed(start))
@@ -646,13 +651,16 @@ def evaluate_tool_use(self, tool_name: str, tool_input: dict) -> PolicyDecision:
     soft = self._eval_tier(self._soft_policies, tool_name, tool_input, base_context)
     if soft.decision == "deny":
         # Rule-scope allowlist check happens AFTER soft-deny eval (rule_ids
-        # aren't known until Cedar tells us which policies matched)
-        if any(rid in self._allowlist._rule_ids for rid in soft.rule_ids):
+        # aren't known until Cedar tells us which policies matched). An
+        # approved rule covers that rule only: the call is allowed when every
+        # matched rule is approved, and otherwise asks about the others.
+        if all(rid in self._allowlist._rule_ids for rid in soft.rule_ids):
             return PolicyDecision(outcome=Outcome.ALLOW,
                                   reason=f"Allowlist rule: {soft.rule_ids}",
                                   duration_ms=_elapsed(start))
+        remaining = [rid for rid in soft.rule_ids if rid not in self._allowlist._rule_ids]
 
-        annotations = self._merge_annotations(soft.rule_ids)
+        annotations = self._merge_annotations(remaining)
         return PolicyDecision(
             outcome=Outcome.REQUIRE_APPROVAL,
             reason=f"Soft-deny: {', '.join(annotations['rule_ids'])}",

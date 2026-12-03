@@ -155,6 +155,16 @@ describe('get-task handler', () => {
     expect(JSON.parse((await handler(makeEvent())).body).data.compute_type).toBe('lambda-microvm');
   });
 
+  test('surfaces why a completed task changed nothing, and null for every other task', async () => {
+    expect(JSON.parse((await handler(makeEvent())).body).data.no_change_reason).toBeNull();
+
+    mockSend.mockReset();
+    const reason = 'No change made: Bash `rm x` was denied (keep it). I left x in place.';
+    mockSend.mockResolvedValueOnce({ Item: { ...TASK_RECORD, status: 'COMPLETED', no_change_reason: reason } });
+
+    expect(JSON.parse((await handler(makeEvent())).body).data.no_change_reason).toBe(reason);
+  });
+
   test('surfaces the stored issue title, and null before hydration stores it', async () => {
     expect(JSON.parse((await handler(makeEvent())).body).data.issue_title).toBeNull();
 

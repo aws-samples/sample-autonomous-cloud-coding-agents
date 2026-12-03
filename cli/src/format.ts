@@ -90,6 +90,9 @@ export function formatTaskDetail(task: TaskDetail, now: number = Date.now()): st
   if (task.error_message) {
     lines.push(...formatErrorLines(task));
   }
+  if (task.no_change_reason) {
+    lines.push(`Result:      ${task.no_change_reason}`);
+  }
   lines.push(`Created:     ${task.created_at}`);
   if (task.started_at) {
     lines.push(`Started:     ${task.started_at}`);

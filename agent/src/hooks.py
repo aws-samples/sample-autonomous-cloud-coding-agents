@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 import nudge_reader
 import task_state
+from bash_writes import LINE_CONTINUATION_RE
 from microvm_lifecycle import ApprovalRecord, get_context
 from nudge_reader import _xml_escape
 from output_scanner import _PATTERNS, scan_tool_output
@@ -350,9 +351,8 @@ _CLONE_CMD_RE = re.compile(
 # ``\n`` put that quoted line in its own segment with no preceding free-text
 # flag, so the guard blocked a legitimate ``gh pr create`` — the exact
 # false-positive the free-text list exists to prevent. A line break that ENDS a
-# command does separate: see ``_command_lines``.
-# A backslash at end-of-line continues the SAME command onto the next line.
-_LINE_CONTINUATION_RE = re.compile(r"\\[ \t]*\r?\n[ \t]*")
+# command does separate: see ``_command_lines``. A backslash at end-of-line
+# continues the SAME command onto the next line (``LINE_CONTINUATION_RE``).
 
 _SHELL_SEPARATOR_RE = re.compile(r"(?:&&|\|\||[;&|])")
 
@@ -453,7 +453,7 @@ def _is_self_reclone(command: str, repo_url: str) -> bool:
     # command, and leaving the break in place separated the verb from the repo so
     # the slug was never found in the verb's segment — a wrapped self re-clone
     # walked straight through.
-    normalized = _LINE_CONTINUATION_RE.sub(" ", command)
+    normalized = LINE_CONTINUATION_RE.sub(" ", command)
     # A line break that ends a command separates like ``;``: the ``-b`` of a
     # ``git checkout -b`` on the line above does not make a clone prose.
     normalized = ";".join(_command_lines(normalized))
@@ -545,6 +545,53 @@ def _redaction_marker_denial(
         "in the file on disk. Do not write the marker and do not guess the value. "
         "Leave that line as it is and change the file around it, with an Edit "
         "whose old_string and new_string do not include the line."
+    )
+
+
+_BLOCKED_TARGET_MAX = 80
+# Ends the reason the model gets for a request a person denied. It says what
+# the "Platform controls" rule of the system prompt (prompts/base.py) says.
+DENY_STOP_LANGUAGE = (
+    ". Do NOT retry this action or disguise it with variations; the same rule "
+    "will fast-deny subsequent attempts. Then carry on with the work this denial "
+    "does not cover. If the task cannot be finished without it, push what you "
+    "have and say what was denied."
+)
+
+
+def _blocked_action(tool_name: str, tool_input: Any) -> str:
+    """A short phrase for what a control blocked: "Bash `cat > .github/x`", "Write `x`"."""
+    if not isinstance(tool_input, dict):
+        return tool_name
+    target = tool_input.get("file_path") or tool_input.get("command") or tool_input.get("path")
+    target = _screened(" ".join(str(target or "").split()))
+    if len(target) > _BLOCKED_TARGET_MAX:
+        target = target[: _BLOCKED_TARGET_MAX - 1] + "…"
+    return f"{tool_name} `{target}`" if target else tool_name
+
+
+def _remember_platform_block(
+    engine: Any, decision: Any, tool_name: str, tool_input: Any, tool_use_id: str
+) -> None:
+    """Record an intentional Cedar deny, so a task that then changes nothing says why.
+
+    A fail-closed deny is an engine fault, not a control doing its job, so it is
+    not recorded. Neither is a deny from the recent-decision cache: it repeats an
+    approval request that a person denied (kept as a denial) or that nobody
+    answered. An unanswered request is no decision, so a task that then changes
+    nothing still fails as delivering nothing, and a retry can ask again.
+    """
+    if getattr(decision, "fail_closed", False) or decision.cache_hit_metadata is not None:
+        return
+    rules = ", ".join(decision.matching_rule_ids)
+    if not rules:
+        m = re.search(r"(?:Hard|Soft)-deny:\s*(\w[\w, ]*)", decision.reason)
+        rules = m.group(1).strip().rstrip(",") if m else "policy"
+    engine.record_platform_block(
+        control="platform policy",
+        rule=rules,
+        what=_blocked_action(tool_name, tool_input),
+        tool_use_id=tool_use_id,
     )
 
 
@@ -689,6 +736,7 @@ async def pre_tool_use_hook(
                 retryable=False,
             )
         log("POLICY", f"DENIED: {tool_name} — {decision.reason}")
+        _remember_platform_block(engine, decision, tool_name, tool_input, tool_use_id or "")
         return _deny_response(decision.reason)
 
     # -- REQUIRE_APPROVAL path ----------------------------------------------
@@ -1064,6 +1112,8 @@ async def _handle_require_approval(  # noqa: C901 -- 24, down from 35 when the c
             request_id=request_id,
             reason=outcome.get("reason", ""),
             decided_at=outcome.get("decided_at"),
+            what=_blocked_action(tool_name, tool_input),
+            tool_use_id=tool_use_id or "",
         )
         _try_progress(
             progress,
@@ -1108,12 +1158,7 @@ async def _handle_require_approval(  # noqa: C901 -- 24, down from 35 when the c
             else ""
         )
         prefix = "AUTHORITATIVE DENY from human reviewer: "
-        stop_language = (
-            ". Do NOT retry this class of action with trivial variations; "
-            "the same rule will fast-deny subsequent attempts. Find an "
-            "alternative task strategy or report back to the user explaining "
-            "why progress is blocked."
-        )
+        stop_language = DENY_STOP_LANGUAGE
         # ``_deny_response`` cuts the text at PERMISSION_REASON_MAX. That cut must not fall in the
         # stop-language. ANSI is stripped before the cut here. No strip recognises half a sequence.
         room = PERMISSION_REASON_MAX - len(prefix) - len(stop_language)

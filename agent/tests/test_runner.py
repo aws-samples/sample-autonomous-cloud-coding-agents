@@ -974,6 +974,16 @@ class TestErrorResult:
         # pipeline._resolve_overall_task_status on the subtype in it.
         assert run.result.error == "Agent session error (subtype='error_max_turns')"
 
+    def test_the_http_status_of_a_failed_model_call_is_kept(self, monkeypatch):
+        # model_retry decides by it whether the failure is temporary.
+        run = _run_agent(
+            monkeypatch,
+            _result(is_error=True, result="API Error: Overloaded", api_error_status=529),
+        )
+
+        assert run.result.status == "error"
+        assert run.result.api_error_status == 529
+
     def test_several_reasons_are_all_kept(self, monkeypatch):
         run = _run_agent(
             monkeypatch,
@@ -1073,6 +1083,20 @@ class TestTurnCount:
         assert _turns_of(run.progress.write_agent_tool_call) == [1]
         assert _turns_of(run.progress.write_agent_tool_result) == [1]
         assert _turns_of(trajectory.write_turn) == [1, 1, 2]
+
+    def test_the_last_tool_call_the_model_made_is_kept(self, monkeypatch):
+        # The pipeline asks whether a refused call is where the agent stopped.
+        run = _run_agent(
+            monkeypatch,
+            _assistant(_bash("call_1", "ls"), answer="msg_1"),
+            _tool_result("call_1", "a.py"),
+            _assistant(_bash("call_2", "rm -rf /tmp/x"), answer="msg_2"),
+            _tool_result("call_2", "denied"),
+            _assistant(sdk.TextBlock(text="Stopped."), answer="msg_3"),
+            _result(num_turns=3),
+        )
+
+        assert run.result.last_tool_use_id == "call_2"
 
     def test_result_between_two_calls_of_one_answer_starts_no_turn(self, monkeypatch):
         # The CLI runs a tool while the answer that asked for it is still
