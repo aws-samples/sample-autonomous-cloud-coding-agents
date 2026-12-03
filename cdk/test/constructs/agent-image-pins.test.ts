@@ -83,6 +83,18 @@ describe('agent image base pins', () => {
     expect(refs).not.toContain('mise');
   });
 
+  test('the uv image has the uv version of mise.toml and agent/mise.toml', () => {
+    // uv is a FROM line (#1112), so Dependabot's docker updates can move it. The agent's
+    // lockfile is written by the uv of mise; the image must sync it with the same one.
+    const repoRoot = join(__dirname, '..', '..', '..');
+    const uvOf = (file: string): string | undefined =>
+      /^uv = "([^"]+)"$/m.exec(readFileSync(join(repoRoot, file), 'utf-8'))?.[1];
+    const image = /^FROM\s+(?:--platform=\S+\s+)?ghcr\.io\/astral-sh\/uv:([^@\s]+)@sha256:/m.exec(dockerfile)?.[1];
+    expect(image).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(uvOf('mise.toml')).toBe(image);
+    expect(uvOf(join('agent', 'mise.toml'))).toBe(image);
+  });
+
   test('installs gh from its release, checked against a pinned SHA-256 per architecture (#1077)', () => {
     // A build from source needs proxy.golang.org, which many networks block.
     for (const arch of ['AMD64', 'ARM64']) {

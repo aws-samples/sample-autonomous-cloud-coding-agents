@@ -20,3 +20,29 @@ CVE-2026-78661 exp:2026-12-16
 # release, still vendors 70.3.0. Remove this when the image's pip vendors setuptools
 # 78.1.1 or later, or no longer vendors it.
 CVE-2025-47273 exp:2026-12-16
+
+# node-tar 7.5.22, 17 advisories published on 2026-12-01 and 2026-12-02 (PAX and GNU header
+# parsing, NUL-byte truncation, linkpath injection, memory and CPU exhaustion), reported for the
+# copy that npm bundles (/usr/lib/node_modules/npm/node_modules/tar). It is the only tar in the
+# image. On 2026-12-02 every current npm release (10.9.11, 11.21.3, 12.2.3 = latest) declares
+# tar ^7.5.22, and the fixes are in tar 8.0.0 and later (one, CVE-2026-140242, in 7.5.24).
+# Replacing npm's bundled tar with tar 8.0.5 makes `npm install` fail. npm extracts packages
+# from the registry with it, after the integrity check against the lockfile or the registry's
+# published hash. Remove these with the npm release that bundles tar 8.
+CVE-2026-140234 exp:2026-12-16
+CVE-2026-140235 exp:2026-12-16
+CVE-2026-140236 exp:2026-12-16
+CVE-2026-140238 exp:2026-12-16
+CVE-2026-140239 exp:2026-12-16
+CVE-2026-140240 exp:2026-12-16
+CVE-2026-140241 exp:2026-12-16
+CVE-2026-140242 exp:2026-12-16
+CVE-2026-140244 exp:2026-12-16
+CVE-2026-140245 exp:2026-12-16
+CVE-2026-140246 exp:2026-12-16
+CVE-2026-140247 exp:2026-12-16
+CVE-2026-140248 exp:2026-12-16
+CVE-2026-140249 exp:2026-12-16
+CVE-2026-140250 exp:2026-12-16
+CVE-2026-140251 exp:2026-12-16
+CVE-2026-140252 exp:2026-12-16
