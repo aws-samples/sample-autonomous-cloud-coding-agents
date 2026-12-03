@@ -24,9 +24,12 @@ import { TaskStatus, TERMINAL_STATUSES, VALID_TRANSITIONS, type TaskStatusType }
 import { evaluateAgentHeartbeat } from './agent-heartbeat';
 import { resolveRepositoryBackend } from './compute-backend';
 import type { SessionControlOptions, SessionHandle } from './compute-strategy';
-import { AttachmentBudgetExceededError, AttachmentConfigurationError, AttachmentResolutionError, hydrateContext, resolveGitHubToken } from './context-hydration';
+import { AttachmentBudgetExceededError, AttachmentConfigurationError, AttachmentResolutionError, hydrateContext, resolveGitHubToken, type HydratedContext, type HydrationResult } from './context-hydration';
+import { SessionNotRecordedError } from './error-classifier';
 import { logger, type Logger } from './logger';
 import { writeMinimalEpisode } from './memory';
+import { isMemoryKernelEnabled, writeRunMemoryViaKernel } from './memory-kernel/client';
+import type { MemoryUsed } from './memory-kernel/ledger';
 import { readMicrovmImageMetadata } from './microvm/image-capability';
 import { permanent, type MicrovmSupervisorState } from './microvm/supervisor';
 import { coerceNumericOrNull } from './numeric';
@@ -275,6 +278,141 @@ export async function transitionTask(
     ExpressionAttributeNames: expressionNames,
     ExpressionAttributeValues: expressionValues,
   }));
+}
+
+/** Statuses an agent can move a task to on its own while its session runs. */
+const AGENT_STARTED_STATUSES: readonly TaskStatusType[] = [
+  TaskStatus.RUNNING,
+  TaskStatus.AWAITING_APPROVAL,
+  TaskStatus.FINALIZING,
+];
+
+function isConditionalCheckFailed(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && 'name' in err && err.name === 'ConditionalCheckFailedException');
+}
+
+/** What `recordSessionStart` did with the session it was given. */
+export type SessionStartRecord =
+  /** Recorded with the HYDRATING → RUNNING transition. */
+  | { readonly outcome: 'transitioned' }
+  /** Recorded on a task the agent had already moved on. */
+  | { readonly outcome: 'agent_started_first' }
+  /** Nothing written: the task already names another session (its row is `task`). */
+  | { readonly outcome: 'already_recorded'; readonly task: TaskRecord }
+  /** Nothing written: the task ended before the session was recorded. */
+  | { readonly outcome: 'terminal'; readonly status: TaskStatusType };
+
+/**
+ * Both conditional writes of `recordSessionStart` failed, so the row does not
+ * name this session. Read the row again to tell which race was lost: another
+ * session is recorded, or the task has ended. When that read fails, or the
+ * row shows neither, throw a SessionNotRecordedError, so the caller can stop
+ * the session it started.
+ */
+async function settleUnrecordedSession(taskId: string, sessionId: string, err: unknown): Promise<SessionStartRecord> {
+  let current: TaskRecord;
+  try {
+    current = await loadTask(taskId, true);
+  } catch (readErr) {
+    throw new SessionNotRecordedError(readErr);
+  }
+  if (TERMINAL_STATUSES.includes(current.status)) return { outcome: 'terminal', status: current.status };
+  if (current.session_id && current.session_id !== sessionId) return { outcome: 'already_recorded', task: current };
+  throw new SessionNotRecordedError(err); // not started by the agent: the failure stands
+}
+
+/**
+ * Record a started compute session on the task: HYDRATING → RUNNING with the
+ * session attributes.
+ *
+ * The agent also moves the task to RUNNING itself when it starts
+ * (`agent/src/task_state.py` `write_running`). On a warm runtime it can win that
+ * race, and the conditional transition here then fails. That is not a session
+ * failure: failing the step made the durable function retry it, which started a
+ * new AgentCore session on every attempt (duplicate agents on one task) and never
+ * reached finalize. So when the transition loses, record the session attributes
+ * without touching the status, provided the agent can have moved the task there
+ * (RUNNING, AWAITING_APPROVAL or FINALIZING) and the task names no session yet,
+ * or this one; `started_at` keeps the agent's value. The agent never writes
+ * `session_id`, so a recorded id is always from an earlier start.
+ *
+ * Otherwise nothing is written: a recorded session is never replaced (cancel
+ * stops the session the row names), and a terminal row is left as it is. The
+ * row is read again, and the result says which of the two it was, so the
+ * caller can stop the session it started. In any other state the original
+ * failure stands, and a failed read fails the call too; both throw a
+ * SessionNotRecordedError. Any other error is thrown as it is: the first write
+ * may have committed with its response lost, and the row then names this
+ * session.
+ */
+export async function recordSessionStart(
+  taskId: string,
+  attrs: { readonly session_id: string } & Record<string, unknown>,
+): Promise<SessionStartRecord> {
+  try {
+    await transitionTask(taskId, TaskStatus.HYDRATING, TaskStatus.RUNNING, attrs);
+    return { outcome: 'transitioned' };
+  } catch (err) {
+    if (!isConditionalCheckFailed(err)) throw err;
+    const names: Record<string, string> = { '#status': 'status', '#updatedAt': 'updated_at' };
+    const values: Record<string, unknown> = { ':now': new Date().toISOString() };
+    const sets = ['#updatedAt = :now'];
+    for (const [key, value] of Object.entries(attrs)) {
+      names[`#attr_${key}`] = key;
+      values[`:attr_${key}`] = value;
+      sets.push(key === 'started_at'
+        ? `#attr_${key} = if_not_exists(#attr_${key}, :attr_${key})`
+        : `#attr_${key} = :attr_${key}`);
+    }
+    const allowed = AGENT_STARTED_STATUSES.map((_, i) => `:started${i}`);
+    AGENT_STARTED_STATUSES.forEach((s, i) => { values[`:started${i}`] = s; });
+    try {
+      await ddb.send(new UpdateCommand({
+        TableName: TABLE_NAME,
+        Key: { task_id: taskId },
+        UpdateExpression: `SET ${sets.join(', ')}`,
+        ConditionExpression: `#status IN (${allowed.join(', ')})`
+          + ' AND (attribute_not_exists(#attr_session_id) OR #attr_session_id = :attr_session_id)',
+        ExpressionAttributeNames: names,
+        ExpressionAttributeValues: values,
+      }));
+    } catch (recordErr) {
+      if (!isConditionalCheckFailed(recordErr)) throw recordErr;
+      return settleUnrecordedSession(taskId, attrs.session_id, err);
+    }
+    logger.info('Agent moved the task to RUNNING first; session recorded without a status change', {
+      task_id: taskId,
+      metric_type: 'session_start_race',
+    });
+    return { outcome: 'agent_started_first' };
+  }
+}
+
+/**
+ * The compute session a task row names, as the handle the start-session step
+ * returns: the inverse of `buildComputeMetadata`. Undefined when the row names
+ * no session, or lacks a field its backend needs.
+ */
+export function recordedSessionHandle(task: TaskRecord): SessionHandle | undefined {
+  const sessionId = task.session_id;
+  const meta = task.compute_metadata ?? {};
+  if (!sessionId) return undefined;
+  switch (task.compute_type) {
+    case 'agentcore': {
+      const runtimeArn = task.agent_runtime_arn ?? meta.runtimeArn;
+      return runtimeArn ? { sessionId, strategyType: 'agentcore', runtimeArn } : undefined;
+    }
+    case 'ecs':
+      return meta.clusterArn && meta.taskArn
+        ? { sessionId, strategyType: 'ecs', clusterArn: meta.clusterArn, taskArn: meta.taskArn }
+        : undefined;
+    case 'lambda-microvm':
+      return meta.microvmId && meta.endpoint
+        ? { sessionId, strategyType: 'lambda-microvm', microvmId: meta.microvmId, endpoint: meta.endpoint, ...readMicrovmImageMetadata(meta) }
+        : undefined;
+    default:
+      return undefined;
+  }
 }
 
 /** Correlation envelope stamped on orchestrator-plane task events. */
@@ -565,6 +703,17 @@ function isValidApprovalGateCap(value: unknown): value is number {
     && value >= APPROVAL_GATE_CAP_MIN
     && value <= APPROVAL_GATE_CAP_MAX
   );
+}
+
+/**
+ * The payload's ``hydrated_context`` and, in memory kernel mode (PoC), its own
+ * ``memory_used`` key. ``memory_used`` stays out of ``hydrated_context``: an agent
+ * image that predates the kernel ignores an unknown payload key, but its
+ * ``HydratedContext`` forbids unknown keys and would fail the task.
+ */
+function agentContextFields(hydration: HydrationResult): { hydrated_context: HydratedContext; memory_used?: MemoryUsed } {
+  const { memory_used: memoryUsed, ...hydratedContext } = hydration;
+  return memoryUsed ? { hydrated_context: hydratedContext, memory_used: memoryUsed } : { hydrated_context: hydratedContext };
 }
 
 /**
@@ -911,7 +1060,7 @@ export async function hydrateAndTransition(task: TaskRecord, blueprintConfig?: B
       && { approval_gate_cap: task.approval_gate_cap }),
     prompt_version: promptVersion,
     ...(MEMORY_ID && { memory_id: MEMORY_ID }),
-    hydrated_context: hydratedContext,
+    ...agentContextFields(hydratedContext),
     channel_source: task.channel_source,
     ...(task.channel_metadata && Object.keys(task.channel_metadata).length > 0 && { channel_metadata: task.channel_metadata }),
     ...(attachmentPayloads.length > 0 && { attachments: attachmentPayloads }),
@@ -1028,6 +1177,34 @@ export async function pollTaskStatus(
 }
 
 /**
+ * Memory kernel PoC: the kernel writes what a completed run proposed (its
+ * debrief). Called on every finalize path that ends with the task COMPLETED,
+ * before the terminal event. Only with the kernel on and only for
+ * COMPLETED: the writer stores nothing for any other outcome, so invoking it
+ * would only delay the event and the slot. Never throws; the run's outcome is
+ * already final.
+ */
+async function writeKernelIfCompleted(taskId: string, status: TaskStatusType): Promise<void> {
+  if (isMemoryKernelEnabled() && status === TaskStatus.COMPLETED) await writeRunMemoryViaKernel(taskId);
+}
+
+/**
+ * The kernel write after finalize lost its transition to another writer, for a
+ * path that does not read the row again: the agent may have completed the task
+ * first. Reads the row only with the kernel on. Never throws.
+ */
+async function writeKernelIfWinnerCompleted(taskId: string): Promise<void> {
+  if (!isMemoryKernelEnabled()) return;
+  try {
+    await writeKernelIfCompleted(taskId, (await loadTask(taskId, true)).status);
+  } catch (err) {
+    logger.warn('Could not read the task for its memory kernel write; nothing written', {
+      task_id: taskId, metric_type: 'memory_kernel_write_failed', error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+/**
  * Finalize a task: write terminal status, emit events, release concurrency.
  * @param taskId - the task ID.
  * @param pollState - the final poll state.
@@ -1076,6 +1253,7 @@ async function finalizeMicrovmSupervisorFailure(
   } catch (error) {
     const winner = await loadTask(taskId, true);
     if (!TERMINAL_STATUSES.includes(winner.status)) throw error;
+    await writeKernelIfCompleted(taskId, winner.status);
     await emitTaskEvent(taskId, `task_${winner.status.toLowerCase()}`, {
       final_status: winner.status, poll_attempts: pollState.attempts,
     }, correlation);
@@ -1147,6 +1325,7 @@ async function finalizeTaskOutcome(taskId: string, pollState: PollState, userId:
       const reread = await loadTask(taskId, true);
       if (TERMINAL_STATUSES.includes(reread.status)) {
         log.info('Heartbeat path: task already terminal after failed transition', { status: reread.status });
+        await writeKernelIfCompleted(taskId, reread.status);
         await emitTaskEvent(taskId, `task_${reread.status.toLowerCase()}`, {
           final_status: reread.status,
           poll_attempts: pollState.attempts,
@@ -1176,8 +1355,10 @@ async function finalizeTaskOutcome(taskId: string, pollState: PollState, userId:
       log.warn('Failed to stamp TTL on terminal task', { error: err instanceof Error ? err.message : String(err) });
     }
 
-    // Memory fallback: if the agent did not write memory, write a minimal episode
-    if (MEMORY_ID && !task.memory_written) {
+    // Memory fallback: if the agent did not write memory, write a minimal episode.
+    // Not with the memory kernel (PoC): the orchestrator then holds no memory
+    // grant, and kernel runs never read V1 episodes.
+    if (MEMORY_ID && !task.memory_written && !isMemoryKernelEnabled()) {
       log.info('Agent did not write memory — writing fallback episode');
       try {
         // Coerce at the shared helper rather than ``Number(...)`` so a
@@ -1217,6 +1398,8 @@ async function finalizeTaskOutcome(taskId: string, pollState: PollState, userId:
       }
     }
 
+    await writeKernelIfCompleted(taskId, currentStatus);
+
     await emitTaskEvent(taskId, `task_${currentStatus.toLowerCase()}`, {
       final_status: currentStatus,
       poll_attempts: pollState.attempts,
@@ -1247,6 +1430,7 @@ async function finalizeTaskOutcome(taskId: string, pollState: PollState, userId:
     } catch (err) {
       // Task may have transitioned concurrently — re-read and accept
       log.warn('Finalization transition failed, task may have transitioned concurrently', { error: err instanceof Error ? err.message : String(err) });
+      await writeKernelIfWinnerCompleted(taskId);
     }
     await emitTaskEvent(taskId, terminalStatus === TaskStatus.FAILED ? 'task_failed' : 'task_timed_out', {
       reason: currentStatus === TaskStatus.AWAITING_APPROVAL
@@ -1268,6 +1452,7 @@ async function finalizeTaskOutcome(taskId: string, pollState: PollState, userId:
       });
     } catch (err) {
       log.warn('Finalization transition from HYDRATING failed, task may have transitioned concurrently', { error: err instanceof Error ? err.message : String(err) });
+      await writeKernelIfWinnerCompleted(taskId);
     }
     await emitTaskEvent(taskId, 'task_failed', {
       reason: 'session_never_started',

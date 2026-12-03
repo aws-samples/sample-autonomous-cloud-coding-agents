@@ -46,13 +46,13 @@ export function stripAnsi(text: string): string {
  * Component names shown to the operator, keyed by top-level construct id in `AgentStack`.
  * A nested stack is one resource of the root stack, under its own id, whatever it holds:
  * `ConcurrencyMaintenance` is the scheduled maintenance jobs, `Microvm` the Lambda MicroVM
- * backend in its nested layout.
+ * backend in its nested layout, `MemoryKernelStack` the memory kernel (`enableMemoryKernel`).
  */
 const COMPONENTS: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['Networking', ['AgentVpc', 'DnsFirewall']],
   ['Task API & sign-in', ['TaskApi']],
   ['Agent runtime', [
-    'Runtime', 'RuntimeApplicationLogGroup', 'RuntimeUsageLogGroup', 'AgentMemory', 'AgentSessionRole', 'InputGuardrail',
+    'Runtime', 'RuntimeApplicationLogGroup', 'RuntimeUsageLogGroup', 'AgentMemory', 'MemoryKernelStack', 'AgentSessionRole', 'InputGuardrail',
     'CdkLogGroupLogsDeliveryPolicy', 'EcsAgentCluster', 'AgentImage', 'EcsPayloadBucket', 'LambdaMicrovmCompute', 'Microvm',
   ]],
   ['Task data & storage', [

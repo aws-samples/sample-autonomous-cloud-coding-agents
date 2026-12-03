@@ -22,6 +22,8 @@ import { GetSecretValueCommand, ResourceNotFoundException, SecretsManagerClient 
 import { formatBlockerReason } from './error-classifier';
 import { logger } from './logger';
 import { loadMemoryContext, type MemoryContext } from './memory';
+import { isMemoryKernelEnabled, loadRunMemoryViaKernel } from './memory-kernel/client';
+import type { MemoryUsed } from './memory-kernel/ledger';
 import { sanitizeExternalContent } from './sanitization';
 import { type TaskRecord } from './types';
 import { makeClient } from './ua';
@@ -122,6 +124,17 @@ export interface HydratedContext {
   readonly resolved_branch_name?: string;
   readonly resolved_base_branch?: string;
   readonly content_trust?: Readonly<Record<string, ContentTrustLevel>>;
+}
+
+/**
+ * What hydration returns: the hydrated context and, in memory kernel mode (PoC),
+ * the refs and labels of what the run was served, for the PR's "Memory used"
+ * section. The orchestrator sends ``memory_used`` to the agent as a payload key
+ * of its own, never inside ``hydrated_context``: an agent image that predates
+ * the kernel forbids unknown keys there, and would fail the task.
+ */
+export interface HydrationResult extends HydratedContext {
+  readonly memory_used?: MemoryUsed;
 }
 
 // ---------------------------------------------------------------------------
@@ -1247,25 +1260,50 @@ export interface HydrateContextOptions {
 }
 
 /**
+ * Memory for this run. With the memory kernel deployed (PoC), memory comes
+ * only from the kernel Lambda, which loads, screens and records the run's
+ * pack; otherwise V1 reads AgentCore Memory under ``actorNamespace``. Never rejects.
+ */
+async function loadRunMemory(
+  task: TaskRecord,
+  memoryId: string | undefined,
+  actorNamespace: string,
+  memoryTokenBudget?: number,
+): Promise<{ memoryContext?: MemoryContext; memoryUsed?: MemoryUsed }> {
+  if (isMemoryKernelEnabled()) return loadRunMemoryViaKernel(task.task_id);
+  return {
+    memoryContext: memoryId
+      ? await loadMemoryContext(memoryId, actorNamespace, task.task_description, memoryTokenBudget)
+      : undefined,
+  };
+}
+
+/** The ``memory_used`` field of a hydration result: present only when the kernel served memory (PoC). */
+function memoryUsedField(memoryUsed: MemoryUsed | undefined): { memory_used?: MemoryUsed } {
+  return memoryUsed ? { memory_used: memoryUsed } : {};
+}
+
+/**
  * Hydrate context for a task: resolve GitHub token, fetch issue/PR, enforce
  * token budget, assemble the user prompt, and screen through Bedrock Guardrail
  * for prompt injection (PR tasks; new_task when issue content is present).
  * @param task - the task record from DynamoDB.
  * @param options - optional per-repo overrides.
- * @returns the hydrated context. `guardrail_blocked` is set when the guardrail
- *          intervened (PR tasks: always screened; new_task: screened when issue content is present).
+ * @returns the hydrated context, with `memory_used` in memory kernel mode. `guardrail_blocked` is set
+ *          when the guardrail intervened (PR tasks: always screened; new_task: screened when issue content is present).
  * @throws GuardrailScreeningError when the Bedrock Guardrail API call fails
  *         (fail-closed — propagated to prevent unscreened content from reaching the agent).
  * @throws RequiredContextUnavailableError when the pull request of a PR task, or the issue
  *         of a task that has no description, cannot be fetched.
  */
-// eslint-disable-next-line complexity -- predates the ceiling (46, down from 47 when it landed); must not grow
-export async function hydrateContext(task: TaskRecord, options?: HydrateContextOptions): Promise<HydratedContext> {
+// eslint-disable-next-line complexity -- predates the ceiling (44, down from 47 when it landed); must not grow
+export async function hydrateContext(task: TaskRecord, options?: HydrateContextOptions): Promise<HydrationResult> {
   // The sanitizer results of this hydration only, so the map never outgrows one task's context
   sanitizedTexts.clear();
   const sources: string[] = [];
   let issue: GitHubIssueContext | undefined;
   let memoryContext: MemoryContext | undefined;
+  let memoryUsed: MemoryUsed | undefined;
 
   try {
     // Fetch GitHub issue, memory context, and PR context in parallel
@@ -1283,17 +1321,16 @@ export async function hydrateContext(task: TaskRecord, options?: HydrateContextO
     // takes the repo-bound path below. Memory is keyed per-user (user:{user_id})
     // rather than per-repo (ADR-014 addendum 2026-06-08).
     if (!task.repo) {
-      const repolessMemory = memoryId
-        ? await loadMemoryContext(memoryId, `user:${task.user_id}`, task.task_description, memoryTokenBudget)
-        : undefined;
+      const repoless = await loadRunMemory(task, memoryId, `user:${task.user_id}`, memoryTokenBudget);
       const repolessSources: string[] = [];
-      if (repolessMemory) repolessSources.push('memory');
+      if (repoless.memoryContext) repolessSources.push('memory');
       if (task.task_description) repolessSources.push('task_description');
       const repolessPrompt = assembleUserPrompt(task.task_id, undefined, undefined, task.task_description);
       return {
         version: 1,
         user_prompt: repolessPrompt,
-        memory_context: repolessMemory,
+        memory_context: repoless.memoryContext,
+        ...memoryUsedField(repoless.memoryUsed),
         sources: repolessSources,
         token_estimate: estimateTokens(repolessPrompt),
         truncated: false,
@@ -1327,9 +1364,7 @@ export async function hydrateContext(task: TaskRecord, options?: HydrateContextO
         return undefined;
       })(),
       // Memory context load (fail-open)
-      memoryId
-        ? loadMemoryContext(memoryId, repo, task.task_description, memoryTokenBudget)
-        : Promise.resolve(undefined),
+      loadRunMemory(task, memoryId, repo, memoryTokenBudget),
       // PR fetch (only for PR task types)
       (async () => {
         if (isPrTask && task.pr_number !== undefined && tokenSecretArn) {
@@ -1351,7 +1386,8 @@ export async function hydrateContext(task: TaskRecord, options?: HydrateContextO
     ]);
 
     issue = issueResult;
-    memoryContext = memoryResult;
+    memoryContext = memoryResult.memoryContext;
+    memoryUsed = memoryResult.memoryUsed;
 
     if (issue) {
       sources.push('issue');
@@ -1453,10 +1489,11 @@ export async function hydrateContext(task: TaskRecord, options?: HydrateContextO
 
       const guardrailBlocked = formatGuardrailBlocked(screenResult, 'PR context');
 
-      const prContext: HydratedContext = {
+      const prContext: HydrationResult = {
         version: 1,
         user_prompt: userPrompt,
         memory_context: memoryContext,
+        ...memoryUsedField(memoryUsed),
         resolved_branch_name: resolvedBranchName,
         resolved_base_branch: resolvedBaseBranch,
         sources,
@@ -1493,6 +1530,7 @@ export async function hydrateContext(task: TaskRecord, options?: HydrateContextO
       user_prompt: userPrompt,
       issue,
       memory_context: memoryContext,
+      ...memoryUsedField(memoryUsed),
       sources,
       token_estimate: tokenEstimate,
       truncated: budgetResult.truncated,

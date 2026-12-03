@@ -17,8 +17,10 @@
  *  SOFTWARE.
  */
 
-import { CrossRegionInferenceProfileRegion } from '@aws-cdk/aws-bedrock-alpha';
-import { Node } from 'constructs';
+import { CrossRegionInferenceProfileRegion, type IBedrockInvokable } from '@aws-cdk/aws-bedrock-alpha';
+import { ArnFormat, Stack } from 'aws-cdk-lib';
+import * as iam from 'aws-cdk-lib/aws-iam';
+import { type IConstruct, Node } from 'constructs';
 // Aliased locals: the re-export block below makes these part of this module's public
 // API, but a re-export does not bind names in local scope, so the functions here need
 // their own import.
@@ -48,6 +50,42 @@ export {
   geoPrefixOf,
   inferenceProfileId,
 } from '../handlers/shared/bedrock-model-constants';
+
+/**
+ * The account's default Bedrock project in the stack's Region.
+ *
+ * Newer models authorize each `bedrock-runtime` invocation against this project as
+ * well as against the inference profile and foundation model (AWS documents it on the
+ * model cards: "Your IAM identity needs `bedrock:InvokeModel` permission for ... your
+ * AWS account's default project"). Claude Opus 5.5, the platform default, is one: a
+ * grant naming only the model and the profile fails at turn 0 with AccessDenied on
+ * `project/default`. Every model grant site adds this ARN too.
+ */
+export function defaultBedrockProjectArn(scope: IConstruct): string {
+  return Stack.of(scope).formatArn({
+    service: 'bedrock',
+    resource: 'project',
+    resourceName: 'default',
+    arnFormat: ArnFormat.SLASH_RESOURCE_NAME,
+  });
+}
+
+/** {@link defaultBedrockProjectArn} as an invokable, for the grant lists built from models. */
+export class BedrockDefaultProject implements IBedrockInvokable {
+  public readonly invokableArn: string;
+
+  constructor(scope: IConstruct) {
+    this.invokableArn = defaultBedrockProjectArn(scope);
+  }
+
+  public grantInvoke(grantee: iam.IGrantable): iam.Grant {
+    return iam.Grant.addToPrincipal({
+      grantee,
+      actions: ['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'],
+      resourceArns: [this.invokableArn],
+    });
+  }
+}
 
 /** CDK context key whose value (a string array) overrides the model set. */
 export const BEDROCK_MODELS_CONTEXT_KEY = 'bedrockModels';

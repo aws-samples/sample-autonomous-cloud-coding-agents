@@ -10,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1850,6 +1850,68 @@ class TestInvocationParamContract:
             self._fake_req(),
         )
         assert params["merge_branches"] == ["ok", "ok2"]
+
+
+class TestMemoryUsedReachesRunTask:
+    """Memory kernel PoC: the payload's own ``memory_used`` key reaches ``run_task``.
+
+    On both server paths: ``/invocations`` (AgentCore) and the MicroVM ``/run``
+    hook. ``run_task`` validates it; here it is forwarded as sent.
+    """
+
+    _MEMORY_USED: ClassVar[dict] = {
+        "pack_id": "pk_t-mem",
+        "load_status": "ok",
+        "members": [{"ref": "ep_01A@1", "label": "M1 episode"}],
+    }
+
+    @staticmethod
+    def _capture(monkeypatch) -> tuple[dict, threading.Event]:
+        seen: dict = {}
+        started = threading.Event()
+
+        def fake_run_task(**kwargs):
+            seen.update(kwargs)
+            started.set()
+
+        monkeypatch.setattr(server, "run_task", fake_run_task)
+        monkeypatch.setattr(server.task_state, "write_terminal", MagicMock())
+        return seen, started
+
+    def test_extracted_and_absent_by_default(self):
+        fake_request: Any = _FakeRequest()
+        payload = {"repo_url": "o/r", "task_description": "x", "task_id": "t-1"}
+        assert server._extract_invocation_params(payload, fake_request)["memory_used"] is None
+        params = server._extract_invocation_params(
+            {**payload, "memory_used": self._MEMORY_USED}, fake_request
+        )
+        assert params["memory_used"] == self._MEMORY_USED
+
+    def test_invocations_path(self, client, monkeypatch):
+        seen, started = self._capture(monkeypatch)
+        body = _invocation_payload("t-mem")
+        body["input"]["memory_used"] = self._MEMORY_USED
+
+        r = client.post("/invocations", json=body)
+
+        assert r.status_code == 200
+        assert started.wait(timeout=5.0)
+        assert seen["memory_used"] == self._MEMORY_USED
+
+    def test_microvm_run_hook_path(self, client, monkeypatch, baked_platform_env):
+        seen, started = self._capture(monkeypatch)
+        agent_payload = {
+            "task_id": "t-mem",
+            "repo_url": "o/r",
+            "prompt": "x",
+            "memory_used": self._MEMORY_USED,
+        }
+
+        r = client.post(RUN_HOOK, json=_run_hook_body({"agent_payload": agent_payload}))
+
+        assert r.status_code == 200
+        assert started.wait(timeout=5.0)
+        assert seen["memory_used"] == self._MEMORY_USED
 
 
 # --------------------------------------------------------------------------

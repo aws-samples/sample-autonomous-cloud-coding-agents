@@ -47,6 +47,20 @@ export class MicrovmStartUncertainError extends Error {
 }
 
 /**
+ * `recordSessionStart` did not record the session it was given: both of its
+ * conditional writes failed, so the task row does not name the session, and the
+ * read that settles the race failed or found no race to settle. Nothing else
+ * will stop that session. The original error is the `cause`; its name and
+ * message are kept, so retries, logs and the failure message read as before.
+ */
+export class SessionNotRecordedError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = cause instanceof Error ? cause.name : 'SessionNotRecordedError';
+  }
+}
+
+/**
  * WHO should act, and whether retrying the SAME request can help — the axis a
  * channel reader needs to answer "just retry, or tell my admin?". Distinct from
  * ``category`` (which names WHAT broke) and from ``retryable`` (a plain boolean
