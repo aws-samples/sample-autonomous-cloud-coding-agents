@@ -131,7 +131,7 @@ describe('scanDenyReason', () => {
 
   test('does not take a longer run after an AWS key id for its secret', () => {
     // A secret access key has exactly 40 characters.
-    const input =`${FIX_AWS_KEY}:${'a'.repeat(41)}`;
+    const input = `${FIX_AWS_KEY}:${'a'.repeat(41)}`;
     expect(scanDenyReason(input)).toBe(`[REDACTED-AWS_KEY]:${'a'.repeat(41)}`);
   });
 
