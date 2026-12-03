@@ -86,3 +86,10 @@ updates:
           - "version-update:semver-major"
           - "version-update:semver-minor"
           - "version-update:semver-patch"
+      # typescript-eslint 8.x supports TypeScript <6.1 only (peer range
+      # ">=4.8.4 <6.1.0"). TypeScript 7 in the grouped update crashes the web
+      # eslint step and the emulator suite, which holds back every other npm
+      # update. Move to TypeScript 7 by hand once typescript-eslint supports it.
+      - dependency-name: "typescript"
+        update-types:
+          - "version-update:semver-major"
