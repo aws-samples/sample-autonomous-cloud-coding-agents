@@ -5,7 +5,9 @@ import sys
 import uuid
 from datetime import UTC
 
-from models import AttachmentConfig, TaskConfig
+from pydantic import ValidationError
+
+from models import AttachmentConfig, MemoryUsed, TaskConfig
 from shared_constants import SHARED_CONSTANTS
 from shell import log
 
@@ -548,6 +550,7 @@ def build_config(
     initial_approval_gate_count: int = 0,
     approval_gate_cap: int | None = None,
     attachments: list[dict] | None = None,
+    memory_used: dict | None = None,
 ) -> TaskConfig:
     """Build and validate configuration from explicit parameters.
 
@@ -676,7 +679,27 @@ def build_config(
         initial_approval_gate_count=initial_approval_gate_count,
         approval_gate_cap=approval_gate_cap,
         attachments=validated_attachments,
+        memory_used=_memory_used_or_none(memory_used),
     )
+
+
+def _memory_used_or_none(raw: dict | None) -> MemoryUsed | None:
+    """Memory kernel PoC: the payload's ``memory_used``, or None when absent or invalid.
+
+    Memory fails open: a value the strict patterns reject is logged and dropped,
+    so the run goes on without kernel mode (no debrief, no "Memory used"
+    section) instead of failing.
+    """
+    parsed: MemoryUsed | None = None
+    if raw is not None:
+        try:
+            parsed = MemoryUsed.model_validate(raw)
+        except ValidationError as err:
+            log(
+                "WARN",
+                f"Ignoring invalid memory_used from the orchestrator: {err.error_count()} error(s)",
+            )
+    return parsed
 
 
 def get_config() -> TaskConfig:

@@ -94,6 +94,7 @@ jest.mock('@aws-sdk/client-s3', () => ({
 // `realOrchestrator` below) so the persisted metadata shape is genuinely
 // exercised, not mirrored.
 const mockTransitionTask = jest.fn();
+const mockRecordSessionStart = jest.fn();
 const mockEmitTaskEvent = jest.fn();
 const mockFinalizeTask = jest.fn();
 const mockPollTaskStatus = jest.fn();
@@ -129,6 +130,7 @@ jest.mock('../../src/handlers/shared/orchestrator', () => ({
   loadTask: (...args: unknown[]) => mockLoadTask(...args),
   pollTaskStatus: (...a: unknown[]) => mockPollTaskStatus(...a),
   transitionTask: (...a: unknown[]) => mockTransitionTask(...a),
+  recordSessionStart: (...a: unknown[]) => mockRecordSessionStart(...a),
   buildComputeMetadata: realOrchestrator.buildComputeMetadata,
 }));
 
@@ -165,6 +167,7 @@ const realOrchestrator = jest.requireActual('../../src/handlers/shared/orchestra
 import type { DurableExecutionHandler } from '@aws/durable-execution-sdk-js';
 import { TaskStatus } from '../../src/constructs/task-status';
 import { handler as exportedHandler } from '../../src/handlers/orchestrate-task';
+import { SessionNotRecordedError } from '../../src/handlers/shared/error-classifier';
 import type { MicrovmLifecycleSnapshot } from '../../src/handlers/shared/microvm/lifecycle';
 import { LambdaMicrovmComputeStrategy, MICROVM_RUN_HOOK_PAYLOAD_LIMIT_BYTES } from '../../src/handlers/shared/strategies/lambda-microvm-strategy';
 
@@ -290,6 +293,7 @@ beforeEach(() => {
   mockHydrateAndTransition.mockReset().mockResolvedValue({ repo_url: 'org/repo', task_id: 'TASK001' });
   mockLoadBlueprint.mockReset().mockResolvedValue({ compute_type: 'lambda-microvm', runtime_arn: '' });
   mockTransitionTask.mockReset().mockResolvedValue(undefined);
+  mockRecordSessionStart.mockReset().mockResolvedValue({ outcome: 'transitioned' });
   mockEmitTaskEvent.mockReset().mockResolvedValue(undefined);
   mockFinalizeTask.mockReset().mockResolvedValue(undefined);
   mockFailTask.mockReset().mockResolvedValue(undefined);
@@ -501,7 +505,7 @@ describe('orchestrate-task for a lambda-microvm task', () => {
       clientToken: 'TASK001', closed: false, ...(savedHandle ? { handle: savedHandle } : {}),
     }));
     mockSaveHandle.mockImplementation(async (_taskId, _token, handle) => { savedHandle = handle; });
-    mockTransitionTask.mockImplementationOnce(async () => { registered = true; });
+    mockRecordSessionStart.mockImplementationOnce(async () => { registered = true; return { outcome: 'transitioned' }; });
     mockLoadTask.mockImplementation(async (_id, consistentRead) => ({
       task_id: 'TASK001',
       user_id: 'user-1',
@@ -519,7 +523,7 @@ describe('orchestrate-task for a lambda-microvm task', () => {
     };
     await handler({ task_id: 'TASK001' }, replayContext as never);
     expect(commandsOfType('RunMicrovm')).toHaveLength(1);
-    expect(mockTransitionTask).toHaveBeenCalledTimes(1);
+    expect(mockRecordSessionStart).toHaveBeenCalledTimes(1);
     expect(stepConfigs['start-session'].retryStrategy(new Error('failed'), 1)).toEqual({ shouldRetry: false });
     expect(mockFailTask).not.toHaveBeenCalled();
   });
@@ -656,10 +660,9 @@ describe('orchestrate-task for a lambda-microvm task', () => {
     // RunMicrovm actually went out.
     expect(commandsOfType('RunMicrovm')).toHaveLength(1);
 
-    expect(mockTransitionTask).toHaveBeenCalledTimes(1);
-    const [, from, to, attrs] = mockTransitionTask.mock.calls[0];
-    expect(from).toBe(TaskStatus.HYDRATING);
-    expect(to).toBe(TaskStatus.RUNNING);
+    // HYDRATING -> RUNNING, tolerating the agent having moved it first.
+    expect(mockRecordSessionStart).toHaveBeenCalledTimes(1);
+    const [, attrs] = mockRecordSessionStart.mock.calls[0];
     expect(attrs.compute_type).toBe('lambda-microvm');
     // ADR-021: the P3 approve/deny Lambdas resume from exactly these two keys.
     expect(attrs.compute_metadata).toEqual({
@@ -858,7 +861,7 @@ describe('orchestrate-task for a lambda-microvm task', () => {
       // The service created the computer, but registration did not commit.
       // Its start receipt retains the ID; normal task polling has not started.
       runMicrovmOk();
-      mockTransitionTask.mockRejectedValueOnce(new Error('ConditionalCheckFailedException'));
+      mockRecordSessionStart.mockRejectedValueOnce(new Error('ConditionalCheckFailedException'));
 
       await handler({ task_id: 'TASK001' }, fakeContext().ctx as never);
       expect(failedTransition()[3].error_message).toContain('ConditionalCheckFailedException');
@@ -868,9 +871,20 @@ describe('orchestrate-task for a lambda-microvm task', () => {
       expect(terminates[0].input).toEqual({ microvmIdentifier: MICROVM_ID });
     });
 
+    test('a session that could not be recorded is terminated once, by the reap', async () => {
+      runMicrovmOk();
+      mockRecordSessionStart.mockRejectedValueOnce(new SessionNotRecordedError(
+        Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' }),
+      ));
+
+      await handler({ task_id: 'TASK001' }, fakeContext().ctx as never);
+      expect(failedTransition()[3].error_message).toContain('ConditionalCheckFailedException: The conditional request failed');
+      expect(commandsOfType('TerminateMicrovm')).toHaveLength(1);
+    });
+
     test('still fails the task with the ORIGINAL error — the reap never masks it', async () => {
       runMicrovmOk();
-      mockTransitionTask.mockRejectedValueOnce(new Error('persist exploded'));
+      mockRecordSessionStart.mockRejectedValueOnce(new Error('persist exploded'));
 
       await handler({ task_id: 'TASK001' }, fakeContext().ctx as never);
       expect(failedTransition()[3].error_message).toContain('persist exploded');
@@ -886,7 +900,7 @@ describe('orchestrate-task for a lambda-microvm task', () => {
 
     test('a failing TerminateMicrovm does not replace the original error', async () => {
       runMicrovmOk();
-      mockTransitionTask.mockRejectedValueOnce(new Error('persist exploded'));
+      mockRecordSessionStart.mockRejectedValueOnce(new Error('persist exploded'));
       const reapErr = new Error('terminate denied');
       reapErr.name = 'AccessDeniedException';
       mockMicrovmSend.mockRejectedValueOnce(reapErr);
@@ -904,7 +918,7 @@ describe('orchestrate-task for a lambda-microvm task', () => {
       // "structurally". If it ever regresses, the reap must still not become the
       // error the user is shown — the session-start failure is the actionable one.
       runMicrovmOk();
-      mockTransitionTask.mockRejectedValueOnce(new Error('persist exploded'));
+      mockRecordSessionStart.mockRejectedValueOnce(new Error('persist exploded'));
       const stopSpy = jest.spyOn(LambdaMicrovmComputeStrategy.prototype, 'stopSession')
         .mockRejectedValueOnce(new Error('stopSession itself threw'));
 

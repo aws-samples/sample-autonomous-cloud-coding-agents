@@ -47,6 +47,7 @@ from post_hooks import (
 from progress_writer import _ProgressWriter
 from prompt_builder import build_system_prompt, discover_project_config
 from shell import log, log_error_cw
+from task_debrief import upload_task_debrief
 from telemetry import (
     _TrajectoryWriter,
     format_bytes,
@@ -547,7 +548,8 @@ def _run_repoless_task(
     # Fail-open: a memory write failure must not fail the task.
     memory_written = False
     effective_memory_id = memory_id or os.environ.get("MEMORY_ID", "")
-    if effective_memory_id and config.user_id:
+    # With the memory kernel (PoC) the agent writes no memory.
+    if effective_memory_id and config.user_id and config.memory_used is None:
         memory_written = agent_memory.write_task_episode(
             memory_id=effective_memory_id,
             actor=f"user:{config.user_id}",
@@ -1089,6 +1091,7 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
     user_id: str = "",
     attachments: list[dict] | None = None,
     resolved_assets: list[dict] | None = None,
+    memory_used: dict | None = None,
 ) -> dict:
     """Run the full agent pipeline and return a serialized result dict.
 
@@ -1146,6 +1149,7 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
         initial_approval_gate_count=initial_approval_gate_count,
         approval_gate_cap=approval_gate_cap,
         attachments=attachments,
+        memory_used=memory_used,
     )
 
     # Inject Cedar policies into config for the PolicyEngine in runner.py
@@ -1715,6 +1719,7 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
                         lint_passed,
                         agent_result=agent_result,
                         strategy=ensure_pr_strategy,
+                        memory_used=config.memory_used,
                     )
                     post_span.set_attribute("build.passed", build_passed)
                     post_span.set_attribute("lint.passed", lint_passed)
@@ -1800,9 +1805,13 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
             # Memory write — capture task episode and repo learnings. After the
             # verdict, because the episode records it: later tasks on this
             # repository are given the episode as what happened here before.
+            # With the memory kernel (PoC) the agent writes no memory and nothing
+            # is read from the PR body: it only uploads its debrief for the kernel.
             memory_written = False
             effective_memory_id = memory_id or os.environ.get("MEMORY_ID", "")
-            if effective_memory_id:
+            if config.memory_used is not None:
+                upload_task_debrief(config.task_id)
+            elif effective_memory_id:
                 memory_written = _write_memory(
                     config,
                     setup,

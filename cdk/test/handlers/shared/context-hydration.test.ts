@@ -44,6 +44,14 @@ jest.mock('../../../src/handlers/shared/memory', () => ({
   loadMemoryContext: mockLoadMemoryContext,
 }));
 
+// Memory kernel PoC: off unless a test turns it on (the stack sets MEMORY_KERNEL_FUNCTION_NAME).
+let mockKernelEnabled = false;
+const mockLoadViaKernel = jest.fn();
+jest.mock('../../../src/handlers/shared/memory-kernel/client', () => ({
+  isMemoryKernelEnabled: () => mockKernelEnabled,
+  loadRunMemoryViaKernel: mockLoadViaKernel,
+}));
+
 // Set env vars before importing
 process.env.GITHUB_TOKEN_SECRET_ARN = 'arn:aws:secretsmanager:us-east-1:123456789012:secret:github-token';
 process.env.USER_PROMPT_TOKEN_BUDGET = '100000';
@@ -90,6 +98,7 @@ beforeEach(() => {
   // Pin a clean "no ambient memory" baseline; tests that want memory pass the
   // memoryId option explicitly.
   delete process.env.MEMORY_ID;
+  mockKernelEnabled = false;
 });
 
 // ---------------------------------------------------------------------------
@@ -2373,5 +2382,91 @@ describe('untrusted content boundaries (#492)', () => {
       expect(result.user_prompt.slice(result.user_prompt.indexOf(`\n${END}\n`)))
         .toBe(`\n${END}\n\n## Task\n\nAddress the review feedback on this pull request. Follow the workflow in your system instructions.`);
     });
+  });
+});
+
+describe('hydrateContext — memory kernel (PoC)', () => {
+  const baseTask = {
+    task_id: 'TASK-K1',
+    user_id: 'user-123',
+    status: 'SUBMITTED',
+    repo: 'org/repo',
+    branch_name: 'bgagent/TASK-K1/fix',
+    channel_source: 'api',
+    task_description: 'Fix the flaky test',
+    status_created_at: 'SUBMITTED#2024-01-01T00:00:00Z',
+    created_at: '2024-01-01T00:00:00Z',
+    updated_at: '2024-01-01T00:00:00Z',
+  };
+  const pack = { repo_knowledge: [], past_episodes: ['[ep_A@1 · M1 episode] Run make test.'] };
+  const used = { pack_id: 'pk_TASK-K1', load_status: 'ok', members: [{ ref: 'ep_A@1', label: 'M1 episode' }] };
+  const noneUsed = { pack_id: 'pk_TASK-K1', load_status: 'ok', members: [] };
+
+  beforeEach(() => {
+    mockKernelEnabled = true;
+  });
+
+  test('loads memory through the kernel instead of V1 AgentCore reads', async () => {
+    mockLoadViaKernel.mockResolvedValueOnce({ memoryContext: pack, memoryUsed: used });
+
+    const result = await hydrateContext(baseTask as any, { memoryId: 'mem-test-1' });
+
+    expect(mockLoadMemoryContext).not.toHaveBeenCalled();
+    // The orchestrator names only the run; the kernel reads everything else itself.
+    expect(mockLoadViaKernel).toHaveBeenCalledWith('TASK-K1');
+    expect(result.memory_context).toEqual(pack);
+    expect(result.memory_used).toEqual(used);
+    expect(result.sources).toContain('memory');
+    expect(result.content_trust!.memory).toBe('memory');
+  });
+
+  test('V1 memory (kernel off) never sets memory_used, so the PR gets no Memory used section', async () => {
+    mockKernelEnabled = false;
+    mockLoadMemoryContext.mockResolvedValueOnce(pack);
+
+    const result = await hydrateContext(baseTask as any, { memoryId: 'mem-test-1' });
+
+    expect(result.memory_context).toEqual(pack);
+    expect(result).not.toHaveProperty('memory_used');
+    expect(mockLoadViaKernel).not.toHaveBeenCalled();
+  });
+
+  test('omits memory_context when the kernel serves nothing, but still reports memory_used', async () => {
+    mockLoadViaKernel.mockResolvedValueOnce({ memoryUsed: noneUsed });
+
+    const result = await hydrateContext(baseTask as any);
+
+    expect(mockLoadViaKernel).toHaveBeenCalledWith('TASK-K1');
+    expect(result.memory_context).toBeUndefined();
+    // Still reported, so the PR says no memory was loaded.
+    expect(result.memory_used).toEqual(noneUsed);
+    expect(result.sources).not.toContain('memory');
+  });
+
+  test('routes a repo-less task through the kernel too (it records an exempt manifest)', async () => {
+    mockLoadViaKernel.mockResolvedValueOnce({ memoryUsed: noneUsed });
+    const { repo: _omit, ...repoless } = baseTask;
+
+    const result = await hydrateContext(
+      { ...repoless, resolved_workflow: { id: 'default/agent-v1', version: '1.0.0' } } as any,
+      { memoryId: 'mem-test-1' },
+    );
+
+    expect(mockLoadMemoryContext).not.toHaveBeenCalled();
+    expect(mockLoadViaKernel).toHaveBeenCalledTimes(1);
+    expect(result.memory_context).toBeUndefined();
+  });
+
+  test('still fails a PR task whose pull request cannot be fetched', async () => {
+    mockLoadViaKernel.mockResolvedValueOnce({ memoryContext: pack, memoryUsed: used });
+    mockSmSend.mockResolvedValueOnce({ SecretString: 'ghp_test' });
+    mockFetch.mockResolvedValue({ ok: false, status: 502, json: async () => ({}) });
+    const prTask = { ...baseTask, resolved_workflow: { id: 'coding/pr-iteration-v1', version: '1.0.0' }, pr_number: 10 };
+
+    try {
+      await expect(hydrateContext(prTask as any)).rejects.toThrow('Failed to fetch PR #10 context from GitHub');
+    } finally {
+      mockFetch.mockReset();
+    }
   });
 });

@@ -76,6 +76,13 @@ class TestRunTaskFromPayload:
         assert seen["max_turns"] == 50
         assert isinstance(seen["max_turns"], int)
 
+    def test_forwards_memory_used_by_name(self):
+        # Memory kernel PoC: its own payload key, next to hydrated_context (no alias).
+        used = {"pack_id": "pk_1", "load_status": "ok", "members": []}
+        seen = _capture({"hydrated_context": {"user_prompt": "x"}, "memory_used": used})
+        assert seen["memory_used"] == used
+        assert seen["hydrated_context"] == {"user_prompt": "x"}
+
     def test_ignores_unknown_payload_keys(self):
         # github_token_secret_arn is on the payload but is NOT a run_task param
         # (it's consumed platform-side); passing it as **kwargs would TypeError.

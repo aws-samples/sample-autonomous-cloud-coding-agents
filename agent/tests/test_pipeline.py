@@ -46,6 +46,155 @@ class TestStartCommentPolicy:
         assert _should_post_start_comment("linear", "coding/pr-iteration-v1")
 
 
+class TestMemoryUsedReachesEnsurePr:
+    """Memory kernel PoC: the payload's memory_used is handed to ensure_pr."""
+
+    @pytest.mark.parametrize("memory_used_case", ["valid", "invalid", "absent"])
+    @patch("runner.run_agent")
+    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.discover_project_config")
+    @patch("repo.setup_repo")
+    @patch("pipeline.task_span")
+    @patch("pipeline.task_state")
+    def test_memory_used_threaded_from_the_payload(
+        self,
+        _mock_task_state,
+        mock_task_span,
+        mock_setup_repo,
+        _mock_discover,
+        _mock_build_prompt,
+        mock_run_agent,
+        monkeypatch,
+        memory_used_case,
+    ):
+        monkeypatch.setenv("GITHUB_TOKEN", "ghp_test")
+        monkeypatch.setenv("AWS_REGION", "us-east-1")
+        mock_setup_repo.return_value = RepoSetup(
+            repo_dir="/workspace/repo", branch="bgagent/test/branch", build_before=True
+        )
+
+        async def fake_run_agent(_prompt, _system_prompt, config, cwd=None, trajectory=None):
+            return AgentResult(status="success", turns=1, cost_usd=0.01, num_turns=1)
+
+        mock_run_agent.side_effect = fake_run_agent
+        mock_span = MagicMock()
+        mock_span.__enter__ = MagicMock(return_value=mock_span)
+        mock_span.__exit__ = MagicMock(return_value=False)
+        mock_task_span.return_value = mock_span
+
+        memory_used = {
+            "pack_id": "pk_test-id",
+            "load_status": "ok",
+            "members": [{"ref": "ep_01A@1", "label": "M1 episode"}],
+        }
+        payload_value = {
+            "valid": memory_used,
+            # Fails open: an invalid value drops kernel mode, not the task.
+            "invalid": {**memory_used, "members": [{"ref": "ep_01A@1", "label": "**x**"}]},
+            "absent": None,
+        }[memory_used_case]
+        mock_ensure_pr = MagicMock(return_value="https://github.com/org/repo/pull/1")
+
+        with (
+            patch("pipeline.ensure_committed", return_value=False),
+            patch("pipeline.verify_build", return_value=VerifyOutcome(passed=True)),
+            patch("pipeline.verify_lint", return_value=VerifyOutcome(passed=True)),
+            patch("pipeline.ensure_pr", mock_ensure_pr),
+            patch("pipeline.get_disk_usage", return_value=0),
+            patch("pipeline.print_metrics"),
+        ):
+            from pipeline import run_task
+
+            run_task(
+                repo_url="owner/repo",
+                task_description="fix bug",
+                github_token="ghp_test",
+                aws_region="us-east-1",
+                task_id="test-id",
+                hydrated_context={"version": 1, "user_prompt": "fix bug"},
+                memory_used=payload_value,
+            )
+
+        passed = mock_ensure_pr.call_args.kwargs["memory_used"]
+        if memory_used_case == "valid":
+            assert passed is not None and passed.model_dump() == memory_used
+        else:
+            assert passed is None
+
+
+class TestKernelModeMemoryWrites:
+    """Memory kernel PoC: in kernel mode the agent uploads its debrief and writes no memory."""
+
+    @pytest.mark.parametrize("kernel_mode", [True, False])
+    @patch("runner.run_agent")
+    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.discover_project_config")
+    @patch("repo.setup_repo")
+    @patch("pipeline.task_span")
+    @patch("pipeline.task_state")
+    def test_debrief_upload_replaces_v1_memory_writes(
+        self,
+        _mock_task_state,
+        mock_task_span,
+        mock_setup_repo,
+        _mock_discover,
+        _mock_build_prompt,
+        mock_run_agent,
+        monkeypatch,
+        kernel_mode,
+    ):
+        monkeypatch.setenv("GITHUB_TOKEN", "ghp_test")
+        monkeypatch.setenv("AWS_REGION", "us-east-1")
+        mock_setup_repo.return_value = RepoSetup(
+            repo_dir="/workspace/repo", branch="bgagent/test/branch", build_before=True
+        )
+
+        async def fake_run_agent(_prompt, _system_prompt, config, cwd=None, trajectory=None):
+            return AgentResult(status="success", turns=1, cost_usd=0.01, num_turns=1)
+
+        mock_run_agent.side_effect = fake_run_agent
+        mock_span = MagicMock()
+        mock_span.__enter__ = MagicMock(return_value=mock_span)
+        mock_span.__exit__ = MagicMock(return_value=False)
+        mock_task_span.return_value = mock_span
+
+        memory_used = (
+            {"pack_id": "pk_test-id", "load_status": "ok", "members": []} if kernel_mode else None
+        )
+        mock_upload = MagicMock(return_value=None)
+        mock_write_memory = MagicMock(return_value=True)
+
+        with (
+            patch("pipeline.ensure_committed", return_value=False),
+            patch("pipeline.verify_build", return_value=VerifyOutcome(passed=True)),
+            patch("pipeline.verify_lint", return_value=VerifyOutcome(passed=True)),
+            patch("pipeline.ensure_pr", return_value="https://github.com/org/repo/pull/1"),
+            patch("pipeline.upload_task_debrief", mock_upload),
+            patch("pipeline._write_memory", mock_write_memory),
+            patch("pipeline.get_disk_usage", return_value=0),
+            patch("pipeline.print_metrics"),
+        ):
+            from pipeline import run_task
+
+            run_task(
+                repo_url="owner/repo",
+                task_description="fix bug",
+                github_token="ghp_test",
+                aws_region="us-east-1",
+                task_id="test-id",
+                hydrated_context={"version": 1, "user_prompt": "fix bug"},
+                memory_id="mem-1",
+                memory_used=memory_used,
+            )
+
+        if kernel_mode:
+            mock_upload.assert_called_once_with("test-id")
+            mock_write_memory.assert_not_called()
+        else:
+            mock_upload.assert_not_called()
+            mock_write_memory.assert_called_once()
+
+
 class TestCedarPoliciesInjection:
     @patch("runner.run_agent")
     @patch("pipeline.build_system_prompt")
@@ -687,6 +836,65 @@ class TestRepoLessPipeline:
         ]
         assert result["status"] == "error"
         assert result["error"] == "repo-less run_agent produced no result"
+
+    @pytest.mark.parametrize("kernel_mode", [True, False])
+    @patch("runner.run_agent")
+    @patch("repo.setup_repo")
+    @patch("pipeline.task_span")
+    @patch("pipeline.task_state")
+    def test_repoless_task_writes_no_v1_memory_in_kernel_mode(
+        self,
+        _mock_task_state,
+        mock_task_span,
+        _mock_setup_repo,
+        mock_run_agent,
+        monkeypatch,
+        kernel_mode,
+    ):
+        """Memory kernel PoC: a repo-less kernel-mode run writes no V1 episode."""
+        monkeypatch.setenv("AWS_REGION", "us-east-1")
+        monkeypatch.setenv("ARTIFACTS_BUCKET_NAME", "artifacts-bkt")
+
+        async def fake_run_agent(_prompt, _system_prompt, config, cwd=None, trajectory=None):
+            return AgentResult(
+                status="success",
+                turns=1,
+                cost_usd=0.01,
+                num_turns=1,
+                result_text="## Summary\nDone.",
+            )
+
+        mock_run_agent.side_effect = fake_run_agent
+        mock_task_span.return_value = self._mock_span()
+        memory_used = (
+            {"pack_id": "pk_rl", "load_status": "ok", "members": []} if kernel_mode else None
+        )
+        mock_episode = MagicMock(return_value=True)
+
+        with (
+            patch("pipeline.get_disk_usage", return_value=0),
+            patch("pipeline.print_metrics"),
+            patch("pipeline._maybe_upload_trace", return_value=None),
+            patch("aws_session.tenant_client", return_value=MagicMock()),
+            patch("memory.write_task_episode", mock_episode),
+        ):
+            from pipeline import run_task
+
+            run_task(
+                task_description="Summarise these three papers",
+                aws_region="us-east-1",
+                task_id="repoless-k",
+                resolved_workflow={"id": "default/agent-v1", "version": "1.0.0"},
+                hydrated_context={"version": 1, "user_prompt": "Summarise"},
+                memory_id="mem-1",
+                user_id="user-1",
+                memory_used=memory_used,
+            )
+
+        if kernel_mode:
+            mock_episode.assert_not_called()
+        else:
+            mock_episode.assert_called_once()
 
     @patch("runner.run_agent")
     @patch("repo.setup_repo")
