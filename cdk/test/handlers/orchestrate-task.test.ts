@@ -39,14 +39,6 @@ jest.mock('../../src/handlers/shared/context-hydration', () => ({
   hydrateContext: mockHydrateContext,
 }));
 
-// Memory kernel PoC: off unless a test turns it on.
-let mockKernelEnabled = false;
-const mockWriteRunMemoryViaKernel = jest.fn();
-jest.mock('../../src/handlers/shared/memory-kernel/client', () => ({
-  isMemoryKernelEnabled: () => mockKernelEnabled,
-  writeRunMemoryViaKernel: mockWriteRunMemoryViaKernel,
-}));
-
 const mockWriteMinimalEpisode = jest.fn();
 jest.mock('../../src/handlers/shared/memory', () => ({
   writeMinimalEpisode: mockWriteMinimalEpisode,
@@ -82,7 +74,7 @@ process.env.MAX_CONCURRENT_TASKS_PER_USER = '3';
 process.env.TASK_RETENTION_DAYS = '90';
 process.env.MEMORY_ID = 'mem-test-default';
 
-import { classifyError, SessionNotRecordedError } from '../../src/handlers/shared/error-classifier';
+import { classifyError } from '../../src/handlers/shared/error-classifier';
 import {
   admissionControl,
   emitTaskEvent,
@@ -96,10 +88,8 @@ import {
   pollTaskStatus,
   queueTask,
   transitionTask,
-  recordSessionStart,
 } from '../../src/handlers/shared/orchestrator';
 import { RegistryResolutionError } from '../../src/handlers/shared/registry/types';
-import { fakeTaskRow } from './fake-task-row';
 
 const baseTask = {
   task_id: 'TASK001',
@@ -173,28 +163,6 @@ describe('hydrateAndTransition', () => {
     expect(payload.branch_name).toBe('bgagent/TASK001/fix-bug');
     expect(payload.prompt).toBe('Fix the bug');
     expect(payload.hydrated_context).toEqual(mockHydratedContext);
-    expect(payload).not.toHaveProperty('memory_used');
-  });
-
-  // Memory kernel PoC (review B5): an agent image that predates the kernel forbids
-  // unknown hydrated_context keys and would fail the task, but ignores an unknown
-  // payload key. So what the kernel served travels next to hydrated_context.
-  test.each([
-    ['ok', [{ ref: 'ep_01A@1', label: 'M1 episode' }]],
-    ['loader_unavailable', []],
-  ])('in kernel mode memory_used (%s) is its own payload key, never inside hydrated_context', async (loadStatus, members) => {
-    const memoryUsed = { pack_id: 'pk_TASK001', load_status: loadStatus, members };
-    mockDdbSend.mockResolvedValue({});
-    mockHydrateContext.mockResolvedValueOnce({ ...mockHydratedContext, memory_used: memoryUsed });
-
-    const payload = await hydrateAndTransition(baseTask as any);
-
-    expect(payload.memory_used).toEqual(memoryUsed);
-    expect(payload.hydrated_context).toEqual(mockHydratedContext);
-    // As the compute strategies serialize it for the agent.
-    const wire = JSON.parse(JSON.stringify(payload));
-    expect(Object.keys(wire.hydrated_context)).not.toContain('memory_used');
-    expect(wire.memory_used).toEqual(memoryUsed);
   });
 
   test('includes issue_number when present', async () => {
@@ -1707,150 +1675,6 @@ describe('transitionTask', () => {
   });
 });
 
-describe('recordSessionStart', () => {
-  // The session this start launched, and one an earlier start already recorded.
-  const attrs = {
-    session_id: 'session-B',
-    started_at: '2026-11-07T00:05:00Z',
-    compute_type: 'agentcore',
-    compute_metadata: { runtimeArn: 'arn:runtime/b' },
-    agent_runtime_arn: 'arn:runtime/b',
-  };
-  const recordedA = {
-    session_id: 'session-A',
-    started_at: '2026-11-07T00:00:00Z',
-    compute_type: 'agentcore',
-    compute_metadata: { runtimeArn: 'arn:runtime/a' },
-    agent_runtime_arn: 'arn:runtime/a',
-  };
-
-  // The fake replaces the client's implementation for these tests only.
-  let previousSend: ReturnType<typeof mockDdbSend.getMockImplementation>;
-  beforeEach(() => { previousSend = mockDdbSend.getMockImplementation(); });
-  afterEach(() => { mockDdbSend.mockImplementation(previousSend); });
-
-  /** One task row behind the document client; returns it to inspect after the call. */
-  function taskRow(fields: Record<string, unknown>) {
-    const fake = fakeTaskRow({ task_id: 'TASK001', ...fields });
-    mockDdbSend.mockImplementation(fake.send);
-    return fake;
-  }
-
-  test('moves HYDRATING to RUNNING with the session attributes', async () => {
-    const fake = taskRow({ status: 'HYDRATING' });
-
-    await expect(recordSessionStart('TASK001', attrs)).resolves.toEqual({ outcome: 'transitioned' });
-
-    expect(fake.writes()).toBe(1);
-    expect(fake.row).toMatchObject({ status: 'RUNNING', session_id: 'session-B', agent_runtime_arn: 'arn:runtime/b' });
-  });
-
-  test('when the agent moved the task to RUNNING first, records the session without a status change', async () => {
-    const fake = taskRow({ status: 'RUNNING', started_at: '2026-11-07T00:04:00Z', status_created_at: 'RUNNING#agent' });
-
-    await expect(recordSessionStart('TASK001', attrs)).resolves.toEqual({ outcome: 'agent_started_first' });
-
-    expect(fake.row).toMatchObject({
-      status: 'RUNNING',
-      status_created_at: 'RUNNING#agent',
-      session_id: 'session-B',
-      compute_metadata: { runtimeArn: 'arn:runtime/b' },
-      started_at: '2026-11-07T00:04:00Z', // the agent's
-    });
-  });
-
-  test('records the same session again (a replay of the same start)', async () => {
-    const fake = taskRow({ status: 'RUNNING', ...attrs });
-
-    await expect(recordSessionStart('TASK001', attrs)).resolves.toEqual({ outcome: 'agent_started_first' });
-
-    expect(fake.row).toMatchObject({ status: 'RUNNING', session_id: 'session-B' });
-  });
-
-  test.each(['RUNNING', 'AWAITING_APPROVAL', 'FINALIZING'])(
-    'never replaces the session a %s task names, and returns the recorded row',
-    async (status) => {
-      const fake = taskRow({ status, ...recordedA });
-      const before = structuredClone(fake.row);
-
-      const result = await recordSessionStart('TASK001', attrs);
-
-      expect(result).toEqual({ outcome: 'already_recorded', task: expect.objectContaining({ session_id: 'session-A' }) });
-      expect(fake.writes()).toBe(0);
-      expect(fake.row).toEqual(before);
-    },
-  );
-
-  test.each([
-    ['COMPLETED', recordedA],
-    ['FAILED', recordedA],
-    ['TIMED_OUT', {}],
-    ['CANCELLED', {}],
-  ])('writes nothing to a %s task', async (status, fields) => {
-    const fake = taskRow({ status, ...fields });
-    const before = structuredClone(fake.row);
-
-    await expect(recordSessionStart('TASK001', attrs)).resolves.toEqual({ outcome: 'terminal', status });
-
-    expect(fake.writes()).toBe(0);
-    expect(fake.row).toEqual(before);
-  });
-
-  test('keeps the original failure in a state the agent cannot move a task to', async () => {
-    taskRow({ status: 'SUBMITTED' });
-
-    const err = await recordSessionStart('TASK001', attrs).catch((e: unknown) => e);
-
-    // Typed, so the caller stops the session it started; the name and message are the original's.
-    expect(err).toBeInstanceOf(SessionNotRecordedError);
-    expect(err).toMatchObject({ name: 'ConditionalCheckFailedException', message: 'The conditional request failed' });
-    expect((err as Error).cause).toMatchObject({ name: 'ConditionalCheckFailedException' });
-  });
-
-  test('throws SessionNotRecordedError when the read that settles a lost race fails', async () => {
-    const fake = taskRow({ status: 'RUNNING', ...recordedA });
-    const throttled = Object.assign(new Error('Rate exceeded'), { name: 'ThrottlingException' });
-    mockDdbSend.mockImplementation(async (cmd: any) => {
-      if (cmd._type === 'Get') throw throttled;
-      return fake.send(cmd);
-    });
-
-    const err = await recordSessionStart('TASK001', attrs).catch((e: unknown) => e);
-
-    expect(err).toBeInstanceOf(SessionNotRecordedError);
-    expect(err).toMatchObject({ name: 'ThrottlingException', message: 'Rate exceeded' });
-    expect((err as Error).cause).toBe(throttled);
-    expect(fake.writes()).toBe(0);
-    expect(fake.row.session_id).toBe('session-A');
-  });
-
-  test('rethrows a non-conditional failure without a second write', async () => {
-    mockDdbSend.mockRejectedValueOnce(new Error('ProvisionedThroughputExceeded'));
-
-    // Not typed: the write may have committed with its response lost, and the
-    // row would then name this session, so the caller must not stop it.
-    const err = await recordSessionStart('TASK001', attrs).catch((e: unknown) => e);
-
-    expect(err).toEqual(new Error('ProvisionedThroughputExceeded'));
-    expect(err).not.toBeInstanceOf(SessionNotRecordedError);
-    expect(mockDdbSend).toHaveBeenCalledTimes(1);
-  });
-
-  test('rethrows a failed session write on a task the agent moved first as it is (it may have committed)', async () => {
-    const fake = taskRow({ status: 'RUNNING' });
-    const throttled = Object.assign(new Error('Rate exceeded'), { name: 'ThrottlingException' });
-    mockDdbSend.mockImplementation(async (cmd: any) => {
-      if (cmd._type === 'Update' && !cmd.input.ExpressionAttributeValues?.[':fromStatus']) throw throttled;
-      return fake.send(cmd);
-    });
-
-    const err = await recordSessionStart('TASK001', attrs).catch((e: unknown) => e);
-
-    expect(err).toBe(throttled);
-    expect(fake.writes()).toBe(0);
-  });
-});
-
 describe('transitionTask TTL stamping', () => {
   test('stamps TTL when transitioning to terminal state FAILED', async () => {
     mockDdbSend.mockResolvedValueOnce({}); // UpdateCommand
@@ -2004,67 +1828,6 @@ describe('finalizeTask — memory fallback', () => {
     );
   });
 
-  test('skips writeMinimalEpisode with the memory kernel (the orchestrator holds no memory grant)', async () => {
-    mockKernelEnabled = true;
-    try {
-      mockDdbSend
-        .mockResolvedValueOnce({ Item: { ...baseTask, status: 'COMPLETED', memory_written: false } })
-        .mockResolvedValue({});
-      await finalizeTask('TASK001', { attempts: 10, lastStatus: 'COMPLETED' }, 'user-123');
-      expect(mockWriteMinimalEpisode).not.toHaveBeenCalled();
-      // Instead the kernel writes what the run proposed, before the terminal event.
-      expect(mockWriteRunMemoryViaKernel).toHaveBeenCalledWith('TASK001');
-    } finally {
-      mockKernelEnabled = false;
-    }
-  });
-
-  test('writes to the memory kernel before the task_completed event', async () => {
-    mockKernelEnabled = true;
-    const previousSend = mockDdbSend.getMockImplementation();
-    const order: string[] = [];
-    try {
-      mockWriteRunMemoryViaKernel.mockImplementationOnce(async () => { order.push('kernel'); });
-      mockDdbSend.mockImplementation(async (cmd: any) => {
-        if (cmd._type === 'Get') return { Item: { ...baseTask, status: 'COMPLETED' } };
-        if (cmd._type === 'Put' && cmd.input.Item?.event_type) order.push(cmd.input.Item.event_type);
-        return {};
-      });
-      await finalizeTask('TASK001', { attempts: 10, lastStatus: 'COMPLETED' }, 'user-123');
-      expect(order).toEqual(['kernel', 'task_completed']);
-    } finally {
-      mockKernelEnabled = false;
-      mockDdbSend.mockImplementation(previousSend);
-    }
-  });
-
-  test.each(['FAILED', 'CANCELLED', 'TIMED_OUT'])(
-    'does not invoke the memory kernel for a %s task (the writer stores nothing for it)',
-    async (status) => {
-      mockKernelEnabled = true;
-      try {
-        mockDdbSend
-          .mockResolvedValueOnce({ Item: { ...baseTask, status } })
-          .mockResolvedValue({});
-        await finalizeTask('TASK001', { attempts: 10, lastStatus: status as any }, 'user-123');
-        expect(mockWriteRunMemoryViaKernel).not.toHaveBeenCalled();
-        expect(mockDdbSend.mock.calls.some(([cmd]) => cmd.input.Item?.event_type === `task_${status.toLowerCase()}`))
-          .toBe(true);
-      } finally {
-        mockKernelEnabled = false;
-      }
-    },
-  );
-
-  test('does not call the memory kernel without it (V1 memory)', async () => {
-    mockWriteMinimalEpisode.mockResolvedValueOnce(true);
-    mockDdbSend
-      .mockResolvedValueOnce({ Item: { ...baseTask, status: 'COMPLETED', memory_written: false } })
-      .mockResolvedValue({});
-    await finalizeTask('TASK001', { attempts: 10, lastStatus: 'COMPLETED' }, 'user-123');
-    expect(mockWriteRunMemoryViaKernel).not.toHaveBeenCalled();
-  });
-
   test('skips writeMinimalEpisode when memory_written is true', async () => {
     mockDdbSend
       .mockResolvedValueOnce({ Item: { ...baseTask, status: 'COMPLETED', memory_written: true } })
@@ -2107,113 +1870,6 @@ describe('finalizeTask — memory fallback', () => {
     // Should complete without throwing
     await finalizeTask('TASK001', { attempts: 10, lastStatus: 'COMPLETED' }, 'user-123');
     expect(mockWriteMinimalEpisode).toHaveBeenCalled();
-  });
-});
-
-describe('finalizeTask — memory kernel write when another writer ends the task first', () => {
-  const supervisor = {
-    version: 1 as const,
-    microvmId: 'vm',
-    firstObservedAtMs: 1,
-    sessionDeadlineMs: 28_800_001,
-    lifetimeVerified: true,
-    consecutivePollFailures: 3,
-    consecutiveResumeFailures: 0,
-    anomalyReported: false,
-    nextPollInMs: 5_000,
-  };
-  const vmRow = {
-    ...baseTask,
-    compute_type: 'lambda-microvm',
-    session_id: 'vm',
-    compute_metadata: { microvmId: 'vm', endpoint: 'https://vm.example' },
-  };
-
-  let previousSend: ReturnType<typeof mockDdbSend.getMockImplementation>;
-  beforeEach(() => { previousSend = mockDdbSend.getMockImplementation(); });
-  afterEach(() => {
-    mockKernelEnabled = false;
-    mockDdbSend.mockImplementation(previousSend);
-    mockWriteRunMemoryViaKernel.mockReset();
-  });
-
-  /**
-   * A task row whose finalize transition loses: the agent writes `winner` just
-   * before it. Returns the kernel calls, task events and slot releases in order,
-   * and the reads of the task row.
-   */
-  function agentEndsFirst(row: Record<string, unknown>, winner: string) {
-    const order: string[] = [];
-    let reads = 0;
-    let status = row.status;
-    mockWriteRunMemoryViaKernel.mockImplementation(async () => { order.push('kernel'); });
-    mockDdbSend.mockImplementation(async (cmd: any) => {
-      if (cmd.input.TableName === 'TaskEvents') { order.push(cmd.input.Item.event_type); return {}; }
-      if (cmd.input.TableName === 'UserConcurrency') { order.push('decrement'); return {}; }
-      if (cmd._type === 'Get') { reads++; return { Item: { ...row, status } }; }
-      if (cmd.input.ExpressionAttributeValues?.[':fromStatus']) {
-        status = winner;
-        throw Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' });
-      }
-      return {};
-    });
-    return { order, reads: () => reads };
-  }
-
-  const paths: Array<[string, Record<string, unknown>, Record<string, unknown>, string]> = [
-    ['the stale-heartbeat path', { ...baseTask, status: 'RUNNING' }, { sessionUnhealthy: true }, 'task_completed'],
-    ['the MicroVM supervisor path', { ...vmRow, status: 'RUNNING' },
-      { microvmSupervisor: supervisor, microvmFailureReason: 'substrate-read-failed' }, 'task_completed'],
-    // These two paths emit their own event whatever the winner wrote, as on main.
-    ['the poll timeout', { ...baseTask, status: 'RUNNING' }, {}, 'task_timed_out'],
-    ['the poll timeout while HYDRATING', { ...baseTask, status: 'HYDRATING' }, {}, 'task_failed'],
-  ];
-
-  test.each(paths)('%s: a task the agent completed first gets the kernel write before its event', async (_path, row, poll, event) => {
-    mockKernelEnabled = true;
-    const { order } = agentEndsFirst(row, 'COMPLETED');
-
-    await finalizeTask('TASK001', { attempts: 3, ...poll }, 'user-123');
-
-    expect(mockWriteRunMemoryViaKernel).toHaveBeenCalledWith('TASK001');
-    expect(order).toEqual(['kernel', event, 'decrement']);
-  });
-
-  test.each(paths)('%s: a task the agent failed first gets no kernel write', async (_path, row, poll) => {
-    mockKernelEnabled = true;
-    const { order } = agentEndsFirst(row, 'FAILED');
-
-    await finalizeTask('TASK001', { attempts: 3, ...poll }, 'user-123');
-
-    expect(mockWriteRunMemoryViaKernel).not.toHaveBeenCalled();
-    expect(order.filter(step => step === 'decrement')).toHaveLength(1);
-  });
-
-  test.each(paths)('%s without the kernel: no kernel write and no extra read', async (_path, row, poll) => {
-    const { order, reads } = agentEndsFirst(row, 'COMPLETED');
-
-    await finalizeTask('TASK001', { attempts: 3, ...poll }, 'user-123');
-
-    expect(mockWriteRunMemoryViaKernel).not.toHaveBeenCalled();
-    expect(order).not.toContain('kernel');
-    // The strong read at the start, and the stale-heartbeat and supervisor paths' own re-read.
-    expect(reads()).toBe('sessionUnhealthy' in poll || 'microvmSupervisor' in poll ? 2 : 1);
-  });
-
-  test('the poll timeout: a failed read for the kernel write still emits the event and releases the slot once', async () => {
-    mockKernelEnabled = true;
-    const { order } = agentEndsFirst({ ...baseTask, status: 'RUNNING' }, 'COMPLETED');
-    const send = mockDdbSend.getMockImplementation()!;
-    let gets = 0;
-    mockDdbSend.mockImplementation(async (cmd: any) => {
-      if (cmd._type === 'Get' && ++gets === 2) throw Object.assign(new Error('Rate exceeded'), { name: 'ThrottlingException' });
-      return send(cmd);
-    });
-
-    await finalizeTask('TASK001', { attempts: 3 }, 'user-123');
-
-    expect(mockWriteRunMemoryViaKernel).not.toHaveBeenCalled();
-    expect(order).toEqual(['task_timed_out', 'decrement']);
   });
 });
 
