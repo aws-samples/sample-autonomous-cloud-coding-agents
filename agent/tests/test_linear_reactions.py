@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from typing import ClassVar
 from unittest.mock import MagicMock, patch
@@ -17,7 +18,7 @@ from linear_reactions import (
     react_task_finished,
     react_task_started,
 )
-from shell import drop_held_secrets, hold_secret
+from shell import drop_held_secrets, held_secret, hold_secret
 
 
 @pytest.fixture(autouse=True)
@@ -238,7 +239,9 @@ class TestAgentSessionTasks:
 
         assert rid is None
         graphql.assert_not_called()
-        transition.assert_called_once_with("issue-1", "started", ["In Progress"])
+        transition.assert_called_once_with(
+            "issue-1", "started", ["In Progress"], self.SESSION_METADATA
+        )
 
     def test_finish_skips_reactions_but_transitions_state(self, monkeypatch):
         graphql = MagicMock()
@@ -251,7 +254,9 @@ class TestAgentSessionTasks:
         )
 
         graphql.assert_not_called()
-        transition.assert_called_once_with("issue-1", "started", ["In Review"])
+        transition.assert_called_once_with(
+            "issue-1", "started", ["In Review"], self.SESSION_METADATA
+        )
 
 
 class TestFailureIsSwallowed:
@@ -667,6 +672,129 @@ class TestAuthCircuitBreaker:
         assert linear_reactions._auth_circuit_open is True
 
 
+def _secret(access_token) -> dict:
+    """What Secrets Manager returns for a workspace's secret that holds ``access_token``."""
+    bundle = {"access_token": access_token, "expires_at": "2999-01-01T00:00:00Z"}
+    return {"SecretString": json.dumps(bundle)}
+
+
+def _answer(status: int, data: dict | None = None) -> MagicMock:
+    """Linear's answer with HTTP ``status``; ``data`` is the GraphQL data of a 200."""
+    return MagicMock(status_code=status, content=b"{}", **{"json.return_value": {"data": data}})
+
+
+class TestRepeatAfter401:
+    """Linear may refuse a token once it has been replaced, and a Lambda can store
+    the replacement while a task runs. After a 401 for the token the task holds,
+    the workspace's secret is read again; when it holds another token, the call is
+    sent once more with that one, which the task holds from then on."""
+
+    METADATA: ClassVar[dict[str, str]] = {
+        "linear_issue_id": "issue-1",
+        "linear_oauth_secret_arn": "arn:secret",
+    }
+
+    @pytest.fixture
+    def secrets_manager(self, monkeypatch):
+        """The task holds ``lin_api_old``; the workspace's secret holds ``lin_api_new``."""
+        monkeypatch.setenv("AWS_REGION", "us-east-1")
+        hold_secret("LINEAR_API_TOKEN", "lin_api_old")
+        client = MagicMock()
+        client.get_secret_value.return_value = _secret("lin_api_new")
+        monkeypatch.setattr("boto3.client", MagicMock(return_value=client))
+        return client
+
+    @pytest.mark.parametrize("refused", range(4), ids=["eyes", "mark", "states", "state change"])
+    def test_refused_call_of_the_final_update_is_sent_once_more_with_the_token_stored_since(
+        self, secrets_manager, capfd, refused
+    ):
+        in_progress = {"id": "s-prog", "name": "In Progress", "type": "started", "position": 2}
+        in_review = {"id": "s-review", "name": "In Review", "type": "started", "position": 1002}
+        team = {"states": {"nodes": [in_progress, in_review]}}
+        answers = [
+            _ok_delete_response(),
+            _ok_response(),
+            _answer(200, {"issue": {"state": in_progress, "team": team}}),
+            _answer(200, {"issueUpdate": {"success": True}}),
+        ]
+        answers.insert(refused, _answer(401))
+        with patch("linear_reactions.requests.post", side_effect=answers) as post:
+            react_task_finished(
+                "linear",
+                self.METADATA,
+                success=True,
+                started_reaction_id="r-eyes",
+                transition_state=True,
+            )
+
+        sent = post.call_args_list
+        sent_with = [request.kwargs["headers"]["Authorization"] for request in sent]
+        assert sent_with == ["lin_api_old"] * (refused + 1) + ["lin_api_new"] * (4 - refused)
+        assert sent[refused].kwargs["json"] == sent[refused + 1].kwargs["json"]
+        # The update ran to its end, on the answers to the repeated calls.
+        assert sent[-1].kwargs["json"]["variables"] == {"id": "issue-1", "stateId": "s-review"}
+        secrets_manager.get_secret_value.assert_called_once_with(SecretId="arn:secret")
+        assert linear_reactions._consecutive_auth_failures == 0
+        logged = capfd.readouterr().out
+        assert "HTTP 401 from Linear; stored token changed, repeating" in logged
+        assert "lin_api_" not in logged
+
+    def test_eyes_refused_at_the_start_are_posted_with_the_token_stored_since(
+        self, secrets_manager
+    ):
+        answers = [_answer(401), *_clean_start_calls(reaction_id="r-new")]
+        with patch("linear_reactions.requests.post", side_effect=answers) as post:
+            assert react_task_started("linear", self.METADATA) == "r-new"
+            _join_sweep_thread()
+
+        # The sweep that follows is handed the token the task holds by then.
+        sent_with = [request.kwargs["headers"]["Authorization"] for request in post.call_args_list]
+        assert sent_with == ["lin_api_old", "lin_api_new", "lin_api_new", "lin_api_new"]
+
+    @pytest.mark.parametrize(
+        ("status", "token", "stored", "reads", "logged"),
+        [
+            (403, "", "lin_api_new", 0, "HTTP 403 from Linear (auth)"),
+            (401, "lin_api_of_a_sweep", "lin_api_new", 0, "HTTP 401 from Linear (auth)"),
+            (401, "", "lin_api_old", 1, "HTTP 401 from Linear (auth)"),
+            (401, "", 42, 1, "stored token not read again: TypeError"),
+        ],
+        ids=["403", "a caller's own token", "the same token stored", "a token that is no string"],
+    )
+    def test_is_not_repeated_and_counts_one_auth_failure(
+        self, secrets_manager, capfd, status, token, stored, reads, logged
+    ):
+        """A sweep is handed its token and may outlive its task: a token read for it
+        would be held as that of the task running by then. A read that raises (``42``
+        is no token) is one more failure of an advisory call, as a request error is."""
+        secrets_manager.get_secret_value.return_value = _secret(stored)
+        with patch("linear_reactions.requests.post", return_value=_answer(status)) as post:
+            assert linear_reactions._graphql("query Q { x }", {}, token, self.METADATA) is None
+
+        assert post.call_count == 1
+        assert secrets_manager.get_secret_value.call_count == reads
+        assert held_secret("LINEAR_API_TOKEN") == "lin_api_old"
+        assert linear_reactions._consecutive_auth_failures == 1
+        assert logged in capfd.readouterr().out
+
+    def test_token_stored_since_that_is_refused_as_well_counts_one_auth_failure(
+        self, secrets_manager
+    ):
+        with patch("linear_reactions.requests.post", return_value=_answer(401)) as post:
+            react_task_finished("linear", self.METADATA, success=True)
+            assert (post.call_count, linear_reactions._consecutive_auth_failures) == (2, 1)
+            # From here the secret holds the token that was refused: no repeat, and
+            # the third 401 in a row opens the circuit as before.
+            react_task_finished("linear", self.METADATA, success=True)
+            react_task_finished("linear", self.METADATA, success=True)
+
+        sent_with = [request.kwargs["headers"]["Authorization"] for request in post.call_args_list]
+        assert sent_with == ["lin_api_old", "lin_api_new", "lin_api_new", "lin_api_new"]
+        assert linear_reactions._auth_circuit_open is True
+        # The secret is read once for each refused call of the task, never for the repeat.
+        assert secrets_manager.get_secret_value.call_count == 3
+
+
 class TestTransitionIssueState:
     """Workflow-state transition: a writeable single task moves the issue
     Backlog → In Progress →
@@ -690,7 +818,7 @@ class TestTransitionIssueState:
     def test_backlog_to_in_progress_moves_forward(self):
         set_calls = []
 
-        def fake_graphql(query, variables):
+        def fake_graphql(query, variables, **_):
             if "IssueStates" in query:
                 return self._issue(self._cur("Backlog"))
             set_calls.append(variables)
@@ -704,7 +832,7 @@ class TestTransitionIssueState:
     def test_in_progress_to_in_review_on_finish(self):
         set_calls = []
 
-        def fake_graphql(query, variables):
+        def fake_graphql(query, variables, **_):
             if "IssueStates" in query:
                 return self._issue(self._cur("In Progress"))
             set_calls.append(variables)
@@ -718,7 +846,7 @@ class TestTransitionIssueState:
         """A human already marked it Done — a start transition must NOT reopen it."""
         set_calls = []
 
-        def fake_graphql(query, variables):
+        def fake_graphql(query, variables, **_):
             if "IssueStates" in query:
                 return self._issue(self._cur("Done"))
             set_calls.append(variables)
@@ -739,7 +867,7 @@ class TestTransitionIssueState:
         ]
         set_calls = []
 
-        def fake_graphql(query, variables):
+        def fake_graphql(query, variables, **_):
             if "IssueStates" in query:
                 return {"issue": {"state": states[0], "team": {"states": {"nodes": states}}}}
             set_calls.append(variables)
@@ -752,7 +880,7 @@ class TestTransitionIssueState:
     def test_no_op_when_already_in_target_state(self):
         set_calls = []
 
-        def fake_graphql(query, variables):
+        def fake_graphql(query, variables, **_):
             if "IssueStates" in query:
                 return self._issue(self._cur("In Progress"))
             set_calls.append(variables)
@@ -782,7 +910,9 @@ class TestTransitionIssueState:
         ):
             react_task_started("linear", {"linear_issue_id": "issue-1"}, transition_state=True)
             _join_sweep_thread()
-        trans.assert_called_once_with("issue-1", "started", ["In Progress"])
+        trans.assert_called_once_with(
+            "issue-1", "started", ["In Progress"], {"linear_issue_id": "issue-1"}
+        )
 
     def test_finish_success_transitions_to_in_review_when_gated(self, monkeypatch):
         monkeypatch.setenv("LINEAR_API_TOKEN", "lin_api_test")
@@ -800,7 +930,9 @@ class TestTransitionIssueState:
                 started_reaction_id="r-eyes",
                 transition_state=True,
             )
-        trans.assert_called_once_with("issue-1", "started", ["In Review"])
+        trans.assert_called_once_with(
+            "issue-1", "started", ["In Review"], {"linear_issue_id": "issue-1"}
+        )
 
     def test_finish_failure_does_not_transition(self, monkeypatch):
         """A failed run leaves the state (In Progress) — the ❌ conveys it."""

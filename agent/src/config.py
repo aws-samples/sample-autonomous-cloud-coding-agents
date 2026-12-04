@@ -196,8 +196,9 @@ def resolve_linear_api_token(  # noqa: C901 -- 34 when the ceiling of 15 was set
     short-circuits the lookup so the agent can run outside the runtime.
     ``force`` skips that short-circuit and resolves again: the pipeline passes
     it before the final reaction, because the token cached when the task
-    started may have expired since. When nothing can be resolved then, the
-    cached value stays in place.
+    started may have expired since, and ``linear_reactions`` passes it after
+    a 401 from Linear. When nothing can be resolved then, the cached value
+    stays in place.
 
     Returns an empty string when the credential is absent — ``linear_reactions``
     then skips its reactions/state calls (best-effort, logged). This function is
