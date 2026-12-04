@@ -91,13 +91,47 @@ describe('listRepoConfigs', () => {
     expect(ddbSend).toHaveBeenCalledTimes(2);
   });
 
-  test('rejects a scanned row with an unexpected status', async () => {
-    ddbSend.mockResolvedValueOnce({
-      Items: [{ repo: 'acme/a', status: 'disabled' }],
-    });
+  test('leaves out a scanned row it cannot read; its line on stderr names the row, the reason and the command that retires it, and nothing else of the row', async () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
+    try {
+      ddbSend.mockResolvedValueOnce({
+        Items: [
+          { repo: 'acme/no-status', build_command: 'make release', cedar_policies: ['forbid (principal, action, resource);'] },
+          { repo: 'acme/a', status: 'active' },
+        ],
+      });
 
-    await expect(listRepoConfigs('us-east-1', 'RepoTable-dev')).rejects.toThrow(/unexpected status/);
+      await expect(listRepoConfigs('us-east-1', 'RepoTable-dev')).resolves.toEqual([
+        { repo: 'acme/a', status: 'active' },
+      ]);
+      expect(warnSpy.mock.calls).toEqual([[
+        "⚠ RepoTable row for 'acme/no-status' has unexpected status 'undefined' (expected one of active, removed). "
+        + "Skipping it; the API treats this repository as not onboarded. 'bgagent repo offboard acme/no-status' marks the record removed.",
+      ]]);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
+
+  // Without a slash, with two, and with a character that a repository name cannot hold.
+  test.each(['acme-typo', 'acme/team/repo', 'acme/my repo'])(
+    "the line for a row it leaves out whose key is not of the form owner/repo ('%s') names the table to delete the item from, and no command",
+    async (key) => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
+      try {
+        ddbSend.mockResolvedValueOnce({ Items: [{ repo: key, build_command: 'make release' }] });
+
+        await expect(listRepoConfigs('us-east-1', 'RepoTable-dev')).resolves.toEqual([]);
+        expect(warnSpy.mock.calls).toEqual([[
+          `⚠ RepoTable row for '${key}' has unexpected status 'undefined' (expected one of active, removed). `
+          + 'Skipping it; the API treats this repository as not onboarded. '
+          + "Its key is not of the form owner/repo, so no bgagent command takes it: delete the item from table 'RepoTable-dev'.",
+        ]]);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    },
+  );
 });
 
 describe('repo command JSON output', () => {
@@ -186,9 +220,7 @@ describe('repo command JSON output', () => {
 
   test('repo onboard --output json redacts the per-repo secret ARN', async () => {
     onboardRepoMock.mockResolvedValue({
-      repo: 'acme/a',
-      status: 'active',
-      github_token_secret_arn: RAW_ARN,
+      config: { repo: 'acme/a', status: 'active', github_token_secret_arn: RAW_ARN },
     });
 
     const cmd = makeRepoCommand();
@@ -255,9 +287,24 @@ describe('repo command JSON output', () => {
     }
   });
 
+  test.each(['text', 'json'])('repo show prints the last change made with the CLI in %s', async format => {
+    const change = { by: 'arn:aws:sts::123456789012:assumed-role/Admin/alice', at: '2026-11-28T10:00:00.000Z', set: ['max_turns'], unset: ['model_id'] };
+    ddbSend.mockResolvedValueOnce({ Item: { repo: 'acme/a', status: 'active', max_turns: 150, last_cli_change: change } });
+
+    await makeRepoCommand().parseAsync(['node', 'test', 'show', 'acme/a', '--region', 'us-east-1', '--output', format]);
+
+    if (format === 'json') {
+      expect(JSON.parse(consoleSpy.mock.calls[0][0] as string).last_cli_change).toEqual(change);
+    } else {
+      expect(consoleSpy.mock.calls.map(call => call[0])).toContain(
+        `last_cli_change              ${change.at} by ${change.by} (repo onboard: set max_turns; unset model_id)`,
+      );
+    }
+  });
+
   test.each(['show', 'onboard'])('repo %s reads all its stack outputs with one stack read', async action => {
     ddbSend.mockResolvedValueOnce({ Item: { repo: 'acme/a', status: 'active' } });
-    onboardRepoMock.mockResolvedValue({ repo: 'acme/a', status: 'active' });
+    onboardRepoMock.mockResolvedValue({ config: { repo: 'acme/a', status: 'active' } });
 
     await makeRepoCommand().parseAsync(['node', 'test', action, 'acme/a', '--region', 'us-east-1']);
 
@@ -297,14 +344,15 @@ describe('repo command JSON output', () => {
   test('onboard --compute-type ecs is ALLOWED when the stack provisioned ECS', async () => {
     getStackOutputMock.mockReset().mockImplementation((_r: string, _s: string, key: string) =>
       Promise.resolve(key === 'ComputeSubstrate' ? 'ecs' : key === 'RepoTableName' ? 'RepoTable-dev' : null));
-    onboardRepoMock.mockResolvedValue({ repo: 'acme/a', status: 'active', compute_type: 'ecs' });
+    onboardRepoMock.mockResolvedValue({ config: { repo: 'acme/a', status: 'active', compute_type: 'ecs' } });
 
     const cmd = makeRepoCommand();
     await cmd.parseAsync([
       'node', 'test', 'onboard', 'acme/a', '--region', 'us-east-1', '--compute-type', 'ecs',
     ]);
     expect(onboardRepoMock).toHaveBeenCalledWith(
-      'us-east-1', 'RepoTable-dev', 'acme/a', expect.objectContaining({ computeType: 'ecs' }));
+      'us-east-1', 'RepoTable-dev', 'acme/a',
+      expect.objectContaining({ set: expect.objectContaining({ compute_type: 'ecs' }) }));
   });
 
   test('onboard --compute-type ecs proceeds against an OLDER stack lacking ComputeSubstrate (null → unknown)', async () => {
@@ -312,7 +360,7 @@ describe('repo command JSON output', () => {
     // (the runtime error is the backstop there).
     getStackOutputMock.mockReset().mockImplementation((_r: string, _s: string, key: string) =>
       Promise.resolve(key === 'ComputeSubstrate' ? null : key === 'RepoTableName' ? 'RepoTable-dev' : null));
-    onboardRepoMock.mockResolvedValue({ repo: 'acme/a', status: 'active', compute_type: 'ecs' });
+    onboardRepoMock.mockResolvedValue({ config: { repo: 'acme/a', status: 'active', compute_type: 'ecs' } });
 
     const cmd = makeRepoCommand();
     await cmd.parseAsync([
@@ -324,7 +372,7 @@ describe('repo command JSON output', () => {
   test('onboard --compute-type agentcore is unaffected by ComputeSubstrate', async () => {
     getStackOutputMock.mockReset().mockImplementation((_r: string, _s: string, key: string) =>
       Promise.resolve(key === 'ComputeSubstrate' ? 'agentcore' : key === 'RepoTableName' ? 'RepoTable-dev' : null));
-    onboardRepoMock.mockResolvedValue({ repo: 'acme/a', status: 'active', compute_type: 'agentcore' });
+    onboardRepoMock.mockResolvedValue({ config: { repo: 'acme/a', status: 'active', compute_type: 'agentcore' } });
 
     const cmd = makeRepoCommand();
     await cmd.parseAsync([
@@ -371,7 +419,7 @@ describe('repo command JSON output', () => {
     getStackOutputMock.mockReset().mockImplementation((_r: string, _s: string, key: string) =>
       Promise.resolve(key === 'ComputeSubstrate' ? 'lambda-microvm' : key === 'RepoTableName' ? 'RepoTable-dev' : null));
     onboardRepoMock.mockResolvedValue({
-      repo: 'acme/a', status: 'active', compute_type: 'lambda-microvm',
+      config: { repo: 'acme/a', status: 'active', compute_type: 'lambda-microvm' },
     });
 
     const cmd = makeRepoCommand();
@@ -382,7 +430,7 @@ describe('repo command JSON output', () => {
     // regional availability probe as the SECOND layer.
     expect(onboardRepoMock).toHaveBeenCalledWith(
       'us-east-1', 'RepoTable-dev', 'acme/a',
-      expect.objectContaining({ computeType: 'lambda-microvm' }));
+      expect.objectContaining({ set: expect.objectContaining({ compute_type: 'lambda-microvm' }) }));
   });
 
   test('onboard --compute-type lambda-microvm is REFUSED on an ECS-only stack', async () => {
@@ -403,7 +451,7 @@ describe('repo command JSON output', () => {
     getStackOutputMock.mockReset().mockImplementation((_r: string, _s: string, key: string) =>
       Promise.resolve(key === 'ComputeSubstrate' ? null : key === 'RepoTableName' ? 'RepoTable-dev' : null));
     onboardRepoMock.mockResolvedValue({
-      repo: 'acme/a', status: 'active', compute_type: 'lambda-microvm',
+      config: { repo: 'acme/a', status: 'active', compute_type: 'lambda-microvm' },
     });
 
     const cmd = makeRepoCommand();
@@ -418,7 +466,7 @@ describe('repo command JSON output', () => {
     // cannot see — `onboardRepo` resolves that and runs its own probe.
     getStackOutputMock.mockReset().mockImplementation((_r: string, _s: string, key: string) =>
       Promise.resolve(key === 'ComputeSubstrate' ? 'agentcore' : key === 'RepoTableName' ? 'RepoTable-dev' : null));
-    onboardRepoMock.mockResolvedValue({ repo: 'acme/a', status: 'active' });
+    onboardRepoMock.mockResolvedValue({ config: { repo: 'acme/a', status: 'active' } });
 
     const cmd = makeRepoCommand();
     await cmd.parseAsync(['node', 'test', 'onboard', 'acme/a', '--region', 'us-east-1']);
@@ -451,12 +499,20 @@ describe('parseRepoConfigRow', () => {
     expect(row.status).toBe('active');
   });
 
-  test('throws on a non-string repo', () => {
-    expect(() => parseRepoConfigRow({ status: 'active' })).toThrow(CliError);
+  test('throws on a non-string repo, with an error that prints nothing of the row', () => {
+    const parse = () => parseRepoConfigRow({ status: 'active', build_command: 'make release' });
+    expect(parse).toThrow(CliError);
+    expect(parse).toThrow(/^RepoTable row is missing a string 'repo' key\.$/);
   });
 
   test('throws on an out-of-union status', () => {
     expect(() => parseRepoConfigRow({ repo: 'acme/a', status: 'paused' }))
-      .toThrow(/unexpected status/);
+      .toThrow(/unexpected status 'paused'/);
+  });
+
+  test('throws a CliError that names the row on a status that cannot be converted to text', () => {
+    const parse = () => parseRepoConfigRow({ repo: 'acme/a', status: { toString: 'x' } });
+    expect(parse).toThrow(CliError);
+    expect(parse).toThrow(/'acme\/a'/);
   });
 });

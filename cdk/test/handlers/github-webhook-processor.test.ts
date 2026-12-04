@@ -31,6 +31,8 @@ jest.mock('@aws-sdk/lib-dynamodb', () => ({
   UpdateCommand: jest.fn((input: unknown) => ({ _type: 'Update', input })),
   QueryCommand: jest.fn((input: unknown) => ({ _type: 'Query', input })),
   GetCommand: jest.fn((input: unknown) => ({ _type: 'Get', input })),
+  // The handler sends no Scan. It is here so that one would reach `ddbSend` and be seen.
+  ScanCommand: jest.fn((input: unknown) => ({ _type: 'Scan', input })),
 }));
 
 const captureScreenshotMock = jest.fn();
@@ -55,15 +57,6 @@ jest.mock('../../src/handlers/shared/linear-feedback', () => ({
   appendOnceToComment: (...args: unknown[]) => appendOnceToCommentMock(...args),
 }));
 
-const findLinearIssueMock = jest.fn();
-const extractLinearIdentifierMock = jest.fn();
-const extractFromBranchMock = jest.fn();
-jest.mock('../../src/handlers/shared/linear-issue-lookup', () => ({
-  findLinearIssueByIdentifier: (...args: unknown[]) => findLinearIssueMock(...args),
-  extractLinearIdentifier: (...args: unknown[]) => extractLinearIdentifierMock(...args),
-  extractLinearIdentifierFromBranch: (...args: unknown[]) => extractFromBranchMock(...args),
-}));
-
 const deliverJiraMock = jest.fn();
 jest.mock('../../src/handlers/shared/jira-deployment-preview', () => ({
   deliverJiraDeploymentPreview: (...args: unknown[]) => deliverJiraMock(...args),
@@ -86,7 +79,6 @@ process.env.TASK_TABLE_NAME = 'TaskTable';
 import { handler } from '../../src/handlers/github-webhook-processor';
 import { normalizeAmplifyPreviewCheck } from '../../src/handlers/shared/github-deployment-status';
 import { logger } from '../../src/handlers/shared/logger';
-import { LOOKUP_ABSENT, lookupFailed, lookupFound } from '../../src/handlers/shared/lookup-result';
 
 /** `head.repo` of a pull request whose branch is in the repository itself, as the GitHub API returns it. */
 const OWN_REPO = { full_name: 'owner/repo' };
@@ -139,12 +131,9 @@ describe('github-webhook-processor handler', () => {
     upsertTaskCommentMock.mockReset();
     postIssueCommentMock.mockReset();
     appendOnceToCommentMock.mockReset();
-    findLinearIssueMock.mockReset();
-    extractLinearIdentifierMock.mockReset();
-    extractFromBranchMock.mockReset();
     // Default: persistScreenshotUrl's UpdateItem succeeds with a NON-integration
-    // task record (no orchestration_sub_issue_id) → standalone Linear comment
-    // still posts, as the pre-existing tests expect. One answer serves both of its
+    // task record (no orchestration_sub_issue_id) that names no tracker issue →
+    // the PR comment is the whole preview. One answer serves both of its
     // commands: the GetItem reads `Item` (the repository of the branch's task),
     // the UpdateItem reads `Attributes` (the task before the write).
     ddbSend.mockReset().mockResolvedValue({ Item: { repo: 'owner/repo' }, Attributes: { channel_metadata: {} } });
@@ -213,23 +202,26 @@ describe('github-webhook-processor handler', () => {
     // the SHA must win, so the screenshot routes to 73's branch.
     resolveGitHubTokenMock.mockResolvedValue('gh-tok');
     fetchOk([
-      { number: 73, state: 'open', title: 't73', body: 'b73', head: { ref: 'bgagent/01T/abca-152-x', sha: 'abc1234', repo: OWN_REPO } },
-      { number: 74, state: 'open', title: 't74', body: 'b74', head: { ref: 'bgagent/01T/abca-153-y', sha: 'def5678', repo: OWN_REPO } },
-      { number: 75, state: 'open', title: 't75', body: 'b75', head: { ref: 'bgagent/01T/abca-154-z', sha: 'aaa9999', repo: OWN_REPO } },
+      { number: 73, state: 'open', title: 't73', body: 'b73', head: { ref: 'bgagent/01T73/abca-152-x', sha: 'abc1234', repo: OWN_REPO } },
+      { number: 74, state: 'open', title: 't74', body: 'b74', head: { ref: 'bgagent/01T74/abca-153-y', sha: 'def5678', repo: OWN_REPO } },
+      { number: 75, state: 'open', title: 't75', body: 'b75', head: { ref: 'bgagent/01T75/abca-154-z', sha: 'aaa9999', repo: OWN_REPO } },
     ]);
     captureScreenshotMock.mockResolvedValueOnce(new Uint8Array([1]));
     s3Send.mockResolvedValueOnce({});
     upsertTaskCommentMock.mockResolvedValueOnce({ commentId: 'cmt-1' });
-    extractFromBranchMock.mockReturnValueOnce('ABCA-152');
-    findLinearIssueMock.mockResolvedValueOnce(lookupFound({ issueId: 'issue-152', linearWorkspaceId: 'ws-1', workspaceSlug: 'abca' }));
+    // The task of each branch records an issue of its own.
+    ddbSend.mockReset().mockImplementation(async (cmd: { input: { Key: { task_id: string } } }) => ({
+      Item: { repo: 'owner/repo' },
+      Attributes: { channel_metadata: { linear_issue_id: `issue-of-${cmd.input.Key.task_id}`, linear_workspace_id: 'ws-1' } },
+    }));
     postIssueCommentMock.mockResolvedValueOnce(true);
 
     await handler(payload());
 
     const commentArg = upsertTaskCommentMock.mock.calls[0][0] as { issueOrPrNumber: number };
     expect(commentArg.issueOrPrNumber).toBe(73);
-    expect(extractFromBranchMock).toHaveBeenCalledWith('bgagent/01T/abca-152-x');
-    expect(postIssueCommentMock.mock.calls[0][1]).toBe('issue-152');
+    expect(sentToTable('Update')).toEqual([expect.objectContaining({ Key: { task_id: '01T73' } })]);
+    expect(postIssueCommentMock.mock.calls[0][1]).toBe('issue-of-01T73');
   });
 
   test('the pull request whose head is the deployed commit wins over a lower number that only contains it', async () => {
@@ -263,19 +255,13 @@ describe('github-webhook-processor handler', () => {
     captureScreenshotMock.mockResolvedValueOnce(new Uint8Array([1]));
     s3Send.mockResolvedValueOnce({});
     upsertTaskCommentMock.mockResolvedValueOnce({ commentId: 'cmt-1' });
-    extractLinearIdentifierMock.mockImplementation((text: string) => (text === 'GLX-7' ? 'GLX-7' : null));
-    findLinearIssueMock.mockResolvedValue(lookupFound({ issueId: 'issue-glx-7', linearWorkspaceId: 'ws-globex', workspaceSlug: 'globex' }));
-    postIssueCommentMock.mockResolvedValue({ ok: true });
 
     await handler(payload());
 
     // Number 3 is a number of the other repository: the comment goes to the
-    // deployment's own pull request, and the title the other author wrote is
-    // not searched for an issue.
+    // deployment's own pull request.
     expect(upsertTaskCommentMock).toHaveBeenCalledTimes(1);
     expect(upsertTaskCommentMock).toHaveBeenCalledWith(expect.objectContaining({ repo: 'owner/repo', issueOrPrNumber: 10 }));
-    expect(findLinearIssueMock).not.toHaveBeenCalled();
-    expect(postIssueCommentMock).not.toHaveBeenCalled();
   });
 
   test.each([
@@ -322,18 +308,12 @@ describe('github-webhook-processor handler', () => {
     captureScreenshotMock.mockResolvedValueOnce(new Uint8Array([1]));
     s3Send.mockResolvedValueOnce({});
     upsertTaskCommentMock.mockResolvedValueOnce({ commentId: 'cmt-1' });
-    extractLinearIdentifierMock.mockImplementation((text: string) => (text === 'GLX-7' ? 'GLX-7' : null));
-    findLinearIssueMock.mockResolvedValue(lookupFound({ issueId: 'issue-glx-7', linearWorkspaceId: 'ws-globex', workspaceSlug: 'globex' }));
-    postIssueCommentMock.mockResolvedValue({ ok: true });
 
     await handler(payload());
 
-    // The comment goes to the pull request that was opened first, and the
-    // other author's title is not searched for an issue.
+    // The comment goes to the pull request that was opened first.
     expect(upsertTaskCommentMock).toHaveBeenCalledTimes(1);
     expect(upsertTaskCommentMock).toHaveBeenCalledWith(expect.objectContaining({ repo: 'owner/repo', issueOrPrNumber: 10 }));
-    expect(findLinearIssueMock).not.toHaveBeenCalled();
-    expect(postIssueCommentMock).not.toHaveBeenCalled();
   });
 
   test.each([
@@ -356,8 +336,6 @@ describe('github-webhook-processor handler', () => {
     await handler(payload());
 
     expect(upsertTaskCommentMock).toHaveBeenCalledWith(expect.objectContaining({ issueOrPrNumber: 5 }));
-    expect(extractLinearIdentifierMock).toHaveBeenCalledWith('Add x');
-    expect(extractLinearIdentifierMock).not.toHaveBeenCalledWith('Backport x');
   });
 
   test('happy path: PR found → screenshot → S3 → PR comment posted', async () => {
@@ -420,33 +398,33 @@ describe('github-webhook-processor handler', () => {
     await expect(handler(payload())).resolves.toBeUndefined();
   });
 
-  test('Linear branch fires when registry table set + identifier in PR title', async () => {
+  test.each([
+    ['whose branch names no task', 'feature/eng-7-fix-login', undefined],
+    ['whose task records no Linear issue', 'bgagent/01TASKID/eng-7-fix-login', {}],
+    ['whose task records an issue and no workspace', 'bgagent/01TASKID/eng-7-fix-login', { linear_issue_id: 'issue-7' }],
+    ['whose task records a workspace and no issue', 'bgagent/01TASKID/eng-7-fix-login', { linear_workspace_id: 'ws-1' }],
+  ])('a pull request %s gets its preview on GitHub only, although branch, title and body name a Linear issue', async (_label, ref, recorded) => {
     resolveGitHubTokenMock.mockResolvedValue('gh-tok');
-    // No branch identifier here — exercises the title fallback path.
-    fetchOk([{ number: 17, state: 'open', title: 'ABCA-42 fix login', body: 'body', head: { ref: 'feature-x', sha: 'abc1234' } }]);
+    const fetchMock = fetchOk([{ number: 17, state: 'open', title: 'ENG-7 fix login', body: 'Closes ENG-7', head: { ref, sha: 'abc1234', repo: OWN_REPO } }]);
     captureScreenshotMock.mockResolvedValueOnce(new Uint8Array([1]));
     s3Send.mockResolvedValueOnce({});
     upsertTaskCommentMock.mockResolvedValueOnce({ commentId: 'cmt-1' });
-    extractFromBranchMock.mockReturnValueOnce(null);
-    extractLinearIdentifierMock.mockReturnValueOnce('ABCA-42');
-    findLinearIssueMock.mockResolvedValueOnce(lookupFound({
-      issueId: 'issue-uuid',
-      linearWorkspaceId: 'ws-1',
-      workspaceSlug: 'abca',
-    }));
-    postIssueCommentMock.mockResolvedValueOnce({ ok: true });
+    ddbSend.mockReset().mockResolvedValue({ Item: { repo: 'owner/repo' }, Attributes: { channel_metadata: recorded } });
+    postIssueCommentMock.mockResolvedValue({ ok: true });
 
     await handler(payload());
 
-    expect(extractLinearIdentifierMock).toHaveBeenCalledWith('ABCA-42 fix login');
-    expect(findLinearIssueMock).toHaveBeenCalledWith('ABCA-42', 'LinearWorkspaceRegistry');
-    expect(postIssueCommentMock).toHaveBeenCalledTimes(1);
-    const linearArg = postIssueCommentMock.mock.calls[0];
-    expect(linearArg[1]).toBe('issue-uuid');
-    expect(linearArg[2]).toMatch(/https:\/\/d1\.cloudfront\.net\/screenshots\/owner_repo\/abc1234-42-[0-9a-f]{16}\.png/);
+    expect(upsertTaskCommentMock).toHaveBeenCalledTimes(1);
+    // Nothing looks for ENG-7: the one request is GitHub's, and no table is read
+    // but the task's own (a Scan would be a read of the workspace registry).
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith('https://api.github.com/repos/owner/repo/commits/abc1234/pulls', expect.anything());
+    expect(ddbSend.mock.calls.map((c) => c[0]._type)).toEqual(recorded ? ['Get', 'Update'] : []);
+    expect(postIssueCommentMock).not.toHaveBeenCalled();
+    expect(appendOnceToCommentMock).not.toHaveBeenCalled();
   });
 
-  test('a Linear task\'s preview goes to the issue and workspace on its own record, not to an identifier lookup', async () => {
+  test('a Linear task\'s preview goes to the issue and workspace on its own record', async () => {
     // Two workspaces on one stack, acme and globex, each with a team ENG and an
     // issue ENG-7. The identifier in the branch cannot tell them apart; the task
     // that opened the pull request names globex's issue.
@@ -463,9 +441,6 @@ describe('github-webhook-processor handler', () => {
         channel_metadata: { linear_issue_id: 'issue-globex', linear_workspace_id: 'ws-globex', linear_workspace_slug: 'globex' },
       },
     });
-    extractFromBranchMock.mockReturnValueOnce('ENG-7');
-    // What a lookup by identifier answers here: the workspace it happens to ask first.
-    findLinearIssueMock.mockResolvedValue(lookupFound({ issueId: 'issue-acme', linearWorkspaceId: 'ws-acme', workspaceSlug: 'acme' }));
     postIssueCommentMock.mockResolvedValueOnce({ ok: true });
 
     await handler(payload());
@@ -476,10 +451,9 @@ describe('github-webhook-processor handler', () => {
       'issue-globex',
       expect.stringContaining('https://d1.cloudfront.net/screenshots/'),
     );
-    expect(findLinearIssueMock).not.toHaveBeenCalled();
   });
 
-  test('a task started from a Linear comment gets its preview although nothing in the pull request names the issue', async () => {
+  test('a task started from a Linear comment gets its preview in its reply', async () => {
     // Such a task is described by the comment alone ("add a dark mode toggle"),
     // so neither its branch nor the title or body of its pull request carries
     // the identifier. Its record names the issue, the workspace and the reply.
@@ -499,8 +473,6 @@ describe('github-webhook-processor handler', () => {
       if (cmd._type === 'Get') return { Item: { repo: 'owner/repo', head_sha: 'abc1234' } };
       return { Attributes: { repo: 'owner/repo', channel_source: 'linear', channel_metadata: channelMetadata } };
     });
-    extractFromBranchMock.mockReturnValue(null);
-    extractLinearIdentifierMock.mockReturnValue(null);
     appendOnceToCommentMock.mockResolvedValueOnce(true);
 
     await handler(payload());
@@ -513,7 +485,6 @@ describe('github-webhook-processor handler', () => {
       '[preview]',
     );
     expect(sentToTable('Query')).toEqual([expect.objectContaining({ ExpressionAttributeValues: { ':iid': 'issue-42' } })]);
-    expect(findLinearIssueMock).not.toHaveBeenCalled();
   });
 
   test('a pull request whose branch names a task of another repository writes nothing onto that task', async () => {
@@ -533,9 +504,6 @@ describe('github-webhook-processor handler', () => {
         channel_metadata: { linear_issue_id: 'issue-of-other-repo', linear_workspace_id: 'ws-globex' },
       },
     });
-    extractFromBranchMock.mockReturnValue('ENG-7');
-    // The one workspace that has ENG-7 is the other repository's.
-    findLinearIssueMock.mockResolvedValue(lookupFound({ issueId: 'issue-of-other-repo', linearWorkspaceId: 'ws-globex', workspaceSlug: 'globex' }));
     postIssueCommentMock.mockResolvedValue({ ok: true });
     const warn = jest.spyOn(logger, 'warn');
 
@@ -549,7 +517,6 @@ describe('github-webhook-processor handler', () => {
     expect(warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
       event: 'screenshot.persist_failed', task_id: '01OTHERSTASK',
     }));
-    expect(findLinearIssueMock).not.toHaveBeenCalled();
     expect(postIssueCommentMock).not.toHaveBeenCalled();
     expect(deliverJiraMock).not.toHaveBeenCalled();
   });
@@ -576,7 +543,6 @@ describe('github-webhook-processor handler', () => {
       return { Attributes: before };
     });
     const ref = 'bgagent/01OTHERSTASK/eng-7-x';
-    extractFromBranchMock.mockReturnValue('ENG-7');
 
     // First a pull request in owner/repo that names the task, then the task's own.
     fetchOk([{ number: 17, state: 'open', title: 'ENG-7', body: '', head: { ref, sha: 'abc1234', repo: OWN_REPO } }]);
@@ -615,8 +581,6 @@ describe('github-webhook-processor handler', () => {
         channel_metadata: { linear_issue_id: 'issue-7', linear_workspace_id: 'ws-1' },
       },
     });
-    extractFromBranchMock.mockReturnValue('ENG-7');
-    findLinearIssueMock.mockResolvedValue(lookupFound({ issueId: 'issue-7', linearWorkspaceId: 'ws-1', workspaceSlug: 'abca' }));
     postIssueCommentMock.mockResolvedValue({ ok: true });
     const warn = jest.spyOn(logger, 'warn');
 
@@ -627,7 +591,6 @@ describe('github-webhook-processor handler', () => {
     expect(upsertTaskCommentMock).toHaveBeenCalledTimes(1);
     expect(ddbSend).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ event, task_id: '01TASKID' }));
-    expect(findLinearIssueMock).not.toHaveBeenCalled();
     expect(postIssueCommentMock).not.toHaveBeenCalled();
     expect(deliverJiraMock).not.toHaveBeenCalled();
   });
@@ -656,8 +619,6 @@ describe('github-webhook-processor handler', () => {
         channel_metadata: { linear_issue_id: 'issue-globex', linear_workspace_id: 'ws-globex' },
       },
     });
-    extractFromBranchMock.mockReturnValue('ENG-7');
-    findLinearIssueMock.mockResolvedValue(lookupFound({ issueId: 'issue-acme', linearWorkspaceId: 'ws-acme', workspaceSlug: 'acme' }));
     postIssueCommentMock.mockResolvedValueOnce({ ok: true });
 
     await handler(payload({ repository: { full_name: 'Owner/Repo' } }));
@@ -666,168 +627,23 @@ describe('github-webhook-processor handler', () => {
     expect(sentToTable('Update')).toEqual([expect.objectContaining({ Key: { task_id: '01TASKID' } })]);
     expect(postIssueCommentMock).toHaveBeenCalledTimes(1);
     expect(postIssueCommentMock.mock.calls[0][1]).toBe('issue-globex');
-    expect(findLinearIssueMock).not.toHaveBeenCalled();
-  });
-
-  test('branch-name identifier wins over a predecessor named in the PR body (stacked PR)', async () => {
-    // A stacked PR closes one issue but its body mentions the PREDECESSOR
-    // issue first ("cherry-picked from predecessor branch ..."). Branch-first
-    // routing must win so the screenshot lands on the issue this PR actually
-    // implements, not the predecessor named earlier in the body.
-    resolveGitHubTokenMock.mockResolvedValue('gh-tok');
-    fetchOk([{
-      number: 73,
-      state: 'open',
-      title: 'feat(destinations): add Lisbon destination card',
-      body: 'cherry-picked from predecessor branch ABCA-151 ... Closes ABCA-152',
-      head: { ref: 'bgagent/01TASK/abca-152-link-lisbon-from-destinationsht', sha: 'abc1234', repo: OWN_REPO },
-    }]);
-    captureScreenshotMock.mockResolvedValueOnce(new Uint8Array([1]));
-    s3Send.mockResolvedValueOnce({});
-    upsertTaskCommentMock.mockResolvedValueOnce({ commentId: 'cmt-1' });
-    // Real extractor behaviour: ABCA-152 from the branch, nothing from the
-    // title, and from the body the predecessor ABCA-151, which it names first.
-    extractFromBranchMock.mockReturnValueOnce('ABCA-152');
-    extractLinearIdentifierMock.mockReturnValueOnce(null).mockReturnValueOnce('ABCA-151');
-    findLinearIssueMock.mockImplementation(async (identifier: string) => lookupFound({
-      issueId: identifier === 'ABCA-152' ? 'issue-152' : 'issue-151',
-      linearWorkspaceId: 'ws-1',
-      workspaceSlug: 'abca',
-    }));
-    postIssueCommentMock.mockResolvedValueOnce(true);
-
-    await handler(payload());
-
-    // Routed to ABCA-152 from the branch; the predecessor is never looked up.
-    expect(extractFromBranchMock).toHaveBeenCalledWith('bgagent/01TASK/abca-152-link-lisbon-from-destinationsht');
-    expect(findLinearIssueMock.mock.calls).toEqual([['ABCA-152', 'LinearWorkspaceRegistry']]);
-    expect(postIssueCommentMock).toHaveBeenCalledTimes(1);
-    expect(postIssueCommentMock.mock.calls[0][1]).toBe('issue-152');
-  });
-
-  test('a word and a number in the branch name do not hide the identifier in the title', async () => {
-    // Upper-cased, `feature/upgrade-node-22` reads as the identifier NODE-22. No
-    // workspace has such an issue; the title names the real one.
-    resolveGitHubTokenMock.mockResolvedValue('gh-tok');
-    fetchOk([{ number: 17, state: 'open', title: 'ENG-42: Upgrade to Node 22', body: '', head: { ref: 'feature/upgrade-node-22', sha: 'abc1234' } }]);
-    captureScreenshotMock.mockResolvedValueOnce(new Uint8Array([1]));
-    s3Send.mockResolvedValueOnce({});
-    upsertTaskCommentMock.mockResolvedValueOnce({ commentId: 'cmt-1' });
-    extractFromBranchMock.mockReturnValueOnce('NODE-22');
-    extractLinearIdentifierMock.mockReturnValueOnce('ENG-42').mockReturnValueOnce(null);
-    // Every workspace answers that it has no NODE-22.
-    findLinearIssueMock.mockImplementation(async (identifier: string) => identifier === 'ENG-42'
-      ? lookupFound({ issueId: 'issue-42', linearWorkspaceId: 'ws-1', workspaceSlug: 'abca' })
-      : LOOKUP_ABSENT);
-    postIssueCommentMock.mockResolvedValueOnce({ ok: true });
-
-    await handler(payload());
-
-    expect(findLinearIssueMock.mock.calls.map((c) => c[0])).toEqual(['NODE-22', 'ENG-42']);
-    expect(postIssueCommentMock).toHaveBeenCalledTimes(1);
-    expect(postIssueCommentMock.mock.calls[0][1]).toBe('issue-42');
-  });
-
-  test('an identifier that could not be looked up is not replaced by one further down', async () => {
-    // The branch names the pull request's own issue; its body names a predecessor
-    // first. While Linear cannot be asked about the first, the second must not
-    // get the preview: it is an issue this pull request only mentions.
-    resolveGitHubTokenMock.mockResolvedValue('gh-tok');
-    fetchOk([{
-      number: 73,
-      state: 'open',
-      title: 'feat(destinations): add Lisbon destination card',
-      body: 'cherry-picked from predecessor branch ABCA-151 ... Closes ABCA-152',
-      head: { ref: 'abca-152-link-lisbon-from-destinations', sha: 'abc1234' },
-    }]);
-    captureScreenshotMock.mockResolvedValueOnce(new Uint8Array([1]));
-    s3Send.mockResolvedValueOnce({});
-    upsertTaskCommentMock.mockResolvedValueOnce({ commentId: 'cmt-1' });
-    extractFromBranchMock.mockReturnValueOnce('ABCA-152');
-    extractLinearIdentifierMock.mockReturnValueOnce(null).mockReturnValueOnce('ABCA-151');
-    findLinearIssueMock.mockImplementation(async (identifier: string) => identifier === 'ABCA-152'
-      ? lookupFailed(new Error('Not every workspace could be asked'))
-      : lookupFound({ issueId: 'issue-151', linearWorkspaceId: 'ws-1', workspaceSlug: 'abca' }));
-
-    await handler(payload());
-
-    expect(findLinearIssueMock.mock.calls.map((c) => c[0])).toEqual(['ABCA-152']);
-    expect(postIssueCommentMock).not.toHaveBeenCalled();
-  });
-
-  test('falls back to title then body when branch yields no identifier', async () => {
-    resolveGitHubTokenMock.mockResolvedValue('gh-tok');
-    fetchOk([{ number: 17, state: 'open', title: 'feat: add foo', body: 'closes ABCA-42', head: { ref: 'random-branch', sha: 'abc1234' } }]);
-    captureScreenshotMock.mockResolvedValueOnce(new Uint8Array([1]));
-    s3Send.mockResolvedValueOnce({});
-    upsertTaskCommentMock.mockResolvedValueOnce({ commentId: 'cmt-1' });
-    extractFromBranchMock.mockReturnValueOnce(null); // branch produces no match
-    extractLinearIdentifierMock
-      .mockReturnValueOnce(null) // title produces no match
-      .mockReturnValueOnce('ABCA-42'); // body does
-    findLinearIssueMock.mockResolvedValueOnce(lookupFound({
-      issueId: 'issue-uuid',
-      linearWorkspaceId: 'ws-1',
-      workspaceSlug: 'abca',
-    }));
-    postIssueCommentMock.mockResolvedValueOnce({ ok: true });
-
-    await handler(payload());
-
-    expect(extractFromBranchMock).toHaveBeenCalledTimes(1);
-    expect(extractLinearIdentifierMock).toHaveBeenCalledTimes(2);
-    expect(postIssueCommentMock).toHaveBeenCalledTimes(1);
-  });
-
-  test('skips Linear when no identifier extracted', async () => {
-    resolveGitHubTokenMock.mockResolvedValue('gh-tok');
-    fetchOk([{ number: 17, state: 'open', title: 'no id', body: 'no id' }]);
-    captureScreenshotMock.mockResolvedValueOnce(new Uint8Array([1]));
-    s3Send.mockResolvedValueOnce({});
-    upsertTaskCommentMock.mockResolvedValueOnce({ commentId: 'cmt-1' });
-    extractLinearIdentifierMock.mockReturnValue(null);
-
-    await handler(payload());
-
-    expect(findLinearIssueMock).not.toHaveBeenCalled();
-    expect(postIssueCommentMock).not.toHaveBeenCalled();
-  });
-
-  test('skips Linear post when identifier does not resolve to an issue', async () => {
-    resolveGitHubTokenMock.mockResolvedValue('gh-tok');
-    fetchOk([{ number: 17, state: 'open', title: 'ABCA-42 stale', body: '' }]);
-    captureScreenshotMock.mockResolvedValueOnce(new Uint8Array([1]));
-    s3Send.mockResolvedValueOnce({});
-    upsertTaskCommentMock.mockResolvedValueOnce({ commentId: 'cmt-1' });
-    extractLinearIdentifierMock.mockReturnValueOnce('ABCA-42');
-    findLinearIssueMock.mockResolvedValueOnce(LOOKUP_ABSENT);
-    const info = jest.spyOn(logger, 'info');
-
-    await handler(payload());
-
-    expect(postIssueCommentMock).not.toHaveBeenCalled();
-    // The line the troubleshooting guide tells operators to look for.
-    expect(info).toHaveBeenCalledWith('Linear identifier did not resolve to an issue — skipping Linear post', {
-      identifiers: ['ABCA-42'], repo: 'owner/repo', pr_number: 17,
-    });
   });
 
   test('Linear comment failure does not propagate (best-effort)', async () => {
     resolveGitHubTokenMock.mockResolvedValue('gh-tok');
-    fetchOk([{ number: 17, state: 'open', title: 'ABCA-42 fix', body: '' }]);
+    fetchOk([{ number: 17, state: 'open', title: 'ABCA-42 fix', body: '', head: { ref: 'bgagent/01TASKID/abca-42-fix', sha: 'abc1234', repo: OWN_REPO } }]);
     captureScreenshotMock.mockResolvedValueOnce(new Uint8Array([1]));
     s3Send.mockResolvedValueOnce({});
     upsertTaskCommentMock.mockResolvedValueOnce({ commentId: 'cmt-1' });
-    extractLinearIdentifierMock.mockReturnValueOnce('ABCA-42');
-    findLinearIssueMock.mockResolvedValueOnce(lookupFound({
-      issueId: 'issue-uuid',
-      linearWorkspaceId: 'ws-1',
-      workspaceSlug: 'abca',
-    }));
+    ddbSend.mockReset().mockResolvedValue({
+      Item: { repo: 'owner/repo' },
+      Attributes: { channel_metadata: { linear_issue_id: 'issue-uuid', linear_workspace_id: 'ws-1' } },
+    });
     postIssueCommentMock.mockResolvedValueOnce({ ok: false, retryable: false });
 
     // No throw — postIssueComment returning false is just logged.
     await expect(handler(payload())).resolves.toBeUndefined();
+    expect(postIssueCommentMock).toHaveBeenCalledTimes(1);
   });
 
   test('persists BOTH screenshot_url and screenshot_preview_url on the task record', async () => {
@@ -836,8 +652,6 @@ describe('github-webhook-processor handler', () => {
     captureScreenshotMock.mockResolvedValueOnce(new Uint8Array([1]));
     s3Send.mockResolvedValueOnce({});
     upsertTaskCommentMock.mockResolvedValueOnce({ commentId: 'cmt-1' });
-    extractFromBranchMock.mockReturnValueOnce(null);
-    extractLinearIdentifierMock.mockReturnValue(null);
 
     await handler(payload());
 
@@ -851,8 +665,6 @@ describe('github-webhook-processor handler', () => {
 
   test('integration node deploy persists the URL but does NOT post a standalone Linear comment', async () => {
     resolveGitHubTokenMock.mockResolvedValue('gh-tok');
-    // The integration node's PR — branch + title both name the PARENT epic,
-    // which WOULD route a Linear comment onto the parent.
     fetchOk([{
       number: 191,
       state: 'open',
@@ -864,12 +676,15 @@ describe('github-webhook-processor handler', () => {
     s3Send.mockResolvedValueOnce({});
     upsertTaskCommentMock.mockResolvedValueOnce({ commentId: 'cmt-1' });
     // The persisted task record marks this as the synthetic integration node.
+    // When such a record names an issue (an iteration on the combined PR does),
+    // it is the PARENT epic, which WOULD route a Linear comment onto the parent.
     ddbSend.mockReset().mockResolvedValue({
       Item: { repo: 'owner/repo' },
-      Attributes: { channel_metadata: { orchestration_sub_issue_id: 'orch_1__integration' } },
+      Attributes: {
+        channel_metadata: { orchestration_sub_issue_id: 'orch_1__integration', linear_issue_id: 'issue-parent-epic', linear_workspace_id: 'ws-1' },
+      },
     });
-    extractFromBranchMock.mockReturnValue(null);
-    extractLinearIdentifierMock.mockReturnValue('ABCA-301');
+    postIssueCommentMock.mockResolvedValue({ ok: true });
 
     await handler(payload());
 
@@ -878,13 +693,12 @@ describe('github-webhook-processor handler', () => {
     // … the GitHub PR comment still posts (load-bearing on the PR) …
     expect(upsertTaskCommentMock).toHaveBeenCalledTimes(1);
     // … but NO standalone Linear comment on the parent epic.
-    expect(findLinearIssueMock).not.toHaveBeenCalled();
     expect(postIssueCommentMock).not.toHaveBeenCalled();
   });
 
   describe('re-deploy on a Linear issue that has iteration replies', () => {
     // The task of the branch already has a screenshot, so this deployment is a
-    // later push. The issue has two iteration tasks, newest first as the index
+    // later push. Its issue has two iteration tasks, newest first as the index
     // returns them with the repository it projects; each reply waits for the
     // preview of its own commit. `repos` names the repository of an iteration
     // task that is not owner/repo's; `asGitHubSpellsIt` is the repository as the
@@ -902,8 +716,6 @@ describe('github-webhook-processor handler', () => {
       captureScreenshotMock.mockResolvedValueOnce(new Uint8Array([1]));
       s3Send.mockResolvedValueOnce({});
       upsertTaskCommentMock.mockResolvedValueOnce({ commentId: 'cmt-1' });
-      extractFromBranchMock.mockReturnValueOnce('ENG-42');
-      findLinearIssueMock.mockResolvedValueOnce(lookupFound({ issueId: 'issue-42', linearWorkspaceId: 'ws-1', workspaceSlug: 'abca' }));
       appendOnceToCommentMock.mockResolvedValueOnce(true);
       ddbSend.mockReset().mockImplementation(async (cmd: { _type: string; input: { Key?: { task_id: string } } }) => {
         if (cmd._type === 'Query') {
@@ -917,7 +729,7 @@ describe('github-webhook-processor handler', () => {
         }
         // The repository of the branch's task, or the commit of an iteration task.
         if (cmd._type === 'Get') return { Item: { repo: 'owner/repo', head_sha: headShas[cmd.input.Key!.task_id] } };
-        return { Attributes: { screenshot_url: 'https://d1.cloudfront.net/old.png', channel_metadata: {} } };
+        return { Attributes: { screenshot_url: 'https://d1.cloudfront.net/old.png', channel_metadata: { linear_issue_id: 'issue-42', linear_workspace_id: 'ws-1' } } };
       });
     }
 
@@ -965,10 +777,8 @@ describe('github-webhook-processor handler', () => {
       expect(postIssueCommentMock).not.toHaveBeenCalled();
     });
 
-    test('a pull request that names an issue of another repository writes nothing onto that issue\'s iteration task', async () => {
-      // The issue of this deployment came from an identifier in the pull request,
-      // which whoever writes its title chooses. Both iteration tasks of that
-      // issue belong to globex/site.
+    test('an iteration task of another repository that names the same issue gets nothing written onto it', async () => {
+      // Both iteration tasks of the issue belong to globex/site.
       reDeploy({ 'iter-2': 'fff0000', 'iter-1': 'eee1111' }, { 'iter-2': 'globex/site', 'iter-1': 'globex/site' });
 
       await handler(payload());
@@ -1018,7 +828,6 @@ describe('authoritative Jira deployment routing', () => {
     s3Send.mockResolvedValue({});
     upsertTaskCommentMock.mockReset().mockResolvedValue({ commentId: 12 });
     postIssueCommentMock.mockReset();
-    findLinearIssueMock.mockReset();
   });
   test.each(['jira', 'linear'])('routes a %s task by the record even when the branch contains a Jira key', async (source) => {
     fetchOk([{ number: 12, state: 'open', title: 'ENG-42', body: '', head: { ref: 'bgagent/task-1/ENG-42', sha: 'abc1234', repo: OWN_REPO } }]);
@@ -1027,19 +836,19 @@ describe('authoritative Jira deployment routing', () => {
     expect(upsertTaskCommentMock).toHaveBeenCalledTimes(1);
     if (source === 'jira') {
       expect(deliverJiraMock).toHaveBeenCalledWith(expect.anything(), 'TaskTable', 'JiraRegistry', expect.objectContaining({ channel_source: 'jira' }), 'owner/repo', 'abc1234', expect.stringContaining('https://d1.cloudfront.net/'), 'https://preview.example.com', expect.any(Function));
-      expect(findLinearIssueMock).not.toHaveBeenCalled();
+      expect(postIssueCommentMock).not.toHaveBeenCalled();
     } else {
       expect(deliverJiraMock).not.toHaveBeenCalled();
     }
   });
 
-  test('a failed task lookup cannot route a Jira-like branch to Linear', async () => {
+  test('a failed task lookup delivers to no tracker', async () => {
     fetchOk([{ number: 17, state: 'open', title: 'ENG-42', head: { ref: 'bgagent/01JXABCDEF1234567890ABCDEF/eng-42', repo: OWN_REPO } }]);
     ddbSend.mockRejectedValueOnce(new Error('DDB unavailable'));
     await handler(payload());
     expect(upsertTaskCommentMock).toHaveBeenCalledTimes(1);
     expect(deliverJiraMock).not.toHaveBeenCalled();
-    expect(findLinearIssueMock).not.toHaveBeenCalled();
+    expect(postIssueCommentMock).not.toHaveBeenCalled();
   });
 
   test('missing Jira registry is observable and never falls through to Linear', async () => {
@@ -1051,7 +860,7 @@ describe('authoritative Jira deployment routing', () => {
     expect(warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ event: 'screenshot.jira_missing_registry' }));
     expect(upsertTaskCommentMock).toHaveBeenCalledTimes(1);
     expect(deliverJiraMock).not.toHaveBeenCalled();
-    expect(findLinearIssueMock).not.toHaveBeenCalled();
+    expect(postIssueCommentMock).not.toHaveBeenCalled();
   });
 });
 
@@ -1091,8 +900,6 @@ describe('validated Amplify PR routing', () => {
     ddbSend.mockReset();
     upsertTaskCommentMock.mockReset().mockResolvedValue({ commentId: 12 });
     postIssueCommentMock.mockReset().mockResolvedValue(true);
-    findLinearIssueMock.mockReset().mockResolvedValue(lookupFound({ issueId: 'issue-42', linearWorkspaceId: 'ws' }));
-    extractFromBranchMock.mockReset().mockImplementation((ref) => ref === branch ? 'ENG-42' : 'ENG-41');
   });
 
   test.each(['jira', 'linear'])('two PRs with one SHA route GitHub and %s feedback to the validated PR', async (source) => {
@@ -1103,7 +910,8 @@ describe('validated Amplify PR routing', () => {
       // preserves the PR encoded in the preview URL through task persistence.
       json: async () => String(url).endsWith('/pulls/42') ? pr42 : [pr41, pr42],
     } as Response));
-    const task = { task_id: taskId, repo: 'owner/repo', head_sha: sha, channel_source: source, channel_metadata: { jira_cloud_id: 'cloud', jira_issue_key: 'TG-42' } };
+    // The record names an issue of each tracker: `channel_source` alone says which one gets the preview.
+    const task = { task_id: taskId, repo: 'owner/repo', head_sha: sha, channel_source: source, channel_metadata: { jira_cloud_id: 'cloud', jira_issue_key: 'TG-42', linear_issue_id: 'issue-42', linear_workspace_id: 'ws' } };
     ddbSend.mockResolvedValue({ Item: { repo: task.repo }, Attributes: task });
 
     await handler(amplifyEvent());
@@ -1118,10 +926,10 @@ describe('validated Amplify PR routing', () => {
       expect(deliverJiraMock).toHaveBeenCalledWith(expect.anything(), 'TaskTable', 'JiraRegistry', task,
         'owner/repo', sha, expect.stringContaining('https://d1.cloudfront.net/'),
         'https://pr-42.app123.amplifyapp.com', expect.any(Function));
-      expect(findLinearIssueMock).not.toHaveBeenCalled();
+      expect(postIssueCommentMock).not.toHaveBeenCalled();
     } else {
-      expect(findLinearIssueMock).toHaveBeenCalledWith('ENG-42', 'LinearWorkspaceRegistry');
-      expect(postIssueCommentMock).toHaveBeenCalledWith(expect.anything(), 'issue-42', expect.stringContaining('https://pr-42.app123.amplifyapp.com'));
+      expect(postIssueCommentMock).toHaveBeenCalledWith(
+        { linearWorkspaceId: 'ws', registryTableName: 'LinearWorkspaceRegistry' }, 'issue-42', expect.stringContaining('https://pr-42.app123.amplifyapp.com'));
       expect(deliverJiraMock).not.toHaveBeenCalled();
     }
   });
@@ -1265,18 +1073,6 @@ describe('validated Amplify PR routing', () => {
     } finally {
       jest.useRealTimers();
     }
-  });
-
-  test('coerces non-string PR title/body before Linear identifier lookup', async () => {
-    fetchOk({ ...pr42, title: {}, body: 42 });
-    ddbSend.mockResolvedValue({ Item: { repo: 'owner/repo' }, Attributes: {} });
-    extractLinearIdentifierMock.mockReset().mockReturnValue(null);
-    extractFromBranchMock.mockReturnValue(null);
-    await handler(amplifyEvent());
-    expect(extractLinearIdentifierMock).toHaveBeenCalledTimes(2);
-    expect(extractLinearIdentifierMock).toHaveBeenNthCalledWith(1, '');
-    expect(extractLinearIdentifierMock).toHaveBeenNthCalledWith(2, '');
-    expect(upsertTaskCommentMock).toHaveBeenCalledTimes(1);
   });
 
   test.each([

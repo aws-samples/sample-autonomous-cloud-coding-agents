@@ -297,7 +297,7 @@ const PATTERNS: readonly ErrorPattern[] = [
       category: ErrorCategory.AUTH,
       title: 'GitHub token rejected',
       description: 'GitHub answered 401 during pre-flight checks: the configured token is invalid, expired or revoked.',
-      remedy: 'Store a valid token (bgagent github set-token, with --repo <owner/repo> when the repository has its own token secret), then resubmit the task.',
+      remedy: 'Store a valid token with bgagent github set-token: without --repo when the error detail names the platform\'s token, else with --repo <owner/repo> when the repository has its own token secret. Then resubmit the task.',
       retryable: false,
       errorClass: ErrorClass.SERVICE,
     },
@@ -1043,8 +1043,8 @@ function blockerClassification(kind: string, resource: string | undefined): Erro
       return {
         category: ErrorCategory.BLOCKED,
         title: 'Blocked: policy engine fail-closed',
-        description: 'The Cedar policy engine errored or was unavailable, so the tool call was denied fail-closed. This is a misconfiguration signal, not an intentional hard-deny.',
-        remedy: 'Check the agent policy-engine logs (cedarpy load / policy compilation). Fix the policy bundle or engine availability, then resubmit.',
+        description: 'The Cedar policy engine could not evaluate a tool call, so the call was denied fail-closed. This is a misconfiguration signal, not an intentional hard-deny.',
+        remedy: 'Look for the Cedar evaluation error in the agent\'s log and check the repository\'s Cedar rules and pinned policy modules, then resubmit.',
         retryable: false,
       };
     case 'auth_failure': {

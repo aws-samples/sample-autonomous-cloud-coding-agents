@@ -68,7 +68,8 @@ function scan() {
   try {
     stdout = execFileSync(
       'semgrep',
-      ['scan', '--config', RULES, '--exclude', '.semgrep/*', IGNORE_SUPPRESSIONS, '--json', '--quiet', '--metrics=off', '--disable-version-check', '.'],
+      // The files and the time limit of the two scans in mise.toml that this check precedes.
+      ['scan', '--config', RULES, '--exclude', '.semgrep/*', '--exclude', 'docs/src/env.d.ts', '--timeout', '60', IGNORE_SUPPRESSIONS, '--json', '--quiet', '--metrics=off', '--disable-version-check', '.'],
       { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] },
     );
   } catch (err) {
@@ -84,6 +85,17 @@ function scan() {
   } catch (err) {
     cannotRun(`semgrep did not print JSON: ${err.message}`);
   }
+  // semgrep lists a file it gave up on (a rule that timed out, syntax it cannot parse) as scanned and
+  // reports an error for it: the check stops on any error.
+  if (!Array.isArray(report?.errors)) cannotRun('the report of semgrep holds no list of errors, so the check cannot rely on it.');
+  if (report.errors.length > 0) {
+    cannotRun(
+      `semgrep reported ${report.errors.length} error(s), so the check cannot rely on its report:\n` +
+        report.errors.map((e) => `  ${[e.path, e.message].filter(Boolean).join(': ').replace(/\s+/g, ' ').trim()}\n`).join('') +
+        'After a timeout, run the task again. A file that semgrep cannot parse has to be rewritten; one that holds no code\n' +
+        'that runs, such as a declaration file, may be left out of this scan and of the two masking scans in mise.toml (--exclude).',
+    );
+  }
   if (!Array.isArray(report.results) || !Array.isArray(report.paths?.scanned) || report.paths.scanned.length === 0) {
     cannotRun('semgrep scanned no file, so no suppression can be matched to a finding.');
   }
@@ -94,14 +106,28 @@ function scan() {
   };
 }
 
-// Tracked files only; the .semgrep/ fixtures trigger by design.
+/** Whether a regular file is at `path`: no when nothing is there, and a path that cannot be looked at stops the script. */
+function isFile(path) {
+  try {
+    return lstatSync(path).isFile();
+  } catch (err) {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return false;
+    throw err;
+  }
+}
+
+// Tracked files only, and not the rule file, which spells the word to document it.
 let tracked;
 try {
   tracked = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 } catch (err) {
   cannotRun(`git ls-files failed: ${String(err.stderr ?? err.message).trim()}`);
 }
-const candidates = tracked.split('\0').filter((f) => f && !f.startsWith('.semgrep/'));
+const candidates = tracked.split('\0').filter((f) => f && f !== RULES);
+// Bytes that are not valid UTF-8 decode to U+FFFD, and the decoded name is then
+// not the file's own: the file cannot be read under it, so the check stops.
+const notUtf8 = candidates.find((f) => f.includes('\uFFFD'));
+if (notUtf8) cannotRun(`a tracked file name holds U+FFFD, which is what bytes that are not valid UTF-8 decode to, so the check cannot tell which file it names: ${notUtf8} (the name as decoded)`);
 if (!candidates.some((f) => SOURCE_EXT.test(f))) cannotRun('git lists no tracked source file here. Run from the repository root.');
 
 const { found, scanned } = scan();
@@ -111,8 +137,10 @@ const { found, scanned } = scan();
 // Markdown by name or not: it picks its files by more than the name. No file is
 // left out for its content: semgrep reads a source file that holds a NUL byte.
 // A symbolic link and a submodule are left out: neither is a file, and semgrep
-// does not read through a link.
-const files = candidates.filter((f) => (!MARKDOWN.test(f) || scanned.has(f)) && lstatSync(f).isFile());
+// does not read through a link. So is a tracked path with no file behind it in
+// the working tree, deleted or under a directory that is now a file: git still
+// lists it, and there is nothing to read.
+const files = candidates.filter((f) => (!MARKDOWN.test(f) || scanned.has(f)) && isFile(f));
 const malformed = [];
 const unbound = [];
 let suppressions = 0;

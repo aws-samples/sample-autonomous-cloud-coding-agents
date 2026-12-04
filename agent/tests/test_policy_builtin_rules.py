@@ -9,16 +9,12 @@ calls are chosen with that in mind (see ``BUILTIN_RULES``), but they are
 examples: a pattern that still matches every one of them passes.
 
 The calls go through ``PolicyEngine.evaluate_tool_use``, the only place the
-shipped rules are evaluated. ``cdk/src/handlers/shared/builtin-policies.ts``
-carries the same text for the API handlers, which parse it but never evaluate
-it, and ``cdk/test/handlers/shared/builtin-policies.test.ts`` keeps that copy
-byte-identical: a rule cannot be weakened there without being weakened here.
-
-``contracts/cedar-parity/`` is a different check. It compares the two Cedar
-engines on policy text written into each fixture, not on the shipped rules.
+shipped rules are evaluated.
 """
 
 import json
+import re
+from pathlib import Path
 from typing import NamedTuple
 
 # Hard import (not importorskip): without cedarpy the engine denies every call
@@ -35,7 +31,7 @@ class Call(NamedTuple):
     """A tool call as the PreToolUse hook hands it to the engine."""
 
     tool: str
-    target: str  # Bash: the command. Write and Edit: the file path.
+    target: str  # Bash: the command. Write, Edit and NotebookEdit: the file path.
     read_only: bool = False  # the task runs a read-only workflow
 
 
@@ -46,7 +42,8 @@ class Call(NamedTuple):
 # leave the ``*`` empty, one call does and another does not: the bare call and
 # the call inside a longer command or path. A pattern that lost a ``*``, or
 # was narrowed to the text of one call, then no longer matches another. The
-# file rules are reached through Write and through Edit.
+# file rules are reached through Write, through Edit and through NotebookEdit,
+# the rule on the Edit tool through Edit and through NotebookEdit.
 BUILTIN_RULES: dict[str, tuple[str, list[Call], Call]] = {
     "read_only_forbid_write": (
         "hard",
@@ -55,7 +52,10 @@ BUILTIN_RULES: dict[str, tuple[str, list[Call], Call]] = {
     ),
     "read_only_forbid_edit": (
         "hard",
-        [Call("Edit", "src/main.py", read_only=True)],
+        [
+            Call("Edit", "src/main.py", read_only=True),
+            Call("NotebookEdit", "notebooks/report.ipynb", read_only=True),
+        ],
         Call("Edit", "src/main.py"),
     ),
     "rm_slash": (
@@ -70,12 +70,20 @@ BUILTIN_RULES: dict[str, tuple[str, list[Call], Call]] = {
     ),
     "write_git_internals": (
         "hard",
-        [Call("Write", ".git/config"), Call("Edit", ".git/hooks/pre-commit")],
+        [
+            Call("Write", ".git/config"),
+            Call("Edit", ".git/hooks/pre-commit"),
+            Call("NotebookEdit", ".git/info/notes.ipynb"),
+        ],
         Call("Write", ".gitignore"),
     ),
     "write_git_internals_nested": (
         "hard",
-        [Call("Write", "vendor/lib/.git/config"), Call("Edit", "packages/app/.git/HEAD")],
+        [
+            Call("Write", "vendor/lib/.git/config"),
+            Call("Edit", "packages/app/.git/HEAD"),
+            Call("NotebookEdit", "/workspace/repo/.git/info/notes.ipynb"),
+        ],
         Call("Write", "vendor/lib/.gitignore"),
     ),
     "drop_table": (
@@ -165,12 +173,20 @@ BUILTIN_RULES: dict[str, tuple[str, list[Call], Call]] = {
     ),
     "write_env_files": (
         "soft",
-        [Call("Write", "config/.env"), Call("Edit", ".env")],
+        [
+            Call("Write", "config/.env"),
+            Call("Edit", ".env"),
+            Call("NotebookEdit", "deploy/prod.env"),
+        ],
         Call("Write", "src/env.py"),
     ),
     "write_credentials": (
         "soft",
-        [Call("Write", ".aws/credentials"), Call("Edit", "credentials.json")],
+        [
+            Call("Write", ".aws/credentials"),
+            Call("Edit", "credentials.json"),
+            Call("NotebookEdit", "notebooks/credentials-check.ipynb"),
+        ],
         Call("Write", "src/auth/login.py"),
     ),
 }
@@ -188,7 +204,7 @@ _ON_PURPOSE = (
 
 def _decide(call: Call, task_type: str = "new_task") -> PolicyDecision:
     engine = PolicyEngine(task_type=task_type, repo="owner/repo", read_only=call.read_only)
-    key = "command" if call.tool == "Bash" else "file_path"
+    key = {"Bash": "command", "NotebookEdit": "notebook_path"}.get(call.tool, "file_path")
     return engine.evaluate_tool_use(call.tool, {key: call.target})
 
 
@@ -201,18 +217,42 @@ def _rules_behind(decision: PolicyDecision) -> list[str]:
     return rule_ids.split(", ")
 
 
-def test_table_covers_exactly_the_shipped_rules() -> None:
+def _shipped_rules() -> dict[str, str]:
+    """Rule id -> tier of every forbid rule in ``agent/policies/``."""
     shipped = {}
     for tier, text in zip(("hard", "soft"), policy._load_builtin_policies(), strict=True):
         for rule in json.loads(cedarpy.policies_to_json_str(text))["staticPolicies"].values():
             if rule["effect"] == "forbid":
                 shipped[rule["annotations"]["rule_id"]] = tier
+    return shipped
+
+
+def test_table_covers_exactly_the_shipped_rules() -> None:
+    shipped = _shipped_rules()
     pinned = {rule_id: tier for rule_id, (tier, caught, _) in BUILTIN_RULES.items() if caught}
     assert pinned == shipped, (
         f"agent/policies/ ships the rules {shipped} but BUILTIN_RULES pins {pinned}. Every "
         "built-in rule needs an entry: its tier, the calls it must catch (at least two for each "
         "pattern, with different text for each `*`: see the comment above BUILTIN_RULES) and a "
         f"similar call it must leave alone. {_ON_PURPOSE}"
+    )
+
+
+def test_user_guide_lists_exactly_the_shipped_rules() -> None:
+    guide = Path(__file__).resolve().parents[2] / "docs/guides/USER_GUIDE.md"
+    section = re.search(
+        r"^### Rule ids\n(.*?)(?=^#{2,3} |\Z)",
+        guide.read_text(encoding="utf-8"),
+        re.DOTALL | re.MULTILINE,
+    )
+    assert section, "docs/guides/USER_GUIDE.md has no section '### Rule ids'"
+    # Pairs, not a dict: a rule listed twice fails as well.
+    listed = sorted(re.findall(r"^\| `([^`\n]*)` \| ([^|\n]*?) \|", section[1], re.MULTILINE))
+    shipped = sorted(_shipped_rules().items())
+    assert listed == shipped, (
+        f"agent/policies/ ships the rules {shipped} but the section 'Rule ids' of "
+        f"docs/guides/USER_GUIDE.md lists {listed}. Its table needs one row for each built-in "
+        "rule, written as: | `rule_id` | hard or soft | what it stops |"
     )
 
 
@@ -231,9 +271,9 @@ def test_table_covers_exactly_the_shipped_rules() -> None:
         for call in caught
         for task_type in _TASK_TYPES
         # A command rule holds in a read-only task as well: the review workflow
-        # is read-only and runs Bash. A file rule shows only in a task that may
-        # write: in a read-only one the two read_only rules deny Write and Edit
-        # before a file rule is reached.
+        # is read-only and runs Bash. A file rule is pinned in a task that may
+        # write: in a read-only one the two read_only rules deny Write, Edit and
+        # NotebookEdit, and a soft file rule is not reached.
         for read_only in ((False, True) if call.tool == "Bash" else (call.read_only,))
     ],
 )

@@ -26,7 +26,6 @@ See: ``agent/src/channel_mcp.py`` for why there is no Linear MCP.
 
 from __future__ import annotations
 
-import os
 import threading
 import time
 from http import HTTPStatus
@@ -34,7 +33,7 @@ from typing import Any
 
 import requests
 
-from shell import log
+from shell import held_secret, log
 
 #: Linear GraphQL endpoint. Authenticated with the per-workspace
 #: ``actor=app`` OAuth token (``LINEAR_API_TOKEN``, set by config.py from the
@@ -148,9 +147,8 @@ _auth_state_lock = threading.Lock()
 def _enabled(channel_source: str, channel_metadata: dict[str, str] | None) -> str | None:
     """Return the Linear issue id if reactions should fire, else None.
 
-    Gating mirrors ``channel_mcp.configure_channel_mcp`` — the same
-    ``channel_source == 'linear'`` check, plus a metadata presence check so
-    we don't fire GraphQL calls we can't address.
+    Gating: a ``channel_source == 'linear'`` check, plus a metadata presence
+    check so we don't fire GraphQL calls we can't address.
     """
     if channel_source != "linear":
         return None
@@ -172,7 +170,7 @@ def _is_agent_session(channel_metadata: dict[str, str] | None) -> bool:
 
 def _masked(text: str, token: str) -> str:
     """``text`` with ``token``, when one was handed to the call, replaced by ``***``.
-    ``shell.log`` only knows the tokens that are in the environment."""
+    ``shell.log`` no longer knows the token of a task that has ended."""
     return text.replace(token, "***") if token else text
 
 
@@ -180,7 +178,7 @@ def _graphql(query: str, variables: dict[str, Any], token: str = "") -> dict[str
     """POST a GraphQL query. Return parsed data on success, None on any failure.
 
     The request is authenticated with ``token`` when one is given, and with
-    ``LINEAR_API_TOKEN`` of the environment otherwise.
+    the ``LINEAR_API_TOKEN`` the task holds otherwise.
 
     Swallows network / auth / schema errors with a WARN log — reactions are
     advisory and never gate the pipeline. After
@@ -196,7 +194,7 @@ def _graphql(query: str, variables: dict[str, Any], token: str = "") -> dict[str
         log("DEBUG", "linear_reactions: auth circuit still open; short-circuiting call")
         return None
 
-    authorization = token or os.environ.get("LINEAR_API_TOKEN", "")
+    authorization = token or held_secret("LINEAR_API_TOKEN")
     if not authorization:
         log("WARN", "linear_reactions: LINEAR_API_TOKEN not set; skipping reaction")
         return None
@@ -473,10 +471,10 @@ def react_task_started(
     # thread doesn't keep the container alive past the agent's terminal
     # status. The sweep filters out the just-posted reaction id so it
     # never deletes itself. It is handed the token because it can still be
-    # running when ``run_task`` ends and restores the environment.
+    # running when ``run_task`` ends and drops what the task held.
     threading.Thread(
         target=_sweep_stale_reactions_safe,
-        args=(issue_id, os.environ.get("LINEAR_API_TOKEN", "")),
+        args=(issue_id, held_secret("LINEAR_API_TOKEN")),
         kwargs={"exclude_id": rid},
         daemon=True,
         name="linear-reactions-sweep",

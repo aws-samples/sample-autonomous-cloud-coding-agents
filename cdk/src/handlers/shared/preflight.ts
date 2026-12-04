@@ -384,11 +384,22 @@ export async function runPreflightChecks(
   }
 
   if (blueprintConfig.github_token_secret_arn) {
+    // The token secret that a repository's record names serves the platform's own calls
+    // for it, here the reachability and pull request checks. The agent clones and pushes
+    // with the platform's token, so access is checked with that one. An AgentCore runtime
+    // of the repository's own may hold another token, unknown here: there the access
+    // check keeps the repository's token.
+    const ownRuntime = blueprintConfig.compute_type === 'agentcore' && blueprintConfig.runtime_arn !== process.env.RUNTIME_ARN;
+    const agentTokenArn = (!ownRuntime && process.env.GITHUB_TOKEN_SECRET_ARN) || blueprintConfig.github_token_secret_arn;
+    const withPlatformToken = agentTokenArn !== blueprintConfig.github_token_secret_arn;
+
     // Resolve token — fail immediately if token resolution fails
     let token: string;
+    let agentToken: string;
     const tokenStart = Date.now();
     try {
       token = await resolveGitHubToken(blueprintConfig.github_token_secret_arn);
+      agentToken = withPlatformToken ? await resolveGitHubToken(agentTokenArn) : token;
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       // #251: distinguish token-secret misconfiguration from GitHub being
@@ -421,7 +432,10 @@ export async function runPreflightChecks(
 
     const results = await Promise.allSettled([
       checkGitHubReachability(token),
-      checkRepoAccess(repo, token, readOnly),
+      checkRepoAccess(repo, agentToken, readOnly).then(check => (check.passed || !withPlatformToken ? check : {
+        ...check,
+        detail: `The platform's GitHub token, which the agent uses, cannot reach or push to ${repo}: ${check.detail}`,
+      })),
       ...(prNumber !== undefined ? [checkPrAccessible(repo, prNumber, token)] : []),
     ]);
 

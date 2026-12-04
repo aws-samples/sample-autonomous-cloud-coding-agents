@@ -13,6 +13,7 @@ from jira_reactions import (
     transition_pr_opened,
     transition_task_started,
 )
+from shell import hold_secret
 
 JIRA_META = {"jira_cloud_id": "cloud-1", "jira_issue_key": "KAN-1"}
 
@@ -205,6 +206,52 @@ class TestStartComment:
         with patch("jira_reactions.requests.post") as post:
             comment_task_started("jira", JIRA_META)
             post.assert_not_called()
+
+
+class TestCredentialsTheTaskHolds:
+    """A task holds the credentials of its tenant in the process
+    (``shell.hold_secret``). The environment, which the other tests set as a
+    local run does, has none of them."""
+
+    @pytest.fixture(autouse=True)
+    def _not_exported(self, monkeypatch):
+        monkeypatch.delenv("JIRA_API_TOKEN", raising=False)
+
+    def test_comment_goes_to_the_held_proxy_signed_with_the_held_key(self):
+        import hashlib
+        import hmac
+
+        proxy_url = "https://install.webtrigger.atlassian.app/public/trigger"
+        hold_secret("JIRA_APP_ACTOR_CONFIGURED", "1")
+        hold_secret("JIRA_APP_ACTOR_PROXY_URL", proxy_url)
+        hold_secret("JIRA_APP_ACTOR_SHARED_SECRET", "h" * 64)
+        with patch("jira_reactions.requests.post", return_value=_resp(201)) as post:
+            comment_task_started("jira", JIRA_META)
+
+        assert post.call_args[0][0] == proxy_url
+        headers = post.call_args.kwargs["headers"]
+        signed = f"{headers['X-Bgagent-Timestamp']}.{post.call_args.kwargs['data'].decode()}"
+        expected = hmac.new(("h" * 64).encode(), signed.encode(), hashlib.sha256).hexdigest()
+        assert headers["X-Bgagent-Signature"] == f"sha256={expected}"
+
+    def test_oauth_fallback_comment_is_sent_with_the_held_token(self):
+        hold_secret("JIRA_API_TOKEN", "jira_held")
+        with patch("jira_reactions.requests.post", return_value=_resp(201)) as post:
+            comment_task_started("jira", JIRA_META)
+
+        assert post.call_args[1]["headers"]["Authorization"] == "Bearer jira_held"
+
+    def test_oauth_fallback_transition_is_read_and_sent_with_the_held_token(self):
+        hold_secret("JIRA_API_TOKEN", "jira_held")
+        issue = _issue_resp(_transition("21", "In Progress", category="indeterminate"))
+        with (
+            patch("jira_reactions.requests.get", return_value=issue) as get,
+            patch("jira_reactions.requests.post", return_value=_resp(204)) as post,
+        ):
+            transition_task_started("jira", JIRA_META)
+
+        assert get.call_args[1]["headers"]["Authorization"] == "Bearer jira_held"
+        assert post.call_args[1]["headers"]["Authorization"] == "Bearer jira_held"
 
 
 class TestTerminalCommentDemoted:

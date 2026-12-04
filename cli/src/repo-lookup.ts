@@ -32,6 +32,7 @@ export interface RepoConfigRow {
   readonly status: RepoStatus;
   readonly onboarded_at?: string;
   readonly updated_at?: string;
+  readonly last_cli_change?: RepoCliChange;
   readonly compute_type?: string;
   readonly runtime_arn?: string;
   readonly model_id?: string;
@@ -41,10 +42,33 @@ export interface RepoConfigRow {
   readonly system_prompt_overrides?: string;
   readonly github_token_secret_arn?: string;
   readonly poll_interval_ms?: number;
+  readonly build_command?: string;
+  readonly lint_command?: string;
   readonly egress_allowlist?: string[];
   readonly cedar_policies?: string[];
   readonly approval_gate_cap?: number;
+  readonly mcp_servers?: string[];
+  readonly cedar_policy_modules?: string[];
+  readonly skills?: string[];
 }
+
+/** The last change that `bgagent repo onboard` or `bgagent repo offboard` made to a row. */
+export interface RepoCliChange {
+  /** The caller's ARN, from STS GetCallerIdentity. */
+  readonly by: string;
+  readonly at: string;
+  /** The settings the command set and those it removed, by column. */
+  readonly set: readonly string[];
+  readonly unset: readonly string[];
+  /** Present when the command was `repo offboard`, which names no setting. */
+  readonly offboard?: true;
+}
+
+/**
+ * The columns a writer may set or remove; the keys are RepoTable attribute names.
+ * `egress_allowlist` is not among them: the domains take effect through a deploy, not through the row.
+ */
+export type RepoSettings = Omit<RepoConfigRow, 'repo' | 'status' | 'onboarded_at' | 'updated_at' | 'last_cli_change' | 'egress_allowlist'>;
 
 /**
  * Thrown when a repo is absent from RepoTable (never registered via Blueprint
@@ -57,7 +81,7 @@ export class RepoNotOnboardedError extends CliError {
 
   constructor(repo: string) {
     super(
-      `Repository '${repo}' is not onboarded. Register it with a Blueprint before querying repo config.`,
+      `Repository '${repo}' is not onboarded. Register it with 'bgagent repo onboard ${repo}' or a Blueprint.`,
     );
     this.name = 'RepoNotOnboardedError';
     this.repo = repo;
@@ -80,12 +104,12 @@ export function assertRepoFormat(repo: string): void {
 export function parseRepoConfigRow(item: Record<string, unknown>): RepoConfigRow {
   const repo = item.repo;
   if (typeof repo !== 'string') {
-    throw new CliError(`RepoTable row is missing a string 'repo' key: ${JSON.stringify(item)}`);
+    throw new CliError("RepoTable row is missing a string 'repo' key.");
   }
   const status = item.status;
   if (status !== 'active' && status !== 'removed') {
     throw new CliError(
-      `RepoTable row for '${repo}' has unexpected status '${String(status)}' `
+      `RepoTable row for '${repo}' has unexpected status '${typeof status === 'string' ? status : typeof status}' `
       + `(expected one of ${REPO_STATUSES.join(', ')}).`,
     );
   }
@@ -143,7 +167,19 @@ export async function listRepoConfigs(
       ExclusiveStartKey: lastEvaluatedKey,
     }));
     for (const item of result.Items ?? []) {
-      items.push(parseRepoConfigRow(item));
+      try {
+        items.push(parseRepoConfigRow(item));
+      } catch (err) {
+        if (!(err instanceof CliError)) throw err;
+        // RepoTable's key is a string `repo`, so a scanned item is refused for its `status` only.
+        // `repo offboard`, like every other command, takes a key of the form owner/repo only.
+        console.warn(
+          `⚠ ${err.message} Skipping it; the API treats this repository as not onboarded. `
+          + (REPO_PATTERN.test(String(item.repo))
+            ? `'bgagent repo offboard ${item.repo}' marks the record removed.`
+            : `Its key is not of the form owner/repo, so no bgagent command takes it: delete the item from table '${tableName}'.`),
+        );
+      }
     }
     lastEvaluatedKey = result.LastEvaluatedKey;
   } while (lastEvaluatedKey);

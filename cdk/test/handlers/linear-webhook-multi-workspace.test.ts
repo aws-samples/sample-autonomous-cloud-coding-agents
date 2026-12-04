@@ -28,6 +28,7 @@
  */
 
 import * as crypto from 'crypto';
+import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
 import type { APIGatewayProxyEvent } from 'aws-lambda';
 
 const ddbSend = jest.fn();
@@ -48,6 +49,7 @@ jest.mock('@aws-sdk/lib-dynamodb', () => ({
   PutCommand: jest.fn((input: unknown) => ({ _type: 'Put', input })),
   DeleteCommand: jest.fn((input: unknown) => ({ _type: 'Delete', input })),
   GetCommand: jest.fn((input: unknown) => ({ _type: 'Get', input })),
+  ScanCommand: jest.fn((input: unknown) => ({ _type: 'Scan', input })),
 }));
 
 const lambdaSend = jest.fn();
@@ -69,7 +71,7 @@ process.env.LINEAR_WORKSPACE_REGISTRY_TABLE_NAME = 'LinearWorkspaceRegistry';
 
 import { handler } from '../../src/handlers/linear-webhook';
 import { invalidateLinearOauthCache } from '../../src/handlers/shared/linear-oauth-resolver';
-import { invalidateLinearSecretCache } from '../../src/handlers/shared/linear-verify';
+import { _resetActiveWorkspaceCountCache, invalidateLinearSecretCache } from '../../src/handlers/shared/linear-verify';
 
 const STACK_WIDE_SECRET = 'lin_wh_stackwide_AAAAAAAAAAAAAAAAAA';
 const WORKSPACE_A_SECRET = 'lin_wh_workspaceA_BBBBBBBBBBBBBBBBBB';
@@ -166,6 +168,7 @@ function configureSecretsManager(secrets: Record<string, string | object>) {
 /**
  * Wire DDB to return registry rows by `linear_workspace_id`.
  * Workspaces not listed return `Item: undefined` (registry miss).
+ * A Scan, which counts the active workspaces, returns the same rows.
  */
 function configureRegistry(rows: Record<string, { oauth_secret_arn: string; status: string; workspace_slug: string }>) {
   ddbSend.mockImplementation((cmd: { _type?: string; input: Record<string, unknown> }) => {
@@ -174,6 +177,9 @@ function configureRegistry(rows: Record<string, { oauth_secret_arn: string; stat
       const workspaceId = key?.linear_workspace_id;
       const item = workspaceId ? rows[workspaceId] : undefined;
       return Promise.resolve(item ? { Item: { linear_workspace_id: workspaceId, ...item } } : { Item: undefined });
+    }
+    if (cmd._type === 'Scan') {
+      return Promise.resolve({ Items: Object.entries(rows).map(([id, row]) => ({ linear_workspace_id: id, ...row })) });
     }
     if (cmd._type === 'Put') {
       // Dedup PutItem — succeed.
@@ -192,6 +198,7 @@ describe('linear-webhook handler — multi-workspace signature verification', ()
     smSend.mockReset();
     lambdaSend.mockReset();
     invalidateLinearSecretCache(process.env.LINEAR_WEBHOOK_SECRET_ARN!);
+    _resetActiveWorkspaceCountCache();
     invalidateLinearOauthCache(WORKSPACE_A_ID, WORKSPACE_A_SECRET_ARN);
     invalidateLinearOauthCache(WORKSPACE_B_ID, WORKSPACE_B_SECRET_ARN);
     lambdaSend.mockResolvedValue({});
@@ -386,5 +393,62 @@ describe('linear-webhook handler — multi-workspace signature verification', ()
     expect(result.statusCode).toBe(401);
     expect(ddbSend.mock.calls.filter(([cmd]) => cmd._type === 'Get')).toHaveLength(0);
     expect(lambdaSend).not.toHaveBeenCalled();
+  });
+
+  test('two workspaces delivering the same issue id, action and timestamp are both dispatched, each under its own key', async () => {
+    const secretArns: Record<string, string> = {
+      [WORKSPACE_A_ID]: WORKSPACE_A_SECRET_ARN,
+      [WORKSPACE_B_ID]: WORKSPACE_B_SECRET_ARN,
+    };
+    // Each row records its signing secret as its own, as two active workspaces require.
+    // A key is claimed once, as in the dedup table.
+    const claimedKeys: string[] = [];
+    ddbSend.mockImplementation(async (cmd: {
+      _type?: string;
+      input: { Key?: { linear_workspace_id: string }; Item?: { dedup_key: string } };
+    }) => {
+      if (cmd._type === 'Get') {
+        const workspaceId = cmd.input.Key!.linear_workspace_id;
+        return {
+          Item: {
+            linear_workspace_id: workspaceId,
+            oauth_secret_arn: secretArns[workspaceId],
+            status: 'active',
+            workspace_slug: workspaceId,
+            webhook_secret_owned: true,
+          },
+        };
+      }
+      if (cmd._type === 'Put') {
+        const key = cmd.input.Item!.dedup_key;
+        if (claimedKeys.includes(key)) {
+          throw new ConditionalCheckFailedException({ $metadata: {}, message: 'The conditional request failed' });
+        }
+        claimedKeys.push(key);
+      }
+      return {};
+    });
+    configureSecretsManager({
+      [WORKSPACE_A_SECRET_ARN]: makeStoredOauth({ workspace_id: WORKSPACE_A_ID, webhook_signing_secret: WORKSPACE_A_SECRET }),
+      [WORKSPACE_B_SECRET_ARN]: makeStoredOauth({ workspace_id: WORKSPACE_B_ID, webhook_signing_secret: WORKSPACE_B_SECRET }),
+    });
+    const webhookTimestamp = Date.now();
+    const fromA = JSON.stringify({ ...JSON.parse(payloadFor(WORKSPACE_A_ID)), webhookTimestamp });
+    const fromB = JSON.stringify({ ...JSON.parse(payloadFor(WORKSPACE_B_ID)), webhookTimestamp });
+
+    const first = await handler(makeEvent(fromA, sign(WORKSPACE_A_SECRET, fromA)));
+    const second = await handler(makeEvent(fromB, sign(WORKSPACE_B_SECRET, fromB)));
+    const redelivery = await handler(makeEvent(fromA, sign(WORKSPACE_A_SECRET, fromA)));
+
+    expect([first, second, redelivery].map((result) => JSON.parse(result.body))).toEqual([
+      { ok: true },
+      { ok: true },
+      { ok: true, deduped: true },
+    ]);
+    expect(claimedKeys).toEqual([
+      `org-aaa#issue-1#create#${webhookTimestamp}`,
+      `org-bbb#issue-1#create#${webhookTimestamp}`,
+    ]);
+    expect(lambdaSend).toHaveBeenCalledTimes(2);
   });
 });

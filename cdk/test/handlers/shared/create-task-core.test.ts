@@ -42,9 +42,9 @@ jest.mock('@aws-sdk/client-bedrock-runtime', () => ({
 // create-task-core collapsed the prior checkRepoOnboarded +
 // loadRepoConfig pair into a single ``lookupRepo`` call (see
 // ``cdk/src/handlers/shared/repo-config.ts::lookupRepo``). The mock
-// exposes the one function the submit path now calls; the two
-// convenience wrappers are still exported on the real module but
-// create-task-core doesn't reach for them, so leaving them off the
+// exposes the one function the submit path now calls; the
+// convenience wrapper loadRepoConfig is still exported on the real module but
+// create-task-core doesn't reach for it, so leaving it off the
 // mock keeps test failures load-bearing if the import surface
 // drifts.
 const mockLookupRepo = jest.fn();
@@ -638,7 +638,7 @@ describe('createTaskCore', () => {
     expect(JSON.parse(result.body).data.task_id).toBe('existing-repoless');
   });
 
-  test('returns 409 when idempotency key belongs to another user', async () => {
+  test('returns 409 when a key the client chose belongs to another user', async () => {
     mockSend
       .mockResolvedValueOnce({ Items: [{ task_id: 'existing' }] })
       .mockResolvedValueOnce({
@@ -658,11 +658,115 @@ describe('createTaskCore', () => {
 
     const result = await createTaskCore(
       { repo: 'org/repo', task_description: 'Fix it' },
-      makeContext({ idempotencyKey: 'my-key' }),
+      makeContext({ idempotencyKey: 'my-key', idempotencyKeyFromClient: true }),
       'req-1',
     );
     expect(result.statusCode).toBe(409);
     expect(JSON.parse(result.body).error.code).toBe('DUPLICATE_TASK');
+    expect(mockLambdaSend).not.toHaveBeenCalled();
+  });
+
+  /**
+   * The index lists these tasks under the key 'my-key': task id -> its user, each a
+   * complete record, or undefined for an index entry whose task is gone. A read is
+   * answered by task id, not by its place in a queue of answers, so a test that
+   * fails leaves nothing behind for the next one.
+   */
+  function tasksUnderMyKey(userOfTask: Record<string, string | undefined>): void {
+    mockSend.mockImplementation((command: { _type: string; input: { Key: { task_id: string } } }) => {
+      if (command._type === 'Query') {
+        return Promise.resolve({ Items: Object.keys(userOfTask).map(task_id => ({ task_id })) });
+      }
+      if (command._type !== 'Get') {
+        return Promise.resolve({});
+      }
+      const taskId = command.input.Key.task_id;
+      if (!userOfTask[taskId]) {
+        return Promise.resolve({});
+      }
+      return Promise.resolve({
+        Item: {
+          task_id: taskId,
+          user_id: userOfTask[taskId],
+          status: 'SUBMITTED',
+          repo: 'org/repo',
+          resolved_workflow: { id: 'coding/new-task-v1', version: '1.0.0' },
+          branch_name: `bgagent/${taskId}/slug`,
+          channel_source: 'api',
+          status_created_at: 'SUBMITTED#2020-01-01T00:00:00.000Z',
+          created_at: '2020-01-01T00:00:00.000Z',
+          updated_at: '2020-01-01T00:00:00.000Z',
+          idempotency_key: 'my-key',
+        },
+      });
+    });
+  }
+
+  test('creates a task under a key the platform built when only another user holds that key', async () => {
+    const warnSpy = jest.spyOn(logger, 'warn');
+    tasksUnderMyKey({ theirs: 'other-user' });
+
+    const result = await createTaskCore(
+      { repo: 'org/repo', task_description: 'Fix it' },
+      makeContext({ channelSource: 'linear', idempotencyKey: 'my-key' }),
+      'req-1',
+    );
+    expect(result.statusCode).toBe(201);
+    const taskPut = mockSend.mock.calls.find(
+      ([command]) => command._type === 'Put' && command.input.TableName === 'Tasks',
+    );
+    expect(taskPut![0].input.Item).toMatchObject({ user_id: 'user-123', idempotency_key: 'my-key' });
+    expect(JSON.parse(result.body).data.task_id).toBe(taskPut![0].input.Item.task_id);
+    expect(mockLambdaSend).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalledWith(
+      'Idempotency key is carried by a task of another user',
+      expect.objectContaining({ idempotency_key: 'my-key', other_task_id: 'theirs', key_from_client: false }),
+    );
+    warnSpy.mockRestore();
+  });
+
+  test.each([
+    ['the platform built', {}],
+    ['the client chose', { idempotencyKeyFromClient: true }],
+  ])('replays the caller\'s own task under a key %s when another user holds that key as well', async (_whose, whose) => {
+    tasksUnderMyKey({ theirs: 'other-user', mine: 'user-123' });
+
+    const result = await createTaskCore(
+      { repo: 'org/repo', task_description: 'Fix it' },
+      makeContext({ idempotencyKey: 'my-key', ...whose }),
+      'req-1',
+    );
+    expect(result.statusCode).toBe(200);
+    expect(result.headers?.['Idempotent-Replay']).toBe('true');
+    expect(JSON.parse(result.body).data.task_id).toBe('mine');
+    // Every task under the key is read, and nothing is written.
+    expect(mockSend.mock.calls.map(([command]) => command._type)).toEqual(['Query', 'Get', 'Get']);
+    expect(mockSend.mock.calls[0][0].input).not.toHaveProperty('Limit');
+    expect(mockLambdaSend).not.toHaveBeenCalled();
+  });
+
+  test('reads past an index entry whose task is gone and replays the caller\'s own task', async () => {
+    tasksUnderMyKey({ gone: undefined, mine: 'user-123' });
+
+    const result = await createTaskCore(
+      { repo: 'org/repo', task_description: 'Fix it' },
+      makeContext({ idempotencyKey: 'my-key' }),
+      'req-1',
+    );
+    expect(result.statusCode).toBe(200);
+    expect(JSON.parse(result.body).data.task_id).toBe('mine');
+    expect(mockLambdaSend).not.toHaveBeenCalled();
+  });
+
+  test('returns 409 for a key the client chose when the index lists a gone task after another user\'s', async () => {
+    tasksUnderMyKey({ theirs: 'other-user', gone: undefined });
+
+    const result = await createTaskCore(
+      { repo: 'org/repo', task_description: 'Fix it' },
+      makeContext({ idempotencyKey: 'my-key', idempotencyKeyFromClient: true }),
+      'req-1',
+    );
+    expect(result.statusCode).toBe(409);
     expect(mockLambdaSend).not.toHaveBeenCalled();
   });
 
@@ -871,6 +975,7 @@ describe('createTaskCore', () => {
     );
     expect(result.statusCode).toBe(422);
     expect(JSON.parse(result.body).error.code).toBe('REPO_NOT_ONBOARDED');
+    expect(JSON.parse(result.body).error.message).toBe("Repository 'org/repo' is not onboarded. Register it with 'bgagent repo onboard' or a Blueprint before submitting tasks.");
   });
 
   test('creates task successfully when repo is onboarded', async () => {
@@ -1374,5 +1479,44 @@ describe('createTaskCore', () => {
       expect(result.statusCode).toBe(201);
       expect(persistedTaskItem().attachments).toHaveLength(4);
     });
+  });
+});
+
+describe('createTaskCore inside a Lambda function', () => {
+  const ADMISSION = { REPO_TABLE_NAME: 'RepoConfig', GUARDRAIL_ID: 'test-guardrail-id', GUARDRAIL_VERSION: '1', BUDGET_TABLE_NAME: 'Budgets' };
+  const missingOrEmpty: Array<[string, string | undefined]> = Object.keys(ADMISSION).flatMap(name => [[name, undefined], [name, '']]);
+
+  /** The environment of a Lambda function that holds the four admission variables, but for `changed`. */
+  function inLambda(changed: Record<string, string | undefined> = {}): void {
+    jest.replaceProperty(process, 'env', { ...process.env, AWS_LAMBDA_FUNCTION_NAME: 'create-task', ...ADMISSION, ...changed });
+  }
+  const submit = () => createTaskCore({ repo: 'org/repo', task_description: 'Fix the bug' }, makeContext(), 'req-lambda');
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('creates the task when the four admission variables are set', async () => {
+    inLambda();
+
+    expect((await submit()).statusCode).toBe(201);
+  });
+
+  test.each(missingOrEmpty)('answers 503 and reads or writes nothing when %s is %p', async (name, value) => {
+    const errorSpy = jest.spyOn(logger, 'error').mockImplementation(() => undefined);
+    inLambda({ [name]: value });
+
+    const result = await submit();
+
+    expect(result.statusCode).toBe(503);
+    expect(JSON.parse(result.body).error.code).toBe('SERVICE_UNAVAILABLE');
+    expect(result.body).not.toContain(name);
+    expect(errorSpy).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+      missing_variables: [name],
+      metric_type: 'admission_misconfiguration',
+    }));
+    for (const call of [mockLookupRepo, mockCheckBudgetAdmission, mockSend, mockBedrockSend, mockLambdaSend]) {
+      expect(call).not.toHaveBeenCalled();
+    }
   });
 });

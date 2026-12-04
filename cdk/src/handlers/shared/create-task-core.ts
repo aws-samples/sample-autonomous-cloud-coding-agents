@@ -61,7 +61,7 @@ import {
   toTaskDetail,
 } from './types';
 import { makeClient, makeDocClient } from './ua';
-import { computeTtlEpoch, hasTaskSpec, isValidIdempotencyKey, isValidRepo, isValidTaskDescriptionLength, MAX_ATTACHMENT_SIZE_BYTES, MAX_TASK_DESCRIPTION_LENGTH, MAX_TOTAL_ATTACHMENT_SIZE_BYTES, validateAttachments, validateMaxBudgetUsd, validateMaxTurns, validatePrNumber } from './validation';
+import { type AttachmentValidationResult, computeTtlEpoch, hasTaskSpec, isValidIdempotencyKey, isValidRepo, isValidTaskDescriptionLength, MAX_ATTACHMENT_SIZE_BYTES, MAX_TASK_DESCRIPTION_LENGTH, MAX_TOTAL_ATTACHMENT_SIZE_BYTES, validateAttachments, validateMaxBudgetUsd, validateMaxTurns, validatePrNumber } from './validation';
 import { disallowedWorkflowModel, getWorkflowDescriptor, isValidWorkflowRef, resolveWorkflowRef, resolveWorkflowRefError } from './workflows';
 
 /**
@@ -78,6 +78,13 @@ export interface TaskCreationContext {
   readonly channelSource: ChannelSource;
   readonly channelMetadata: Record<string, string>;
   readonly idempotencyKey?: string;
+  /**
+   * True when the client chose the key (the Idempotency-Key header of the API and
+   * of the webhook route). Such a key is one namespace for all users: a task of
+   * another user under it refuses the request with 409. A key the platform builds
+   * for a trigger is matched within the caller's own tasks.
+   */
+  readonly idempotencyKeyFromClient?: boolean;
   /**
    * Task ID to use instead of minting one. Only trusted server-side callers
    * set this — a webhook processor that downloads + screens + uploads
@@ -130,6 +137,23 @@ function describeRequiredInputs(requiredInputs: { allOf?: readonly string[]; one
 }
 
 /**
+ * The tasks that carry an idempotency key, whoever created them. One page of the
+ * index is read: an entry holds the two keys only, so a page holds thousands.
+ */
+async function taskIdsWithIdempotencyKey(idempotencyKey: string): Promise<string[]> {
+  const matches = await ddb.send(new QueryCommand({
+    TableName: TABLE_NAME,
+    IndexName: 'IdempotencyIndex',
+    KeyConditionExpression: 'idempotency_key = :key',
+    ExpressionAttributeValues: { ':key': idempotencyKey },
+  }));
+  return (matches.Items ?? []).map(match => match.task_id as string);
+}
+
+/** What admission reads from the environment: the repository table, the guardrail and the budget table. */
+const ADMISSION_VARIABLES = ['REPO_TABLE_NAME', 'GUARDRAIL_ID', 'GUARDRAIL_VERSION', 'BUDGET_TABLE_NAME'] as const;
+
+/**
  * Core task creation logic shared by the Cognito create-task handler
  * and the webhook create-task handler.
  * @param body - parsed and type-checked request body.
@@ -137,8 +161,29 @@ function describeRequiredInputs(requiredInputs: { allOf?: readonly string[]; one
  * @param requestId - unique request ID for tracing.
  * @returns the API Gateway proxy result.
  */
-// eslint-disable-next-line complexity -- predates the ceiling (145; 140 when it landed); must not grow
 export async function createTaskCore(
+  body: CreateTaskRequest,
+  context: TaskCreationContext,
+  requestId: string,
+): Promise<APIGatewayProxyResult> {
+  // Inside a Lambda function (the runtime sets AWS_LAMBDA_FUNCTION_NAME) admission needs every
+  // one of its variables: a function that lacks one answers 503 before it reads or writes.
+  // Elsewhere, as in the tests, the variables stay optional.
+  const missing = process.env.AWS_LAMBDA_FUNCTION_NAME ? ADMISSION_VARIABLES.filter(name => !process.env[name]) : [];
+  if (missing.length > 0) {
+    logger.error('Task creation refused: admission variables are not set', {
+      missing_variables: missing,
+      request_id: requestId,
+      metric_type: 'admission_misconfiguration',
+    });
+    return errorResponse(503, ErrorCode.SERVICE_UNAVAILABLE,
+      'Task creation is not configured on this deployment. Please contact your administrator.', requestId);
+  }
+  return validateAndCreateTask(body, context, requestId);
+}
+
+// eslint-disable-next-line complexity -- predates the ceiling (145; 140 when it landed); must not grow
+async function validateAndCreateTask(
   body: CreateTaskRequest,
   context: TaskCreationContext,
   requestId: string,
@@ -203,7 +248,7 @@ export async function createTaskCore(
   if (body.repo) {
     const { onboarded, config: repoConfig } = await lookupRepo(body.repo);
     if (!onboarded) {
-      return errorResponse(422, ErrorCode.REPO_NOT_ONBOARDED, `Repository '${body.repo}' is not onboarded. Register it with a Blueprint before submitting tasks.`, requestId);
+      return errorResponse(422, ErrorCode.REPO_NOT_ONBOARDED, `Repository '${body.repo}' is not onboarded. Register it with 'bgagent repo onboard' or a Blueprint before submitting tasks.`, requestId);
     }
     const blueprintCap = repoConfig?.approval_gate_cap;
     if (blueprintCap !== undefined) {
@@ -310,7 +355,7 @@ export async function createTaskCore(
   const userTrace = body.trace === true;
 
   // Validate attachments
-  const attachmentResult = validateAttachments(body.attachments as unknown[] | undefined);
+  const attachmentResult = validateAttachmentsOnChannel(body.attachments as unknown[] | undefined, context.channelSource);
   if (!attachmentResult.valid) {
     return errorResponse(400, ErrorCode.VALIDATION_ERROR, attachmentResult.error, requestId);
   }
@@ -402,16 +447,10 @@ export async function createTaskCore(
       return errorResponse(400, ErrorCode.VALIDATION_ERROR, 'Invalid Idempotency-Key format.', requestId);
     }
 
-    const existing = await ddb.send(new QueryCommand({
-      TableName: TABLE_NAME,
-      IndexName: 'IdempotencyIndex',
-      KeyConditionExpression: 'idempotency_key = :key',
-      ExpressionAttributeValues: { ':key': context.idempotencyKey },
-      Limit: 1,
-    }));
-
-    if (existing.Items && existing.Items.length > 0) {
-      const existingTaskId = existing.Items[0].task_id as string;
+    // Tasks of several users can carry one key. The caller's own task is replayed;
+    // a task of another user refuses the request only when the client chose the key.
+    let clientKeyOfAnotherUser = false;
+    for (const existingTaskId of await taskIdsWithIdempotencyKey(context.idempotencyKey)) {
       const existingTask = await ddb.send(new GetCommand({
         TableName: TABLE_NAME,
         Key: { task_id: existingTaskId },
@@ -437,14 +476,22 @@ export async function createTaskCore(
           return errorResponse(500, ErrorCode.INTERNAL_ERROR, 'Failed to retrieve existing task for idempotent replay.', requestId);
         }
         if (existingRecord.user_id !== context.userId) {
-          return errorResponse(409, ErrorCode.DUPLICATE_TASK, 'A task with this idempotency key already exists.', requestId);
+          clientKeyOfAnotherUser = context.idempotencyKeyFromClient === true;
+          logger.warn('Idempotency key is carried by a task of another user', {
+            idempotency_key: context.idempotencyKey,
+            other_task_id: existingRecord.task_id,
+            user_id: context.userId,
+            key_from_client: clientKeyOfAnotherUser,
+            request_id: requestId,
+          });
+          continue;
         }
         logger.info('Idempotent task submit replay', {
           task_id: existingRecord.task_id,
           user_id: context.userId,
           request_id: requestId,
         });
-        return replayResponse(existingRecord, requestId);
+        return replayResponse(existingRecord, context.channelSource, requestId);
       }
       logger.warn('Idempotency key matched GSI but task record is gone (TTL/deletion race)', {
         idempotency_key: context.idempotencyKey,
@@ -452,6 +499,9 @@ export async function createTaskCore(
         user_id: context.userId,
         request_id: requestId,
       });
+    }
+    if (clientKeyOfAnotherUser) {
+      return errorResponse(409, ErrorCode.DUPLICATE_TASK, 'A task with this idempotency key already exists.', requestId);
     }
   }
 
@@ -1005,6 +1055,22 @@ function isValidBase64(data: string): boolean {
   return BASE64_PATTERN.test(data);
 }
 
+/**
+ * validateAttachments, for the channel of the request. An upload is confirmed on the
+ * API, so the other channels refuse an attachment that the client would upload.
+ */
+function validateAttachmentsOnChannel(attachments: unknown[] | undefined, channelSource: ChannelSource): AttachmentValidationResult {
+  const result = validateAttachments(attachments);
+  if (!result.valid || channelSource === 'api') return result;
+  const upload = result.parsed.findIndex(a => a.delivery === 'presigned');
+  if (upload === -1) return result;
+  return {
+    valid: false,
+    error: `attachments[${upload}]: presigned upload is available on POST /v1/tasks only. On this channel send the content `
+      + "as inline data (up to 500 KB per attachment and 3 MB per request) or as an attachment of type 'url'.",
+  };
+}
+
 /** Presigned POST policy expiry: 10 minutes. */
 const PRESIGNED_POST_EXPIRY_SECONDS = 600;
 
@@ -1013,10 +1079,11 @@ const PRESIGNED_POST_EXPIRY_SECONDS = 600;
  * waits for its uploads comes with new upload instructions: the answer to the
  * creating request held the only copy, and a client that sends the request again
  * after a failed upload or confirmation cannot finish the task without them.
+ * Only a replay on the API gets them: no other channel takes or confirms an upload.
  */
-async function replayResponse(record: TaskRecord, requestId: string): Promise<APIGatewayProxyResult> {
+async function replayResponse(record: TaskRecord, channelSource: ChannelSource, requestId: string): Promise<APIGatewayProxyResult> {
   let detail: CreateTaskResponse = toTaskDetail(record);
-  if (record.status === TaskStatus.PENDING_UPLOADS && s3Client) {
+  if (record.status === TaskStatus.PENDING_UPLOADS && channelSource === 'api' && s3Client) {
     detail = {
       ...detail,
       upload_instructions: await generateUploadInstructions(record, s3Client),

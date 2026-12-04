@@ -92,6 +92,30 @@ What does **not** change: read-only is still enforced by *both* `allowed_tools` 
 
 With both resolved and the one schema reshape applied, the Phase-0 schema is **frozen**: subsequent phases add registered handlers/deliverers and platform plumbing, not schema fields.
 
+## Addendum (2026-11-26): the runner as built
+
+This addendum records the state of the code. It is not a decision.
+
+The step runner executes three step kinds: `hydrate_context`, `run_agent` and `deliver_artifact`. Sub-decision 2's "existing helpers … become step handlers rather than inline branches" therefore holds in full only for a task without a repository, whose whole step list goes through the runner. For a task with a repository the runner runs the agent step only: the clone, the verify steps and the pull-request step run inline in `pipeline.run_task`, which reads each declared step's `strategy` and `gate`. Step checkpointing and resume (the "Resume-aware steps" consequence above) are not implemented, and the runner keeps no state file.
+
+The handlers for `clone_repo`, `verify_build`, `verify_lint`, `ensure_pr` and `post_review`, and the checkpoint class, were removed on this date: no lane called them.
+
+Open: whether the repository lane moves onto the runner, the runner is retired, or the two lanes stay as they are.
+
+## Addendum (2026-11-28): read-only, tool lists and repository-optional workflows as built
+
+This addendum records the state of the code. It is not a decision.
+
+**Read-only.** For a workflow with `read_only: true` the runner withholds `Write`, `Edit` and `NotebookEdit` from the session, and the hard rules `read_only_forbid_write` and `read_only_forbid_edit` refuse a call of them (the engine evaluates a `NotebookEdit` under the `Edit` tool as well).
+
+**A workflow's tool list.** `agent_config.allowed_tools` reaches the Claude Agent SDK as its auto-approve list. The runner also builds the SDK's list of withheld tools from it (`_resolve_disallowed_tools` in `agent/src/runner.py`): each of `Bash`, `Write` and `Edit` that the list does not name is withheld, and `NotebookEdit` along with `Edit`. A task of `default/agent-v1` or `knowledge/web-research-v1`, whose lists name `Read`, `Glob`, `Grep` and `WebFetch`, has none of the tools `Bash`, `Write`, `Edit` and `NotebookEdit`.
+
+**Repository configuration.** Where the decision and the consequence "Full agent-config surface, three planes" say that a workflow gates the repo plane via `repo_config`, the fields `repo_config.discover` and `repo_config.ignore` are declared and validated, and the runner does not read them yet. A task with a repository loads the repository's project configuration (`CLAUDE.md`, `.claude/`, `.mcp.json`); a task without one loads no on-disk settings.
+
+**A task of a repository-optional workflow whose request names a repository.** `requires_repo: false` leaves the repository optional. A task without a repository is given no GitHub token. A task of `default/agent-v1` or `knowledge/web-research-v1` whose request names a repository is delivered by the artifact branch of the repository lane: the repository is cloned for the agent to read, the platform runs no install and no build in it, the platform's GitHub token is not in the agent's environment once the clone is done, and `pipeline.run_task` delivers the agent's answer through the workflow's `deliver_artifact` step, inline like the steps the 2026-11-26 addendum lists. When the agent succeeded and the delivery did, the task ends `COMPLETED` with `artifact_uri` set and without a pull request; when the agent did not succeed, nothing is delivered, and a delivery that fails fails the task. This is a change of the runtime: both workflow files keep version 1.0.0. The clone that the review of #296 asked for, so that the agent has the repository its prompt names, stays; the build and the pull request go.
+
+**The default.** An absent `workflow_ref` keeps resolving to `default/agent-v1`, for the reasons sub-decision 4 and the consequence "Always a workflow" give. A request that should change a repository names a coding workflow (`coding/new-task-v1`).
+
 ## References
 
 - Issue [#248](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/248) — capability-driven tasks (this ADR's tracking issue)

@@ -63,30 +63,6 @@ def _now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-def write_submitted(
-    task_id: str, repo_url: str = "", issue_number: str = "", task_description: str = ""
-) -> None:
-    """Record a task as SUBMITTED (called from the invoke script or server)."""
-    try:
-        table = _get_table()
-        if table is None:
-            return
-        item = {
-            "task_id": task_id,
-            "status": "SUBMITTED",
-            "created_at": _now_iso(),
-        }
-        if repo_url:
-            item["repo_url"] = repo_url
-        if issue_number:
-            item["issue_number"] = issue_number
-        if task_description:
-            item["task_description"] = task_description
-        table.put_item(Item=item)
-    except Exception as e:
-        log("WARN", f"[task_state] write_submitted failed (best-effort): {e}")
-
-
 def write_heartbeat(task_id: str) -> None:
     """Update ``agent_heartbeat_at`` while the task is RUNNING (orchestrator crash detection)."""
     try:
@@ -109,63 +85,6 @@ def write_heartbeat(task_id: str) -> None:
         ):
             return
         log("WARN", f"[task_state] write_heartbeat failed (best-effort): {type(e).__name__}: {e}")
-
-
-def write_session_info(task_id: str, session_id: str, agent_runtime_arn: str) -> None:
-    """Record session_id + agent_runtime_arn on a pre-RUNNING task.
-
-    The orchestrator Lambda writes these fields on the HYDRATING → RUNNING
-    transition so ``cancel-task`` can ``StopRuntimeSession`` on the right
-    runtime and operators can correlate a stuck task to a specific AgentCore
-    session. Currently only the orchestrator calls this; the agent-side
-    invocation path inherits the fields from the orchestrator's payload.
-
-    Idempotent + best-effort. Skips silently if the task is already
-    past SUBMITTED/HYDRATING (concurrent transition winning is fine).
-    """
-    if not task_id or (not session_id and not agent_runtime_arn):
-        return
-    try:
-        table = _get_table()
-        if table is None:
-            return
-        set_parts: list[str] = []
-        expr_values: dict = {
-            ":submitted": "SUBMITTED",
-            ":hydrating": "HYDRATING",
-        }
-        if session_id:
-            set_parts.append("session_id = :sid")
-            expr_values[":sid"] = session_id
-        if agent_runtime_arn:
-            set_parts.append("agent_runtime_arn = :arn")
-            set_parts.append("compute_type = :ct")
-            set_parts.append("compute_metadata = :cm")
-            expr_values[":arn"] = agent_runtime_arn
-            expr_values[":ct"] = "agentcore"
-            expr_values[":cm"] = {"runtimeArn": agent_runtime_arn}
-        if not set_parts:
-            return
-        table.update_item(
-            Key={"task_id": task_id},
-            UpdateExpression="SET " + ", ".join(set_parts),
-            ConditionExpression="#s IN (:submitted, :hydrating)",
-            ExpressionAttributeNames={"#s": "status"},
-            ExpressionAttributeValues=expr_values,
-        )
-    except Exception as e:
-        from botocore.exceptions import ClientError
-
-        if (
-            isinstance(e, ClientError)
-            and e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException"
-        ):
-            # Task already advanced — concurrent legitimate transition wins.
-            return
-        log(
-            "WARN",
-            f"[task_state] write_session_info failed (best-effort): {type(e).__name__}: {e}",
-        )
 
 
 def write_running(task_id: str) -> None:
@@ -218,6 +137,19 @@ def write_running(task_id: str) -> None:
         log("WARN", f"[task_state] write_running failed (best-effort): {type(e).__name__}: {e}")
 
 
+def _screened(text: str) -> str:
+    """Return *text* as the task record may hold it.
+
+    What the scanner of tool output hides is replaced, and what the redaction
+    of the log lines hides. Both know most credentials only whole: screen a
+    text before cutting it.
+    """
+    from output_scanner import scan_tool_output
+    from shell import redact_secrets
+
+    return redact_secrets(scan_tool_output(text).redacted_content)
+
+
 def write_terminal(task_id: str, status: str, result: dict | None = None) -> None:  # noqa: C901 -- 24 when the ceiling of 15 was set; must not grow
     """Transition a task to a terminal state (COMPLETED or FAILED).
 
@@ -260,7 +192,7 @@ def write_terminal(task_id: str, status: str, result: dict | None = None) -> Non
                 expr_values[":pr"] = result["pr_url"]
             if result.get("error"):
                 update_parts.append("error_message = :err")
-                expr_values[":err"] = str(result["error"])[:1000]
+                expr_values[":err"] = _screened(str(result["error"]))[:1000]
             if result.get("cost_usd") is not None:
                 update_parts.append("cost_usd = :cost")
                 expr_values[":cost"] = str(result["cost_usd"])
@@ -314,7 +246,7 @@ def write_terminal(task_id: str, status: str, result: dict | None = None) -> Non
                 update_parts.append("answer_text = :ans")
                 # Bound the persisted answer so a verbose agent can't bloat the
                 # row; the reply renderer truncates again for display.
-                expr_values[":ans"] = str(result["answer_text"])[:2000]
+                expr_values[":ans"] = _screened(str(result["answer_text"]))[:2000]
             # OTEL trace id for cross-plane correlation. Absent on tasks
             # that predate this field and when tracing is unavailable.
             if result.get("otel_trace_id"):

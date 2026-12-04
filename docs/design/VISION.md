@@ -34,7 +34,7 @@ Tenets are durable preferences. They can conflict; resolving conflict is a desig
 
 **The normal path is asynchronous and unattended** — submit a task, leave, and come back to a PR, review, or failure reason. Human involvement during a run is **by exception and policy-driven**, not the default way to “drive” the agent.
 
-- Progress and outcomes surface through **status, events, and notifications** (GitHub comment, Slack, email) — the platform reaches the human; the human does not babysit a terminal.
+- Progress and outcomes surface through **status, events, and notifications** (GitHub comment, Slack) — the platform reaches the human; the human does not babysit a terminal.
 - **Human-in-the-loop (HITL)** is how we escalate when autonomy must pause: Cedar **soft-deny** rules become approval gates; **hard-deny** rules still fail closed; **`--pre-approve`** scopes let trusted work proceed without repeated gates. See [CEDAR_HITL_GATES.md](./CEDAR_HITL_GATES.md) and [INTERACTIVE_AGENTS.md](./INTERACTIVE_AGENTS.md).
 - Real-time steering (**nudge**, **watch**) is for **operator intervention**, not the primary product shape.
 - **In review:** Do not conflate “background agent” with “no human ever.” Ask whether the change preserves fire-and-forget for the submitter while making escalation **reachable, attributable, and policy-gated** when risk warrants it.

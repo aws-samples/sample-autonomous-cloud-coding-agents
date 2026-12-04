@@ -11,7 +11,11 @@ from unittest.mock import patch
 import pytest
 
 from shell import (
+    drop_held_secrets,
+    held_secret,
+    hold_secret,
     is_transient_cmd_failure,
+    put_log_event,
     redact_secrets,
     run_cmd,
     run_cmd_with_backoff,
@@ -100,6 +104,16 @@ class TestRedactSecrets:
         text = "3 tests passed, latest: test_ok"
         assert redact_secrets(text) == text
 
+    def test_value_the_process_holds_outside_its_environment(self):
+        hold_secret("JIRA_APP_ACTOR_SHARED_SECRET", "made-up-value-0123456789")
+        assert redact_secrets("signed with made-up-value-0123456789") == "signed with ***"
+
+    def test_short_held_value_is_left_alone(self):
+        # "1" is held for a Jira task whose tenant has a Forge app actor.
+        hold_secret("JIRA_APP_ACTOR_CONFIGURED", "1")
+        text = "exit 1 after 11 tests"
+        assert redact_secrets(text) == text
+
     @pytest.mark.parametrize(
         ("text", "redacted"),
         [
@@ -155,6 +169,59 @@ class TestRedactSecrets:
     def test_prefix_without_a_token_behind_it_is_left_alone(self):
         text = "token prefixes: gh" + "p_, gh" + "o_ and gh" + "s_."
         assert redact_secrets(text) == text
+
+
+class TestHeldSecrets:
+    """The credentials of a task's issue tracker are held in the agent process.
+    They are not in its environment, which is what a command it starts gets."""
+
+    @pytest.fixture(autouse=True)
+    def _not_exported(self, monkeypatch):
+        monkeypatch.delenv("LINEAR_API_TOKEN", raising=False)
+        monkeypatch.delenv("JIRA_API_TOKEN", raising=False)
+
+    def test_held_value_is_read_back_and_a_command_the_agent_starts_does_not_get_it(self):
+        hold_secret("LINEAR_API_TOKEN", "made-up-value-0123456789")
+
+        assert held_secret("LINEAR_API_TOKEN") == "made-up-value-0123456789"
+        result = run_cmd(["sh", "-c", "echo tok=${LINEAR_API_TOKEN-unset}"], "print-token")
+        assert result.stdout == "tok=unset\n"
+
+    def test_variable_a_local_run_exports_is_read_when_nothing_is_held(self, monkeypatch):
+        monkeypatch.setenv("LINEAR_API_TOKEN", "exported-value-0123456789")
+        assert held_secret("LINEAR_API_TOKEN") == "exported-value-0123456789"
+
+        # What a task resolves for itself comes before it.
+        hold_secret("LINEAR_API_TOKEN", "made-up-value-0123456789")
+        assert held_secret("LINEAR_API_TOKEN") == "made-up-value-0123456789"
+
+    def test_drop_forgets_the_names_it_is_given(self):
+        hold_secret("LINEAR_API_TOKEN", "made-up-value-0123456789")
+        hold_secret("JIRA_API_TOKEN", "another-value-0123456789")
+
+        drop_held_secrets("JIRA_API_TOKEN", "NEVER_HELD")
+
+        assert held_secret("JIRA_API_TOKEN") == ""
+        assert held_secret("LINEAR_API_TOKEN") == "made-up-value-0123456789"
+
+    def test_drop_without_a_name_forgets_everything(self):
+        hold_secret("LINEAR_API_TOKEN", "made-up-value-0123456789")
+        hold_secret("JIRA_API_TOKEN", "another-value-0123456789")
+
+        drop_held_secrets()
+
+        assert (held_secret("LINEAR_API_TOKEN"), held_secret("JIRA_API_TOKEN")) == ("", "")
+
+    @pytest.mark.parametrize("value", [1234567, ["made-up-value-0123456789"]])
+    def test_value_that_is_not_a_string_is_refused(self, value):
+        # A secret is JSON: what it gives as a token can be a number or a list.
+        with pytest.raises(TypeError) as refused:
+            hold_secret("LINEAR_API_TOKEN", value)
+
+        # The error names the type and not the value.
+        assert str(refused.value) == f"LINEAR_API_TOKEN: str expected, not {type(value).__name__}"
+        assert held_secret("LINEAR_API_TOKEN") == ""
+        assert redact_secrets("a line") == "a line"
 
 
 class TestTruncate:
@@ -744,3 +811,56 @@ class TestCommandEnvironment:
         monkeypatch.setenv("PYTHONPATH", _INSTRUMENTATION)
 
         assert self._seen_by_a_command(stream=False) == {}
+
+
+class _StubLogs:
+    """CloudWatch Logs as far as ``put_log_event`` uses it: a stream can be created once."""
+
+    class exceptions:
+        class ResourceAlreadyExistsException(Exception):
+            pass
+
+    def __init__(self):
+        self.streams: dict[tuple[str, str], list[dict]] = {}
+
+    def create_log_stream(self, *, logGroupName, logStreamName):
+        if (logGroupName, logStreamName) in self.streams:
+            raise self.exceptions.ResourceAlreadyExistsException(logStreamName)
+        self.streams[logGroupName, logStreamName] = []
+
+    def put_log_events(self, *, logGroupName, logStreamName, logEvents):
+        self.streams[logGroupName, logStreamName].extend(logEvents)
+
+
+class TestPutLogEvent:
+    def test_creates_the_stream_and_puts_one_event_on_it_per_call(self, monkeypatch):
+        monkeypatch.setenv("AWS_REGION", "eu-west-1")
+        monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-central-1")
+        logs = _StubLogs()
+        started = int(time.time() * 1000)
+
+        with patch("aws_session.platform_client", return_value=logs) as client_for:
+            put_log_event("/abca/application", "metrics/t-1", "first")
+            # The stream exists now: CreateLogStream answers ResourceAlreadyExistsException.
+            put_log_event("/abca/application", "metrics/t-1", "second")
+
+        client_for.assert_called_with("logs", region_name="eu-west-1")
+        ((stream, events),) = logs.streams.items()
+        assert stream == ("/abca/application", "metrics/t-1")
+        assert [event["message"] for event in events] == ["first", "second"]
+        assert all(started <= event["timestamp"] <= int(time.time() * 1000) for event in events)
+
+    @pytest.mark.parametrize("call", ["create_log_stream", "put_log_events"])
+    def test_failure_other_than_an_existing_stream_reaches_the_caller(self, call, monkeypatch):
+        monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-central-1")
+        logs = _StubLogs()
+
+        with (
+            patch("aws_session.platform_client", return_value=logs) as client_for,
+            patch.object(logs, call, side_effect=RuntimeError("denied")),
+            pytest.raises(RuntimeError, match="denied"),
+        ):
+            put_log_event("/abca/application", "metrics/t-1", "lost")
+
+        client_for.assert_called_once_with("logs", region_name="eu-central-1")
+        assert not any(logs.streams.values())

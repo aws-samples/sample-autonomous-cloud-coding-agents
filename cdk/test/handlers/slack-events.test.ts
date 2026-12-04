@@ -134,14 +134,13 @@ describe('slack-events handler', () => {
     expect(result.statusCode).toBe(401);
   });
 
-  test('answers url_verification during initial setup when signing secret missing', async () => {
+  test('answers url_verification with a 500 and no challenge when signing secret missing', async () => {
     smSend.mockImplementation(() => Promise.resolve({ SecretString: undefined }));
     invalidateSlackSecretCache(process.env.SLACK_SIGNING_SECRET_ARN!);
     const body = JSON.stringify({ type: 'url_verification', challenge: 'initial' });
-    // No signature provided — pre-setup flow
     const result = await handler(makeEvent(body, {}));
-    expect(result.statusCode).toBe(200);
-    expect(JSON.parse(result.body)).toEqual({ challenge: 'initial' });
+    expect(result.statusCode).toBe(500);
+    expect(JSON.parse(result.body)).toEqual({ error: 'Internal configuration error' });
   });
 
   test('rejects non-url_verification when signing secret missing', async () => {
@@ -153,7 +152,7 @@ describe('slack-events handler', () => {
   });
 
   test('refuses an unsigned url_verification when the signing secret is scheduled for deletion', async () => {
-    // Not "not populated yet": the secret exists and cannot be read, so the
+    // The secret exists and cannot be read, so the
     // request cannot be verified and must not be answered.
     smSend.mockImplementation(() => Promise.reject(Object.assign(
       new Error("You can't perform this operation on the secret because it was marked for deletion."),
@@ -428,6 +427,70 @@ describe('slack-events handler', () => {
     expect(payload.mention_message_ts).toBe('200.0002');
   });
 
+  describe('attachments of a mention', () => {
+    beforeEach(() => {
+      fetchMock.mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve({ ok: true }),
+      });
+      lambdaSend.mockResolvedValue({});
+    });
+
+    function eventOf(event: Record<string, unknown>): APIGatewayProxyEvent {
+      return signedEvent(JSON.stringify({ type: 'event_callback', team_id: 'T1', event: { user: 'U1', channel: 'C1', ts: '1.0', ...event } }));
+    }
+
+    /** What the processor was invoked with, one payload per invocation. */
+    function forwarded(): unknown[] {
+      return lambdaSend.mock.calls.map(([invokeCmd]) => JSON.parse(new TextDecoder().decode(invokeCmd.input.Payload)));
+    }
+
+    test('a mention is forwarded with the count of its attachments, whatever their fields, and with nothing else of them', async () => {
+      await handler(eventOf({
+        type: 'app_mention',
+        text: '<@BOT> fix the bug in org/repo',
+        files: [
+          { id: 'F1', name: 'shot.png', mimetype: 'image/png', size: 1024, url_private_download: 'https://files.slack.com/files/F1/shot.png' },
+          // A file of a Slack Connect channel as the Events API delivers it: no name and no address.
+          { id: 'F2', mode: 'file_access', file_access: 'check_file_info', created: 0, timestamp: 0, user: '' },
+        ],
+      }));
+
+      expect(forwarded()).toEqual([{
+        text: 'submit fix the bug in org/repo',
+        user_id: 'U1',
+        team_id: 'T1',
+        channel_id: 'C1',
+        source: 'mention',
+        mention_thread_ts: '1.0',
+        mention_message_ts: '1.0',
+        file_count: 2,
+      }]);
+    });
+
+    test.each([
+      ['a mention', { type: 'app_mention', text: '<@BOT>' }],
+      // A file shared in a direct message: a `message` event of subtype `file_share`, here without text.
+      ['a direct message', { type: 'message', channel_type: 'im', subtype: 'file_share', text: '' }],
+    ])('%s with an attachment and no text is forwarded too, so that the processor can answer it', async (_what, event) => {
+      await handler(eventOf({ ...event, files: [{ id: 'F1' }] }));
+
+      expect(forwarded()).toEqual([expect.objectContaining({ text: expect.stringMatching(/^submit\s*$/), file_count: 1 })]);
+      expect(slackCalls('reactions.add')).toEqual([{ channel: 'C1', timestamp: '1.0', name: 'eyes' }]);
+    });
+
+    test.each([
+      ['no files field', {}],
+      ['an empty list of files', { files: [] }],
+    ])('a mention with no text and %s is not forwarded and gets no reaction', async (_what, files) => {
+      const result = await handler(eventOf({ type: 'app_mention', text: '<@BOT>', ...files }));
+
+      expect(result.statusCode).toBe(200);
+      expect(lambdaSend).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
   test('app_mention with Lambda invoke failure swaps :eyes: to :x:', async () => {
     fetchMock.mockResolvedValue({
       ok: true,
@@ -467,5 +530,39 @@ describe('slack-events handler', () => {
     expect(removeCall).toBeTruthy();
     expect(addCall).toBeTruthy();
     expect(errorReply).toBeTruthy();
+  });
+
+  test('an edit of a direct message is not forwarded, and the warning names what is missing without the message text', async () => {
+    // Slack reports the edit as a `message` event with a subtype. The author and
+    // the text are inside `message` and `previous_message`, not at the top level.
+    const event = signedEvent(JSON.stringify({
+      type: 'event_callback',
+      team_id: 'T1',
+      event: {
+        type: 'message',
+        subtype: 'message_changed',
+        channel: 'D1',
+        channel_type: 'im',
+        message: { user: 'U1', text: 'the text after the edit' },
+        previous_message: { user: 'U1', text: 'the text before the edit' },
+      },
+    }));
+    const stdout = jest.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const result = await handler(event);
+    const lines = stdout.mock.calls.map(([line]) => String(line));
+    stdout.mockRestore();
+
+    expect(result.statusCode).toBe(200);
+    expect(lambdaSend).not.toHaveBeenCalled();
+    expect(lines.join('')).not.toMatch(/the text (before|after) the edit/);
+    expect(lines.map(line => JSON.parse(line))).toEqual([{
+      level: 'WARN',
+      message: 'app_mention missing user or channel',
+      team_id: 'T1',
+      event_type: 'message',
+      subtype: 'message_changed',
+      has_user: false,
+      has_channel: true,
+    }]);
   });
 });

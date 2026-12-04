@@ -19,6 +19,7 @@
 
 import { createAttachmentRecord } from '../../../src/handlers/shared/types';
 import {
+  boundRepoLimit,
   computeTtlEpoch,
   decodePaginationToken,
   encodePaginationToken,
@@ -361,6 +362,63 @@ describe('validateMaxBudgetUsd', () => {
   });
 });
 
+describe('boundRepoLimit', () => {
+  const warn = jest.fn();
+
+  test.each([
+    ['max_turns', 0],
+    ['max_turns', -1],
+    ['max_turns', NaN],
+    ['max_turns', 0.5],
+    ['max_budget_usd', 0],
+    ['max_budget_usd', -5],
+  ] as const)('%s %p counts as not set', (column, value) => {
+    expect(boundRepoLimit(column, value, { warn })).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(`${column} is not a positive number; the platform default applies`, { original: value });
+  });
+
+  test.each([
+    ['max_turns', 1000, 500, 1, 500],
+    ['max_turns', 2.9, 2, 1, 500],
+    ['max_budget_usd', 0.001, 0.01, 0.01, 100],
+    ['max_budget_usd', 250, 100, 0.01, 100],
+  ] as const)('%s %p is held to %p', (column, value, clamped, min, max) => {
+    expect(boundRepoLimit(column, value, { warn })).toBe(clamped);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(`${column} clamped to safe range`, { original: value, clamped, min, max });
+  });
+
+  test.each<['max_turns' | 'max_budget_usd', unknown]>([
+    ['max_turns', 50],
+    ['max_turns', undefined],
+    ['max_budget_usd', 5],
+  ])('%s %p passes unchanged, without a warning', (column, value) => {
+    expect(boundRepoLimit(column, value, { warn })).toBe(value);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  // 2 ** 53 is the first number the DynamoDB client returns as a bigint.
+  test.each<['max_turns' | 'max_budget_usd', unknown, number, number | undefined]>([
+    ['max_turns', '50', 50, 50],
+    ['max_turns', '0', 0, undefined],
+    ['max_turns', '100000', 100000, 500],
+    ['max_turns', 2n ** 53n, 2 ** 53, 500],
+    ['max_turns', 'fifty', NaN, undefined],
+    ['max_turns', true, NaN, undefined],
+    ['max_turns', [7], NaN, undefined],
+    ['max_budget_usd', '5', 5, 5],
+    ['max_budget_usd', 2n ** 53n, 2 ** 53, 100],
+    ['max_budget_usd', null, NaN, undefined],
+  ])('%s %p is bounded as the number %p: %p', (column, stored, value, bounded) => {
+    const forTheNumber = jest.fn();
+    expect(boundRepoLimit(column, stored, { warn })).toBe(bounded);
+    expect(boundRepoLimit(column, value, { warn: forTheNumber })).toBe(bounded);
+    // The warnings name the number: the logger cannot serialize a bigint.
+    expect(warn.mock.calls).toEqual(forTheNumber.mock.calls);
+  });
+});
+
 describe('pagination token encode/decode', () => {
   test('encode and decode are inverse operations', () => {
     const key = { task_id: { S: 'abc' }, user_id: { S: 'user1' } };
@@ -653,6 +711,32 @@ describe('validateAttachments', () => {
     }]);
     expect(result.valid).toBe(false);
     if (!result.valid) expect(result.error).toContain('500 KB');
+  });
+
+  /** Inline PNG attachments of exactly these sizes in bytes. */
+  function inlinePngs(sizes: number[]): unknown[] {
+    return sizes.map((size, i) => ({
+      type: 'image',
+      content_type: 'image/png',
+      filename: `shot${i}.png`,
+      data: Buffer.concat([PNG_HEADER, Buffer.alloc(size - PNG_HEADER.length)]).toString('base64'),
+    }));
+  }
+
+  // Both sides of the two limits on inline data, 500 KB per attachment and 3 MB per request:
+  // `bgagent submit` sends files inline up to exactly these sizes. Six attachments of 500 KB
+  // and one of 72 KB are 3 MB.
+  test.each<[string, number[], string | undefined]>([
+    ['takes one attachment of exactly 500 KB', [500 * 1024], undefined],
+    ['refuses one attachment of 500 KB and one byte', [500 * 1024 + 1],
+      'attachments[0]: inline data exceeds 500 KB limit. Use presigned upload for larger files.'],
+    ['takes attachments of exactly 3 MB together', [...Array<number>(6).fill(500 * 1024), 72 * 1024], undefined],
+    ['refuses attachments of 3 MB and one byte together', [...Array<number>(6).fill(500 * 1024), 72 * 1024 + 1],
+      'Total inline attachment size exceeds 3 MB limit. Use presigned upload for larger files.'],
+  ])('inline data: %s', (_what, sizes, error) => {
+    const result = validateAttachments(inlinePngs(sizes));
+    // Only the error is compared: the result of a taken request carries the data, megabytes of base64.
+    expect(result.valid ? undefined : result.error).toBe(error);
   });
 
   test('rejects presigned upload without expected_size_bytes', () => {

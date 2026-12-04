@@ -587,4 +587,154 @@ describe('runPreflightChecks', () => {
     expect(result.passed).toBe(false);
     expect(result.failureReason).toBe(PreflightFailureReason.INSUFFICIENT_GITHUB_REPO_PERMISSIONS);
   });
+
+  // The token secret that a repository's record names serves the platform's own calls
+  // for it. The agent clones and pushes with the platform's token; an AgentCore runtime
+  // of the repository's own may hold another, which the platform does not know.
+  describe('a repository whose record names a token secret', () => {
+    const { github_token_secret_arn: platformSecret, runtime_arn: platformRuntime } = baseBlueprintConfig;
+    const ownSecret = 'arn:aws:secretsmanager:us-east-1:123456789012:secret:own-token';
+    const ownRuntime = 'arn:aws:bedrock:us-east-1:123456789012:agent-runtime/own';
+    const ownSecretConfig: BlueprintConfig = { ...baseBlueprintConfig, github_token_secret_arn: ownSecret };
+
+    /** GitHub as each token sees owner/repo: a token in `reaching` may push to it, any other gets a 404 for it. */
+    function githubSeenBy(...reaching: string[]): void {
+      mockFetch.mockImplementation(async (url: string, init: { headers: { Authorization: string } }) => {
+        if (url.endsWith('/rate_limit')) return { ok: true, status: 200 };
+        if (!reaching.includes(init.headers.Authorization)) return { ok: false, status: 404 };
+        return url.includes('/pulls/') ? githubOpenPrOk() : githubRepoOk();
+      });
+    }
+
+    /** The Authorization header of each request to GitHub, by the path it went to. */
+    function tokenByPath(): Record<string, string> {
+      return Object.fromEntries(mockFetch.mock.calls.map(([url, init]) => [new URL(url).pathname, init.headers.Authorization]));
+    }
+
+    beforeEach(() => {
+      process.env.GITHUB_TOKEN_SECRET_ARN = platformSecret;
+      process.env.RUNTIME_ARN = platformRuntime;
+      mockSmSend.mockImplementation(async (command: { input: { SecretId: string } }) => (
+        { SecretString: command.input.SecretId === ownSecret ? 'ghp_own' : 'ghp_platform' }
+      ));
+    });
+
+    afterEach(() => {
+      delete process.env.GITHUB_TOKEN_SECRET_ARN;
+      delete process.env.RUNTIME_ARN;
+      mockSmSend.mockReset();
+      mockFetch.mockReset();
+    });
+
+    test.each<[string, Partial<BlueprintConfig>]>([
+      ['the AgentCore runtime of the platform', {}],
+      ['ECS, where a runtime that its record names does not apply', { compute_type: 'ecs', runtime_arn: ownRuntime }],
+      ['Lambda MicroVM, where a runtime that its record names does not apply', { compute_type: 'lambda-microvm', runtime_arn: ownRuntime }],
+    ])('checks access with the token of the platform and the rest with the token of its record, on %s', async (_where, compute) => {
+      githubSeenBy('token ghp_own', 'token ghp_platform');
+
+      const result = await runPreflightChecks('owner/repo', { ...ownSecretConfig, ...compute }, 42);
+
+      expect(result.passed).toBe(true);
+      expect(result.checks.map(c => c.detail)).toEqual([undefined, undefined, undefined]);
+      expect(tokenByPath()).toEqual({
+        '/rate_limit': 'token ghp_own',
+        '/repos/owner/repo': 'token ghp_platform',
+        '/repos/owner/repo/pulls/42': 'token ghp_own',
+      });
+    });
+
+    test('fails with a detail that names the token of the platform when only the token of its record reaches it', async () => {
+      githubSeenBy('token ghp_own');
+
+      const result = await runPreflightChecks('owner/repo', ownSecretConfig, 42);
+
+      expect(result.passed).toBe(false);
+      expect(result.checks.filter(c => !c.passed).map(c => c.check)).toEqual(['repo_access']);
+      expect(result.failureReason).toBe(PreflightFailureReason.REPO_NOT_FOUND_OR_NO_ACCESS);
+      expect(result.failureDetail).toBe(
+        "The platform's GitHub token, which the agent uses, cannot reach or push to owner/repo: GitHub API returned HTTP 404 for owner/repo",
+      );
+      expect(classifyError(`Pre-flight check failed: ${result.failureReason} — ${result.failureDetail}`)?.title).toBe('Repository not found or inaccessible');
+    });
+
+    // What GitHub answers the token of the platform for owner/repo; the token of the record may push.
+    test.each<[string, object, string, string, Record<string, string>]>([
+      ['is rejected by GitHub', { ok: false, status: 401 }, 'GITHUB_UNREACHABLE', 'GitHub API returned HTTP 401 for owner/repo', {}],
+      [
+        'may read the repository and not push',
+        githubRepoOk({ push: false }),
+        'INSUFFICIENT_GITHUB_REPO_PERMISSIONS',
+        'Token cannot push to owner/repo.',
+        { '/graphql': 'Bearer ghp_platform' },
+      ],
+    ])('names the token of the platform in the failure when that token %s', async (_what, answer, reason, text, permissionLookup) => {
+      mockFetch.mockImplementation(async (url: string, init: { headers: { Authorization: string } }) => {
+        if (url.endsWith('/rate_limit')) return { ok: true, status: 200 };
+        if (url.endsWith('/graphql')) return { ok: true, status: 200, json: async () => ({ data: { repository: { viewerPermission: 'READ' } } }) };
+        if (url.includes('/pulls/')) return githubOpenPrOk();
+        return init.headers.Authorization === 'token ghp_platform' ? answer : githubRepoOk();
+      });
+
+      const result = await runPreflightChecks('owner/repo', ownSecretConfig, 42);
+
+      expect(result.checks.filter(c => !c.passed).map(c => c.check)).toEqual(['repo_access']);
+      expect(result.failureReason).toBe(reason);
+      expect(result.failureDetail).toContain(`The platform's GitHub token, which the agent uses, cannot reach or push to owner/repo: ${text}`);
+      expect(tokenByPath()).toEqual({
+        '/rate_limit': 'token ghp_own',
+        '/repos/owner/repo': 'token ghp_platform',
+        '/repos/owner/repo/pulls/42': 'token ghp_own',
+        ...permissionLookup,
+      });
+    });
+
+    test('fails GITHUB_TOKEN_SECRET_UNREADABLE, naming the secret, when the secret of the platform cannot be read', async () => {
+      mockSmSend.mockImplementation(async (command: { input: { SecretId: string } }) => {
+        if (command.input.SecretId !== ownSecret) throw new Error('AccessDeniedException');
+        return { SecretString: 'ghp_own' };
+      });
+
+      const result = await runPreflightChecks('owner/repo', ownSecretConfig);
+
+      expect(result.passed).toBe(false);
+      expect(result.failureReason).toBe(PreflightFailureReason.GITHUB_TOKEN_SECRET_UNREADABLE);
+      expect(result.failureDetail).toContain(`(resource: ${platformSecret})`);
+      expect(result.checks.map(c => c.check)).toEqual(['github_token_resolution']);
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    test.each<[string, Partial<BlueprintConfig>, NodeJS.ProcessEnv]>([
+      ['on an AgentCore runtime of its own', { runtime_arn: ownRuntime }, {}],
+      ['when the platform has no token secret', {}, { GITHUB_TOKEN_SECRET_ARN: '' }],
+    ])('reads one secret and sends every check with the token of its record %s', async (_when, compute, env) => {
+      Object.assign(process.env, env);
+      githubSeenBy('token ghp_own');
+
+      const result = await runPreflightChecks('owner/repo', { ...ownSecretConfig, ...compute }, 42);
+
+      expect(result.passed).toBe(true);
+      expect(mockSmSend).toHaveBeenCalledTimes(1);
+      expect(tokenByPath()).toEqual({
+        '/rate_limit': 'token ghp_own',
+        '/repos/owner/repo': 'token ghp_own',
+        '/repos/owner/repo/pulls/42': 'token ghp_own',
+      });
+    });
+
+    test('reads one secret and names no token in a failure when its record names the secret of the platform', async () => {
+      githubSeenBy();
+
+      const result = await runPreflightChecks('owner/repo', baseBlueprintConfig, 42);
+
+      expect(mockSmSend).toHaveBeenCalledTimes(1);
+      expect(result.failureReason).toBe(PreflightFailureReason.REPO_NOT_FOUND_OR_NO_ACCESS);
+      expect(result.failureDetail).toBe('GitHub API returned HTTP 404 for owner/repo');
+      expect(tokenByPath()).toEqual({
+        '/rate_limit': 'token ghp_platform',
+        '/repos/owner/repo': 'token ghp_platform',
+        '/repos/owner/repo/pulls/42': 'token ghp_platform',
+      });
+    });
+  });
 });

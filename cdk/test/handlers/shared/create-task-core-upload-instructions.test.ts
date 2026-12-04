@@ -35,7 +35,11 @@ jest.mock('@aws-sdk/client-bedrock-runtime', () => ({
   ApplyGuardrailCommand: jest.fn(),
 }));
 
-jest.mock('@aws-sdk/client-s3', () => ({ S3Client: jest.fn(() => ({})) }));
+const mockS3Send = jest.fn();
+jest.mock('@aws-sdk/client-s3', () => ({
+  S3Client: jest.fn(() => ({ send: mockS3Send })),
+  PutObjectCommand: jest.fn(),
+}));
 
 // A presigned POST as S3 would sign it: the fields that were asked for, and the object key.
 interface PresignParams {
@@ -59,8 +63,12 @@ process.env.GUARDRAIL_VERSION = '1';
 process.env.ATTACHMENTS_BUCKET_NAME = 'attachments-bucket';
 
 import { createTaskCore } from '../../../src/handlers/shared/create-task-core';
+import type { ChannelSource } from '../../../src/handlers/shared/types';
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+
+// An upload is confirmed on the API: the other channels neither take one nor hand out instructions.
+const OTHER_CHANNELS = ['webhook', 'slack', 'linear', 'jira'] as const;
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -105,6 +113,60 @@ describe('createTaskCore upload instructions', () => {
       [[['content-length-range', 1, MAX_UPLOAD_BYTES], ['eq', '$Content-Type', 'image/png']], 600],
     ]);
     expect(Date.parse(data.task_expires_at)).toBeGreaterThan(Date.now());
+  });
+
+  test.each(OTHER_CHANNELS)('channel %s refuses an attachment that the client would upload, and the API takes the same request', async (channel) => {
+    const submit = (channelSource: ChannelSource, idempotencyKey?: string) => createTaskCore(
+      {
+        task_description: 'Summarise the attached notes',
+        attachments: [
+          { type: 'url', url: 'https://example.com/spec.pdf' },
+          { type: 'file', content_type: 'text/plain', filename: 'notes.txt', expected_size_bytes: 10 },
+        ],
+      },
+      { userId: 'user-123', channelSource, channelMetadata: {}, idempotencyKey },
+      'req-1',
+    );
+
+    const refused = await submit(channel, 'spec-1');
+
+    expect(refused.statusCode).toBe(400);
+    // The answer names the attachment and the two forms the channel takes.
+    expect(JSON.parse(refused.body).error).toEqual({
+      code: 'VALIDATION_ERROR',
+      message: 'attachments[1]: presigned upload is available on POST /v1/tasks only. On this channel send the content '
+        + "as inline data (up to 500 KB per attachment and 3 MB per request) or as an attachment of type 'url'.",
+      request_id: 'req-1',
+    });
+    // A request without a key is refused as well.
+    expect((await submit(channel)).statusCode).toBe(400);
+    // Refused before the key is looked up: nothing is read from the task table, no task is
+    // written and no upload is signed.
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(mockPresign).not.toHaveBeenCalled();
+
+    expect((await submit('api')).statusCode).toBe(202);
+  });
+
+  test('the webhook channel takes inline data and a URL attachment', async () => {
+    mockS3Send.mockResolvedValue({ VersionId: 'v1' });
+
+    const result = await createTaskCore(
+      {
+        task_description: 'Summarise the attached notes',
+        attachments: [
+          { type: 'file', content_type: 'text/plain', filename: 'notes.txt', data: Buffer.from('Release notes').toString('base64') },
+          { type: 'url', url: 'https://example.com/spec.pdf' },
+        ],
+      },
+      { userId: 'user-123', channelSource: 'webhook', channelMetadata: {} },
+      'req-1',
+    );
+
+    expect(result.statusCode).toBe(201);
+    expect(JSON.parse(result.body).data.status).toBe('SUBMITTED');
+    // The inline file is stored now; the URL is fetched when the task starts.
+    expect(mockS3Send).toHaveBeenCalledTimes(1);
   });
 
   describe('when an Idempotency-Key is replayed', () => {
@@ -152,16 +214,19 @@ describe('createTaskCore upload instructions', () => {
       ],
     };
 
-    function replay(stored: Record<string, unknown>) {
+    function replay(stored: Record<string, unknown>, channelSource: ChannelSource = 'api') {
       mockSend
         .mockResolvedValueOnce({ Items: [{ task_id: 'task-1' }] })
         .mockResolvedValueOnce({ Item: stored });
       return createTaskCore(
         {
           task_description: 'Summarise the attached notes',
-          attachments: [{ type: 'file', content_type: 'text/plain', filename: 'notes.txt', expected_size_bytes: 10 }],
+          // The API is sent the creating request again. Another channel refuses the upload in it.
+          attachments: channelSource === 'api'
+            ? [{ type: 'file', content_type: 'text/plain', filename: 'notes.txt', expected_size_bytes: 10 }]
+            : undefined,
         },
-        { userId: 'user-123', channelSource: 'api', channelMetadata: {}, idempotencyKey: 'spec-1' },
+        { userId: 'user-123', channelSource, channelMetadata: {}, idempotencyKey: 'spec-1' },
         'req-2',
       );
     }
@@ -186,6 +251,18 @@ describe('createTaskCore upload instructions', () => {
       expect(data.task_expires_at).toBe('2026-11-17T10:30:00.000Z');
       // No second task, no write.
       expect(mockSend.mock.calls.map(([command]) => command._type)).toEqual(['Query', 'Get']);
+    });
+
+    test.each(OTHER_CHANNELS)('on channel %s a task that still waits for its uploads comes without instructions', async (channel) => {
+      const result = await replay(task, channel);
+
+      expect(result.statusCode).toBe(200);
+      expect(result.headers?.['Idempotent-Replay']).toBe('true');
+      const data = JSON.parse(result.body).data;
+      expect(data).toMatchObject({ task_id: 'task-1', status: 'PENDING_UPLOADS' });
+      expect(data).not.toHaveProperty('upload_instructions');
+      expect(data).not.toHaveProperty('task_expires_at');
+      expect(mockPresign).not.toHaveBeenCalled();
     });
 
     test('a task that has left PENDING_UPLOADS comes without instructions', async () => {

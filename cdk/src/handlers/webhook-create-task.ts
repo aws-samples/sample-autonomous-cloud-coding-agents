@@ -152,6 +152,7 @@ export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayPr
       channelSource: 'webhook',
       channelMetadata: buildWebhookChannelMetadata(event, webhookCtx.webhookId),
       idempotencyKey: idempotencyKey ?? undefined,
+      idempotencyKeyFromClient: true,
     }, requestId);
   } catch (err) {
     logger.error('Failed to create task via webhook', { error: String(err), request_id: requestId });

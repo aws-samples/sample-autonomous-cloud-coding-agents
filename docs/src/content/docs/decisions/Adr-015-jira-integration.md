@@ -25,7 +25,7 @@ Build a **parity-level Jira Cloud integration** that mirrors Linear file-for-fil
 - **Migration fallback.** A tenant with no Forge configuration keeps the original 3LO REST writer. Once any app configuration exists, proxy/auth/permission failures never fall back to 3LO, because doing so would silently attribute a write to the setup user.
 - **Deterministic terminal feedback.** The shared DynamoDB Streams fan-out consumer owns the single terminal Jira comment, including crash and timeout outcomes.
 
-The channel selection in `agent/src/channel_mcp.py` becomes a small dispatch registry (`CHANNEL_MCP_BUILDERS`) rather than a hardcoded Linear gate, so adding a channel is an entry, not a rewrite.
+The channel selection in `agent/src/channel_mcp.py` becomes a small dispatch registry (`CHANNEL_MCP_BUILDERS`) rather than a hardcoded Linear gate, so adding a channel is an entry, not a rewrite. *(2026-11-26: the registry and its one entry, the non-functional Jira placeholder, were removed; `channel_mcp.py` keeps the Linear scrub.)*
 
 ### Outbound is REST through Forge, not MCP
 
@@ -47,7 +47,7 @@ These are the points where blindly copying Linear would have been wrong:
 2. **Webhook signing secret is operator-chosen and synchronized.** Atlassian does not auto-generate a per-subscription signing secret the way Linear does. The operator picks one at webhook-create time and pastes it during `bgagent jira setup`; ABCA stores the same value on the sole active tenant's OAuth bundle and in the stack-wide verifier. Jira admin-console webhook payloads omit `cloudId`, so the channel supports exactly one active Jira tenant.
 3. **Signature scheme.** Atlassian signs with HMAC-SHA256 over the *raw* request body, delivered as `X-Hub-Signature: sha256=<hex>`. Verification uses a constant-time compare over the unparsed bytes.
 4. **ADF descriptions.** Jira issue descriptions are Atlassian Document Format, not markdown. The processor extracts text/headings/lists (and external `media` image URLs) into markdown for the task description rather than rolling a full ADF converter.
-5. **Dedup key.** `{issueKey}#{webhookEvent}#{timestamp}` with an 8-hour TTL, rather than keying on event type alone — so two distinct label-adds in quick succession aren't collapsed, while retries of one delivery (same timestamp) are. Jira retries far less aggressively than Linear, so 8 hours is safe parity. A timestamp-less delivery collapses to `…#unknown` and skips the (advisory, unsigned) replay-window check, which is logged rather than treated as fatal.
+5. **Dedup key.** `{tenant}#{issueKey}#{webhookEvent}#{timestamp}` with an 8-hour TTL, rather than keying on event type alone — so two distinct label-adds in quick succession aren't collapsed, while retries of one delivery (same timestamp) are. `{tenant}` is the cloud ID of the tenant whose signing secret verified the delivery, or `stack-wide` when the stack-wide secret verified it. Jira retries far less aggressively than Linear, so 8 hours is safe parity. A timestamp-less delivery collapses to `…#unknown` and skips the (advisory, unsigned) replay-window check, which is logged rather than treated as fatal.
 
 ### Admin-console webhook tenant binding
 

@@ -33,8 +33,7 @@ issue key + cloud id are present in ``channel_metadata``. All network / auth
 errors are logged and swallowed — a transient Jira API failure must never fail
 the task itself (comments are advisory UX, not load-bearing).
 
-See: ``agent/src/channel_mcp.py`` for the (non-functional) MCP gate, and
-``agent/src/linear_reactions.py`` for the parallel Linear shim.
+See: ``agent/src/linear_reactions.py`` for the parallel Linear shim.
 """
 
 from __future__ import annotations
@@ -42,7 +41,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-import os
 import threading
 import time
 from http import HTTPStatus
@@ -52,7 +50,7 @@ from urllib.parse import quote, urlparse
 import requests
 
 from shared_constants import SHARED_CONSTANTS
-from shell import log
+from shell import held_secret, log
 
 #: Atlassian cross-region REST base. The ``{cloudId}`` segment scopes the
 #: call to the tenant; ``JIRA_API_TOKEN`` (populated by
@@ -140,9 +138,8 @@ def _enabled(
 ) -> tuple[str, str] | None:
     """Return ``(cloud_id, issue_key)`` if comments should fire, else None.
 
-    Gating mirrors ``channel_mcp.configure_channel_mcp`` — the same
-    ``channel_source == 'jira'`` check, plus a metadata presence check so we
-    don't fire REST calls we can't address.
+    Gating: a ``channel_source == 'jira'`` check, plus a metadata presence
+    check so we don't fire REST calls we can't address.
     """
     if channel_source != "jira":
         return None
@@ -168,15 +165,15 @@ def _adf(text: str) -> dict[str, Any]:
 
 def _app_actor_intended() -> bool:
     """True once app setup has written any Forge app-actor field."""
-    return os.environ.get("JIRA_APP_ACTOR_CONFIGURED") == "1" or bool(
-        os.environ.get("JIRA_APP_ACTOR_PROXY_URL") or os.environ.get("JIRA_APP_ACTOR_SHARED_SECRET")
+    return held_secret("JIRA_APP_ACTOR_CONFIGURED") == "1" or bool(
+        held_secret("JIRA_APP_ACTOR_PROXY_URL") or held_secret("JIRA_APP_ACTOR_SHARED_SECRET")
     )
 
 
 def _app_actor_credentials() -> tuple[str, str] | None:
     """Return validated Forge proxy credentials, failing closed when malformed."""
-    proxy_url = os.environ.get("JIRA_APP_ACTOR_PROXY_URL", "")
-    shared_secret = os.environ.get("JIRA_APP_ACTOR_SHARED_SECRET", "")
+    proxy_url = held_secret("JIRA_APP_ACTOR_PROXY_URL")
+    shared_secret = held_secret("JIRA_APP_ACTOR_SHARED_SECRET")
     try:
         parsed = urlparse(proxy_url)
         valid_url = (
@@ -309,7 +306,7 @@ def _post_comment(cloud_id: str, issue_key: str, text: str) -> bool:
         if resp is None:
             return False
     else:
-        token = os.environ.get("JIRA_API_TOKEN", "")
+        token = held_secret("JIRA_API_TOKEN")
         if not token:
             log("WARN", "jira_reactions: JIRA_API_TOKEN not set; skipping comment")
             return False
@@ -630,7 +627,7 @@ def _transition(
         log("DEBUG", "jira_reactions: auth circuit open; skipping transition")
         return
 
-    token = os.environ.get("JIRA_API_TOKEN", "")
+    token = held_secret("JIRA_API_TOKEN")
     if not _app_actor_intended() and not token:
         log("WARN", "jira_reactions: JIRA_API_TOKEN not set; skipping transition")
         return

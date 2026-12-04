@@ -21,6 +21,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Command } from 'commander';
+import { revokeAccountLinks } from '../account-links';
 import {
   adminDeleteUser,
   adminInviteUser,
@@ -28,10 +29,11 @@ import {
   assertLikelyEmail,
   listCognitoUsers,
   resolveCognitoAdminContext,
+  resolveCognitoSub,
 } from '../cognito-admin';
 import { getConfigDir, writeSecretFile } from '../config';
 import { CliError } from '../errors';
-import { DEFAULT_STACK_NAME } from '../operator-context';
+import { DEFAULT_STACK_NAME, resolveOperatorContext } from '../operator-context';
 import { CliConfig } from '../types';
 
 /**
@@ -130,7 +132,7 @@ const ADMIN_ENABLED_COLUMN_WIDTH = 8;
 /** Cognito user-pool administration for stack admins (operator IAM credentials). */
 export function makeAdminCommand(): Command {
   const admin = new Command('admin')
-    .description('Cognito user-pool administration (operator AWS credentials)');
+    .description('Cognito user-pool administration and account links (operator AWS credentials)');
 
   admin.addCommand(
     addAdminContextOptions(
@@ -193,13 +195,30 @@ export function makeAdminCommand(): Command {
   admin.addCommand(
     addAdminContextOptions(
       new Command('delete-user')
-        .description('Delete a Cognito user from the user pool')
+        .description('Delete a Cognito user from the user pool, after ending the account links of the user as revoke-links does (same DynamoDB permissions)')
         .argument('<email>', 'Email / username of the user to delete')
         .action(async (email: string, opts) => {
           assertLikelyEmail(email);
           const ctx = await resolveCognitoAdminContext(opts);
+          // The links are found by the user's id, which is read from the Cognito record before it
+          // is deleted. A failure to end them leaves the user in place, so that the command can
+          // be run again.
+          await revokeLinksAndReport(opts, ctx.userPoolId, await resolveCognitoSub(ctx, email));
           await adminDeleteUser(ctx, email);
           console.log(`✓ Deleted Cognito user ${email}`);
+        }),
+    ),
+  );
+
+  admin.addCommand(
+    addAdminContextOptions(
+      new Command('revoke-links')
+        .description('End the Slack, Linear and Jira account links of a user: marks them revoked and keeps the rows (operator IAM: cloudformation:DescribeStacks on the stack, dynamodb:Query on the PlatformUserIndex of the user-mapping tables, dynamodb:UpdateItem on the tables)')
+        .argument('<email-or-user-id>', 'Email of the user, or the platform user id (the sub of the Cognito user) when the Cognito user is gone')
+        .action(async (emailOrUserId: string, opts) => {
+          const ctx = await resolveCognitoAdminContext(opts);
+          const userId = emailOrUserId.includes('@') ? await resolveCognitoSub(ctx, emailOrUserId) : emailOrUserId;
+          await revokeLinksAndReport(opts, ctx.userPoolId, userId);
         }),
     ),
   );
@@ -224,6 +243,18 @@ export function makeAdminCommand(): Command {
   );
 
   return admin;
+}
+
+/** Ends the account links of a user of the pool and prints how many it ended on each surface. */
+async function revokeLinksAndReport(
+  opts: { region?: string; stackName?: string },
+  userPoolId: string,
+  userId: string,
+): Promise<void> {
+  const { region, stackName } = resolveOperatorContext(opts);
+  const counts = await revokeAccountLinks(region, stackName, userPoolId, userId);
+  const perSurface = counts.map(({ surface, revoked }) => `${surface} ${revoked ?? 'not deployed'}`).join(', ');
+  console.log(`✓ Ended the account links of ${userId}: ${perSurface}`);
 }
 
 function printInviteSummary(email: string, password: string, bundle: string | null): void {

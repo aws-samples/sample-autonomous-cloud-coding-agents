@@ -124,15 +124,13 @@ const ddb = makeDocClient();
 
 /**
  * Combined result of a single RepoTable GetItem used by the submit
- * path. ``onboarded`` mirrors the old ``checkRepoOnboarded`` contract
- * (true when a row exists with ``status=active``, false otherwise);
- * ``config`` is the full RepoConfig when onboarded, null otherwise.
+ * path. ``onboarded`` is true when a row exists with ``status=active``,
+ * false otherwise; ``config`` is the full RepoConfig when onboarded,
+ * null otherwise.
  *
- * The submit flow previously issued TWO GetItems on the same key —
- * ``checkRepoOnboarded`` for the gate, then ``loadRepoConfig`` for
- * the blueprint cap. One call now covers both; the convenience
- * ``checkRepoOnboarded`` / ``loadRepoConfig`` helpers below delegate
- * to this so call sites that only want one answer stay readable.
+ * One ``lookupRepo`` call gives the submit flow both the gate verdict
+ * and the blueprint cap; the convenience ``loadRepoConfig`` helper below
+ * delegates to it so call sites that only want the config stay readable.
  */
 export interface RepoLookupResult {
   readonly onboarded: boolean;
@@ -146,8 +144,9 @@ export interface RepoLookupResult {
  * approval-gate cap without issuing a second read.
  *
  * Semantics:
- *   - ``REPO_TABLE_NAME`` unset → ``{ onboarded: true, config: null }``
- *     (dev fallback; the onboarding gate is effectively disabled).
+ *   - ``REPO_TABLE_NAME`` unset or empty → throws inside a Lambda function (the
+ *     runtime sets ``AWS_LAMBDA_FUNCTION_NAME``). Elsewhere, as in tests,
+ *     ``{ onboarded: true, config: null }``: the onboarding gate is disabled.
  *   - Row missing → ``{ onboarded: false, config: null }``.
  *   - Row present but ``status != 'active'`` → ``{ onboarded: false, config: null }``.
  *   - Row present with ``status = 'active'`` → ``{ onboarded: true, config }``.
@@ -157,6 +156,10 @@ export interface RepoLookupResult {
 export async function lookupRepo(repo: string): Promise<RepoLookupResult> {
   const tableName = process.env.REPO_TABLE_NAME;
   if (!tableName) {
+    if (process.env.AWS_LAMBDA_FUNCTION_NAME) {
+      logger.error('REPO_TABLE_NAME not configured: repo lookup refused', { repo, metric_type: 'admission_misconfiguration' });
+      throw new Error(`Unable to look up repo config for '${repo}': the repo table is not configured`);
+    }
     logger.warn('REPO_TABLE_NAME not configured — onboarding gate disabled, all repos allowed', { repo });
     return { onboarded: true, config: null };
   }
@@ -189,23 +192,11 @@ export async function lookupRepo(repo: string): Promise<RepoLookupResult> {
 }
 
 /**
- * Check if a repository is onboarded (active) in the RepoTable.
- * Thin wrapper over ``lookupRepo`` for call sites that only need the
- * gate verdict (e.g. ``get-policies``). The submit path prefers
- * ``lookupRepo`` directly so it can reuse the RepoConfig payload
- * without a second GetItem.
- * @param repo - the "owner/repo" string.
- */
-export async function checkRepoOnboarded(repo: string): Promise<{ onboarded: boolean }> {
-  const { onboarded } = await lookupRepo(repo);
-  return { onboarded };
-}
-
-/**
  * Load the full RepoConfig for a repository. Thin wrapper over
  * ``lookupRepo`` for call sites that only need the config (e.g. the
- * orchestrator). Returns null when the repo is not onboarded or the
- * table is unset; the submit path prefers ``lookupRepo`` directly.
+ * orchestrator). Returns null when the repo is not onboarded or, outside
+ * a Lambda function, the table is unset; the submit path prefers
+ * ``lookupRepo`` directly.
  * @param repo - the "owner/repo" string.
  */
 export async function loadRepoConfig(repo: string): Promise<RepoConfig | null> {

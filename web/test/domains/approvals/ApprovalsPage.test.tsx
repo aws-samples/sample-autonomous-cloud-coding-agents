@@ -32,6 +32,8 @@ describe('ApprovalsPage', () => {
     expect(await screen.findByText(
       '{"command": "terraform apply -target=module.staging_database", "description": "Apply the staging database change"}',
     )).toBeInTheDocument();
+    // The label says what the box holds.
+    expect(screen.getByText('Tool input, first 256 characters (text taken for a credential is replaced)').nextElementSibling).toHaveTextContent('terraform apply -target=module.staging_database');
     // The agent's own reason: the rules that held the action.
     expect(screen.getByText('Soft-deny: terraform_apply')).toBeInTheDocument();
     expect(screen.getByText('High risk')).toBeInTheDocument();

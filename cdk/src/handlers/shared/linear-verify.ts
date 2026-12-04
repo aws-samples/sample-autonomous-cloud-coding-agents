@@ -17,19 +17,22 @@
  *  SOFTWARE.
  */
 
-import * as crypto from 'crypto';
-import { GetSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
+import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { ScanCommand } from '@aws-sdk/lib-dynamodb';
-import { isUsableHmacSecret } from './hmac-secret';
 import { getOauthSecretStrict, getRegistryRowStrict } from './linear-oauth-resolver';
 import { logger } from './logger';
 import { makeClient, makeDocClient } from './ua';
+import { cachedSecrets, hmacSha256Equals, verifyWithRefetch } from './webhook-hmac';
 
 const sm = makeClient(SecretsManagerClient);
 const ddb = makeDocClient();
 
-// In-memory secret cache with 5-minute TTL (same pattern as slack-verify.ts).
-const secretCache = new Map<string, { secret: string; expiresAt: number }>();
+const secretCache = cachedSecrets({
+  empty: 'Linear webhook secret is empty — refusing to use for HMAC',
+  notFound: 'Linear secret not found in Secrets Manager',
+  fetchFailed: 'Failed to fetch Linear secret from Secrets Manager',
+});
+
 const CACHE_TTL_MINUTES = 5;
 const CACHE_TTL_MS = CACHE_TTL_MINUTES * 60 * 1000;
 
@@ -51,6 +54,35 @@ export const MAX_WEBHOOK_TIMESTAMP_AGE_MS = 60 * 1000;
 let activeWorkspaceCountCache: { count: number; expiresAt: number } | undefined;
 
 /**
+ * Counts the registry's active workspaces as they are now, and stops reading once it has
+ * found more than one.
+ *
+ * The read is consistent and never cached, and a registry that cannot be read throws: for
+ * a caller that refuses on "more than one" and must not go on without the count. Without
+ * a registry table the answer is 1, as for {@link countActiveLinearWorkspaces}.
+ */
+export async function scanActiveLinearWorkspaces(registryTableName: string | undefined): Promise<number> {
+  if (!registryTableName) return 1;
+  let count = 0;
+  let lastKey: Record<string, unknown> | undefined;
+  do {
+    const page = await ddb.send(new ScanCommand({
+      TableName: registryTableName,
+      ProjectionExpression: 'linear_workspace_id, #s',
+      ExpressionAttributeNames: { '#s': 'status' },
+      ExclusiveStartKey: lastKey,
+      ConsistentRead: true,
+    }));
+    for (const item of page.Items ?? []) {
+      if (item.status === 'active') count += 1;
+    }
+    lastKey = page.LastEvaluatedKey;
+    if (count > 1) break;
+  } while (lastKey);
+  return count;
+}
+
+/**
  * How many active Linear workspaces this stack has, saturating at 2.
  *
  * The distinction that matters is one tenant versus more than one. With a single
@@ -58,12 +90,16 @@ let activeWorkspaceCountCache: { count: number; expiresAt: number } | undefined;
  * there is, so neither the stack-wide fallback nor a shared secret can cross a
  * boundary. With two or more, both can.
  *
- * Returns 1 when the registry cannot be read, and says so in the log. That is the
- * permissive answer, chosen deliberately: a DynamoDB throttle must not start rejecting
- * every delivery on a healthy single-workspace install. The callers that act on this
- * are hardening an already-verified signature, not standing in for one.
+ * By default returns 1 when the registry cannot be read, and says so in the log: a
+ * DynamoDB throttle must not start rejecting every delivery on a healthy
+ * single-workspace install. That permissive answer is for a caller whose decision is
+ * taken again downstream by a read that throws. A caller that must not go on without
+ * the count passes `'throw'`, and the read error reaches it instead.
  */
-export async function countActiveLinearWorkspaces(registryTableName: string | undefined): Promise<number> {
+export async function countActiveLinearWorkspaces(
+  registryTableName: string | undefined,
+  whenUnreadable: 'assume-one' | 'throw' = 'assume-one',
+): Promise<number> {
   if (!registryTableName) return 1;
   const now = Date.now();
   if (activeWorkspaceCountCache && activeWorkspaceCountCache.expiresAt > now) {
@@ -71,25 +107,11 @@ export async function countActiveLinearWorkspaces(registryTableName: string | un
   }
 
   try {
-    let count = 0;
-    let lastKey: Record<string, unknown> | undefined;
-    do {
-      const page = await ddb.send(new ScanCommand({
-        TableName: registryTableName,
-        ProjectionExpression: 'linear_workspace_id, #s',
-        ExpressionAttributeNames: { '#s': 'status' },
-        ExclusiveStartKey: lastKey,
-      }));
-      for (const item of page.Items ?? []) {
-        if (item.status === 'active') count += 1;
-      }
-      lastKey = page.LastEvaluatedKey;
-      if (count > 1) break;
-    } while (lastKey);
-
+    const count = await scanActiveLinearWorkspaces(registryTableName);
     activeWorkspaceCountCache = { count, expiresAt: now + CACHE_TTL_MS };
     return count;
   } catch (err) {
+    if (whenUnreadable === 'throw') throw err;
     logger.warn('Could not count active Linear workspaces — assuming a single-workspace stack', {
       error: err instanceof Error ? err.message : String(err),
     });
@@ -108,51 +130,9 @@ export function _resetActiveWorkspaceCountCache(): void {
  * @param forceRefresh - bypass the cache and re-fetch from Secrets Manager.
  * @returns the secret string, or null if not found.
  */
-export async function getLinearSecret(secretId: string, forceRefresh = false): Promise<string | null> {
-  const now = Date.now();
-  if (!forceRefresh) {
-    const cached = secretCache.get(secretId);
-    if (cached && cached.expiresAt > now) {
-      return cached.secret;
-    }
-  }
+export const getLinearSecret = secretCache.get;
 
-  try {
-    const result = await sm.send(new GetSecretValueCommand({ SecretId: secretId }));
-    // Treat empty / whitespace-only SecretString as null — an empty secret
-    // must never be used for HMAC, or HMAC('', body) becomes forgeable.
-    if (!isUsableHmacSecret(result.SecretString)) {
-      logger.error('Linear webhook secret is empty — refusing to use for HMAC', {
-        secret_id: secretId,
-      });
-      secretCache.delete(secretId);
-      return null;
-    }
-    secretCache.set(secretId, { secret: result.SecretString, expiresAt: now + CACHE_TTL_MS });
-    return result.SecretString;
-  } catch (err) {
-    const errorName = (err as Error)?.name;
-    if (errorName === 'ResourceNotFoundException') {
-      logger.error('Linear secret not found in Secrets Manager', { secret_id: secretId });
-      secretCache.delete(secretId);
-      return null; // missing Linear signing secret means "cannot verify"; ResourceNotFound is expected before setup
-    }
-    logger.error('Failed to fetch Linear secret from Secrets Manager', {
-      secret_id: secretId,
-      error: err instanceof Error ? err.message : String(err),
-    });
-    throw err;
-  }
-}
-
-/**
- * Explicitly drop a cached secret. Called when rotation is suspected —
- * e.g. signature verification fails with an otherwise valid-looking request.
- * @param secretId - the Secrets Manager secret ID or ARN to evict.
- */
-export function invalidateLinearSecretCache(secretId: string): void {
-  secretCache.delete(secretId);
-}
+export const invalidateLinearSecretCache = secretCache.invalidate;
 
 /**
  * Verify a Linear webhook signature.
@@ -171,25 +151,7 @@ export function verifyLinearSignature(
   signature: string,
   body: string,
 ): boolean {
-  // Defense-in-depth: getLinearSecret already filters empty secrets, but
-  // callers like verifyLinearRequestForWorkspace pass secrets from other
-  // sources (per-workspace OAuth bundles) — HMAC('') must always be
-  // rejected or an attacker can forge signatures against a misconfigured
-  // empty secret.
-  if (!isUsableHmacSecret(webhookSecret)) {
-    return false;
-  }
-  const expected = crypto.createHmac('sha256', webhookSecret).update(body).digest('hex');
-  try {
-    return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(signature));
-  } catch (err) {
-    logger.warn('Linear signature comparison failed', {
-      error: err instanceof Error ? err.message : String(err),
-      expected_length: expected.length,
-      provided_length: signature.length,
-    });
-    return false;
-  }
+  return hmacSha256Equals('Linear', webhookSecret, body, signature);
 }
 
 /**
@@ -221,16 +183,7 @@ export async function verifyLinearRequest(
   signature: string,
   body: string,
 ): Promise<boolean> {
-  const cached = await getLinearSecret(secretId);
-  if (cached && verifyLinearSignature(cached, signature, body)) {
-    return true;
-  }
-
-  invalidateLinearSecretCache(secretId);
-  const fresh = await getLinearSecret(secretId, true);
-  if (!fresh) return false;
-  if (fresh === cached) return false;
-  return verifyLinearSignature(fresh, signature, body);
+  return verifyWithRefetch(secretCache, secretId, (secret) => verifyLinearSignature(secret, signature, body));
 }
 
 /**
@@ -309,8 +262,9 @@ export async function verifyLinearRequestForWorkspace(
   // workspace's secret, and the routing values in the body are read from whichever
   // workspace the sender names. Checked only when another tenant exists to impersonate,
   // so a single-workspace install — where the same secret cannot cross a boundary and
-  // where an unrecorded provenance is the normal state — is untouched.
-  if (row.webhook_secret_owned !== true && await countActiveLinearWorkspaces(registryTableName) > 1) {
+  // where an unrecorded provenance is the normal state — is untouched. A count that
+  // cannot be read throws, like the two reads above.
+  if (row.webhook_secret_owned !== true && await countActiveLinearWorkspaces(registryTableName, 'throw') > 1) {
     return 'shared-secret';
   }
   return 'verified';

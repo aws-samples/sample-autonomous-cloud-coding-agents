@@ -68,7 +68,7 @@ A token can read a repository and still be refused every push. A classic PAT wit
 | The organization enforces SAML single sign-on, or an IP allow list | `GitHub organization policy blocks pushes to <repo>`, naming the policy and its fix |
 | No answer: GitHub or the network down after retries, or no reply within 120 s | `BLOCKED[dependency_unreachable]`, retryable |
 
-The dry run sends no ref update, so the remote is not changed. It checks write access only: branch rules and push protection are evaluated on a real push. Tasks that never push skip the check: read-only workflows (`coding/pr-review-v1`) and repository-bound workflows that deliver an artifact instead of a PR.
+The dry run sends no ref update, so the remote is not changed. It checks write access only: branch rules and push protection are evaluated on a real push. Tasks that never push skip the check: read-only workflows (`coding/pr-review-v1`) and workflows whose primary outcome is an artifact, which deliver an answer instead of a PR (a `default/agent-v1` or `knowledge/web-research-v1` task whose request names a repository among them).
 
 Setup also makes every push from the clone use the task's token over HTTPS. It pins the push URL to `https://github.com/<owner>/<repo>.git`, which git's `pushInsteadOf` rules do not rewrite, and stops with an error if an `insteadOf` rule in the machine's git configuration still would. It clears the `github.com` credential helpers the clone would inherit (a saved GitHub login, for instance) before adding `gh`; helpers for other hosts keep working. Tasks whose workflow only looks up an existing pull request (`ensure_pr` with the `resolve` strategy) skip the check, as they never push.
 
@@ -131,7 +131,7 @@ The `run.sh` script overrides the container's default CMD to run `python /app/sr
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `GITHUB_TOKEN` | Yes | | Fine-grained PAT (see permissions above) |
+| `GITHUB_TOKEN` | Yes | | Fine-grained PAT (see permissions above). `run.sh` stops without it; the agent needs it for a task with a repository, and a task without one is given no GitHub token |
 | `AWS_REGION` | Yes | | AWS region for Bedrock (e.g., `us-east-1`) |
 | `AWS_ACCESS_KEY_ID` | Conditional† | | Explicit keys, if you are not using CLI-based resolution |
 | `AWS_SECRET_ACCESS_KEY` | Conditional† | | Explicit keys, if you are not using CLI-based resolution |
@@ -143,16 +143,26 @@ The `run.sh` script overrides the container's default CMD to run `python /app/sr
 | `DRY_RUN` | No | | Set to `1` to validate config and print the length and hash of the prompts without running the agent |
 | `ANTHROPIC_DEFAULT_HAIKU_MODEL` | No | `global.anthropic.claude-haiku-5-5` | Bedrock **inference profile** ID for the small/fast auxiliary model — the pre-flight safety check and WebFetch summarization (see below). Set by the CDK stack (`cdk/src/stacks/agent.ts` (the runtime environment block)), which derives the prefix from `bedrockGeoRegion` — a geo prefix is required |
 | `NUDGES_TABLE_NAME` | No | | **Phase 2.** DynamoDB table for mid-task user nudges (`<user_nudge>` XML blocks injected between turns). If unset, the agent runs without nudge support — `nudge_reader.read_pending()` returns `[]` and logs a WARN once. Set automatically by the CDK stack on every compute backend: in the AgentCore runtime environment, in the ECS task definitions, and for a Lambda MicroVM through `platform_config`. |
-| `JIRA_APP_ACTOR_PROXY_URL` | No | | Resolved per-task from the Jira tenant secret. Forge v2 web-trigger URL used for app-authored Jira comments and transitions. |
-| `JIRA_APP_ACTOR_SHARED_SECRET` | No | | Resolved per-task from the Jira tenant secret. HMAC key for the Forge proxy; redacted from agent diagnostics. |
-| `JIRA_API_TOKEN` | No | | Legacy per-task Jira 3LO token. Used for outbound writes only when no app actor is configured. |
 
-`run_task` removes all Jira credential variables before every invocation,
-including non-Jira tasks, so a warm AgentCore process cannot expose one
-tenant's OAuth or Forge credential to the next task. When it returns or
-raises, it puts the environment of the process back as it found it, so a
-credential that the task resolved (a Linear token, the Jira variables above)
-is no longer in that environment.
+The credentials of a task's issue tracker are not environment variables. A
+Linear or Jira task resolves them from the secret of its workspace or tenant
+(a Linear task asks the AgentCore Identity vault first, where its workspace
+uses it) and holds them in the agent process under the names below, so the
+commands the agent starts do not inherit them. Held values are redacted from
+agent diagnostics.
+
+| Name | Value |
+|------|-------|
+| `LINEAR_API_TOKEN` | OAuth token of the Linear workspace, for the reactions and state transitions on the issue. An exported `LINEAR_API_TOKEN` (`run.sh` passes it to the container) is used when the task holds none. An exported variable stays in the environment, so the commands the agent starts inherit it. |
+| `JIRA_APP_ACTOR_PROXY_URL` | Forge v2 web-trigger URL used for app-authored Jira comments and transitions. |
+| `JIRA_APP_ACTOR_SHARED_SECRET` | HMAC key for the Forge proxy. |
+| `JIRA_API_TOKEN` | Legacy Jira 3LO token. Used for outbound writes only when no app actor is configured. |
+
+`run_task` removes all Jira credentials, from the environment and from what
+the process holds, before every invocation, including non-Jira tasks, so a
+warm AgentCore process cannot expose one tenant's OAuth or Forge credential to
+the next task. When it returns or raises, it puts the environment of the
+process back as it found it and drops every credential the task held.
 
 **Bedrock model access (main model):** Configuring `ANTHROPIC_MODEL` and IAM credentials is not enough. Your AWS account must be able to **invoke** that model in Amazon Bedrock: follow [Request access to models](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html) (Marketplace permissions on first use, Anthropic first-time use where required, valid payment method for Marketplace-backed models). Always use an inference profile ID such as `global.anthropic.claude-opus-5-5`: a bare foundation-model ID cannot be invoked with on-demand throughput and Bedrock rejects it with `ValidationException`. IAM must also grant the model — see [Model configuration](../docs/guides/DEVELOPER_GUIDE.md#model-configuration) for the full layering. If the CLI stops with a message that the model is not available on your Bedrock deployment, fix model access in the console or switch `ANTHROPIC_MODEL` to an entitled profile, then retry.
 
@@ -219,6 +229,8 @@ Request payload (representative fields — the API orchestrator sends a fuller o
 - Optional platform fields (when using the full stack) include `hydrated_context`, `system_prompt_overrides`, `prompt_version`, and `memory_id`.
 
 All fields in `input` fall back to container environment variables when omitted. Secrets like `GITHUB_TOKEN` should be set as runtime environment variables via the CDK stack — not sent in the payload, since AgentCore logs the full request payload in plain text.
+
+A task without a repository is given no GitHub token: `github_token` and `GITHUB_TOKEN` are not used for it, and its agent runs without `GITHUB_TOKEN` and `GH_TOKEN`.
 
 Immediate response (acceptance):
 
@@ -320,7 +332,7 @@ Rejections are structured so they are readable in the MicroVM log group: `400 MI
 Use `run.sh --server` to build and start the server locally. It handles credentials, port mapping, and resource constraints automatically:
 
 ```bash
-# Start server (builds image, resolves AWS creds, exposes :8080)
+# Start server (builds image, resolves AWS creds, publishes port 8080 on 127.0.0.1 only)
 ./agent/run.sh --server "owner/repo"
 
 # Health check
@@ -401,10 +413,12 @@ The agent pipeline (shared by both modes). Behavior varies by task type (`new_ta
    - Understands the codebase
    - **`new_task`**: Makes changes, runs tests and linters, commits and pushes after each unit of work, creates a pull request
    - **`pr_iteration`**: Reads review feedback, addresses it with focused changes, commits and pushes, posts a summary comment on the PR
-   - **`pr_review`**: Analyzes changes read-only (no `Write` or `Edit` tools available), composes structured review findings, posts a batch review via the GitHub Reviews API
+   - **`pr_review`**: Analyzes changes read-only (no `Write`, `Edit` or `NotebookEdit` tools available), composes structured review findings, posts a batch review via the GitHub Reviews API
 6. **Deterministic post-hooks** — verifies `mise run build` and `mise run lint`, ensures a PR exists (creates one if the agent did not). For `pr_review`, build status is informational only and the commit/push steps are skipped.
 7. **Status resolution** — `_resolve_overall_task_status()` maps the agent outcome (success/end_turn/error/unknown) and build gate into a final task status. `agent_status=unknown` (SDK stream ended without a ResultMessage) always fails — success is never inferred from PR or build alone. If a post-hook raises after the agent ran, `_chain_prior_agent_error()` preserves the agent-layer error so it is not masked by the later exception.
 8. **Metrics** — returns duration, disk usage, turn count, cost, and PR URL
+
+A task of `default/agent-v1` or `knowledge/web-research-v1` has none of the tools `Bash`, `Write`, `Edit` and `NotebookEdit`, and its final message is delivered as the task's artifact. Without a repository it runs no pre-hook and no post-hook, and it is given no GitHub token. When its request names a repository, the pre-hooks (step 4) clone it, create the branch and configure git auth, and run no `mise` command; the GitHub token is not in the agent's environment after the clone; and the post-hooks (step 6) deliver the answer: nothing is committed, built or opened as a pull request.
 
 ### Commit trailers
 
@@ -473,7 +487,7 @@ agent/
 ├── mise.toml            Tool versions / tasks used when the target repo relies on mise
 ├── src/                 Agent source modules (pythonpath configured in pyproject.toml)
 │   ├── __init__.py
-│   ├── entrypoint.py    Re-export shim for backward compatibility (tests); delegates to specific modules
+│   ├── entrypoint.py    Batch entry point; the ECS boot command imports run_task_from_payload from it
 │   ├── config.py        Configuration: build_config(), get_config(), resolve_github_token(), resolve_linear_api_token(); resolves the pinned workflow (resolved_workflow / ids like coding/new-task-v1) and validates required inputs per the workflow's requires_repo / read_only / is_pr_workflow (replaced TaskType in #248)
 │   ├── models.py        Pydantic data models (TaskConfig, RepoSetup, AgentResult, TaskResult, HydratedContext, AttachmentConfig, etc.). TaskConfig carries the workflow fields (resolved_workflow, policy_principal, read_only, allowed_tools, requires_repo, is_pr_workflow) that replaced the former TaskType enum (#248)
 │   ├── pipeline.py      Top-level pipeline: main() CLI entry, run_task() orchestration, status resolution, error chaining
@@ -496,15 +510,15 @@ agent/
 │       ├── new_task.py  Workflow fragment for coding/new-task-v1 (create branch, implement, open PR)
 │       ├── pr_iteration.py  Workflow fragment for coding/pr-iteration-v1 (read feedback, address, push)
 │       ├── pr_review.py     Workflow fragment for coding/pr-review-v1 (read-only analysis, structured review comments)
-│       ├── default_agent.py Repo-less prompt for default/agent-v1 (no git/branch/PR; deliverable is the final message)
-│       └── web_research.py  Repo-less research prompt for knowledge/web-research-v1 (WebFetch sourcing, structured cited answer)
+│       ├── default_agent.py Prompt for default/agent-v1, with or without a repository (no branch/PR; deliverable is the final message)
+│       └── web_research.py  Research prompt for knowledge/web-research-v1, with or without a repository (WebFetch sourcing, structured cited answer)
 ├── scripts/diagnostics/ Optional ops diagnostics (not bundled in the production image)
 │   ├── test_sdk_smoke.py        Minimal SDK smoke test (ClaudeSDKClient → CLI → Bedrock)
 │   └── test_subprocess_threading.py  Subprocess-in-background-thread verification
 ├── prepare-commit-msg.sh Git hook (Task-Id / Prompt-Version / Workflow-Id / Workflow-Step trailers on commits)
 ├── run.sh               Build + run helper for local/server mode with AgentCore constraints
 ├── tests/               pytest unit tests (pythonpath: src/)
-│   ├── test_config.py       Config validation and workflow-resolution tests (requires_repo / read_only / is_pr_workflow, load-failure fallback)
+│   ├── test_config.py       Config validation and workflow-resolution tests (requires_repo / read_only / is_pr_workflow)
 │   ├── test_hooks.py        PreToolUse hook and hook matcher tests
 │   ├── test_models.py       Pydantic model tests (construction, validation, frozen enforcement, model_dump)
 │   ├── test_policy.py       Cedar policy engine tests (fail-closed, deny-list)

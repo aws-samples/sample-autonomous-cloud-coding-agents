@@ -130,8 +130,8 @@ describe('linear-link handler', () => {
           linear_user_id: 'user-uuid-1',
         },
       })
-      .mockResolvedValueOnce({}) // Put (confirmed mapping)
-      .mockResolvedValueOnce({}); // Delete (pending)
+      .mockResolvedValueOnce({ Attributes: { linear_workspace_id: 'workspace-uuid-1', linear_user_id: 'user-uuid-1' } }) // Delete (pending): returns the row
+      .mockResolvedValueOnce({}); // Put (confirmed mapping)
 
     const result = await handler(makeEvent({ code: 'link-3f8b4a2c' }, 'cognito-user-1'));
     expect(result.statusCode).toBe(200);
@@ -210,7 +210,7 @@ describe('linear-link handler', () => {
           linear_user_id: 'u',
         },
       })
-      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ Attributes: { linear_workspace_id: 'w', linear_user_id: 'u' } })
       .mockResolvedValueOnce({});
 
     await handler(makeEvent({ code: '  link-3f8b4a2c  ' }, 'cognito-user-1'));

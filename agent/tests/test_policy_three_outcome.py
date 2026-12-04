@@ -15,7 +15,7 @@ Covers:
   independent 50-entry memory bound.
 - Annotation parsing + multi-match merging (min timeout, max severity,
   floor clamp, WARN on sub-120s).
-- Load-time validation: 64 KB cap, hard-deny disable rejection,
+- Load-time validation: 64 KB cap,
   approval_gate_cap bounds, tier/rule_id checks.
 - Three-outcome pipeline happy paths: hard-deny → DENY, pre-approved →
   ALLOW, soft-deny hit → REQUIRE_APPROVAL, rule-scope allowlist → ALLOW,
@@ -43,7 +43,9 @@ from policy import (
     PolicyDecision,
     PolicyEngine,
     RecentDecisionCache,
+    _parse_policy_annotations,
     _sha256_tool_input,
+    _validate_tier,
 )
 
 # ---------------------------------------------------------------------------
@@ -164,22 +166,26 @@ class TestPolicyDecisionConstruction:
 
 
 class TestEvaluateToolUseFailClosed:
-    """The fail_closed flag must be True at engine-error/unavailable sites and
+    """The fail_closed flag must be True at engine-error sites and
     False for intentional hard-deny + cache-deny (§13.16, decision E)."""
-
-    def test_engine_unavailable_is_fail_closed(self):
-        engine = PolicyEngine(task_type="new_task", repo="owner/repo")
-        # Force the "policy engine unavailable" guard.
-        engine._cedarpy = None
-        d = engine.evaluate_tool_use("Bash", {"command": "echo hi"})
-        assert d.outcome == Outcome.DENY
-        assert d.fail_closed is True
 
     def test_unhashable_tool_input_is_fail_closed(self):
         engine = PolicyEngine(task_type="new_task", repo="owner/repo")
         # A non-JSON-serialisable input trips the unhashable fail-closed path.
         d = engine.evaluate_tool_use("Bash", {"command": {1, 2, 3}})
         assert d.outcome == Outcome.DENY
+        assert d.fail_closed is True
+
+    def test_soft_deny_without_a_known_rule_is_fail_closed(self):
+        engine = PolicyEngine(task_type="new_task", repo="owner/repo")
+        # No permit in the soft tier: Cedar denies the call and names no rule.
+        engine._soft_policies = (
+            '@tier("soft") @rule_id("only_writes") '
+            'forbid (principal, action == Agent::Action::"write_file", resource);'
+        )
+        d = engine.evaluate_tool_use("Bash", {"command": "echo hi"})
+        assert d.outcome == Outcome.DENY
+        assert d.reason == "fail-closed: soft_deny_without_rule"
         assert d.fail_closed is True
 
     def test_cedar_eval_exception_is_fail_closed(self):
@@ -195,6 +201,80 @@ class TestEvaluateToolUseFailClosed:
         d = engine.evaluate_tool_use("Write", {"file_path": "x.py", "content": "y"})
         assert d.outcome == Outcome.DENY
         assert d.fail_closed is False
+
+    def test_hard_deny_by_two_evaluations_names_both_rules(self):
+        # Read-only task: one rule refuses the tool, another the path.
+        engine = PolicyEngine(task_type="new_task", repo="owner/repo", read_only=True)
+        d = engine.evaluate_tool_use("Write", {"file_path": ".git/config", "content": "x"})
+        assert d.outcome == Outcome.DENY
+        assert d.reason == "Hard-deny: read_only_forbid_write, write_git_internals"
+        assert d.fail_closed is False
+
+    @pytest.mark.parametrize(
+        "action",
+        [
+            pytest.param("write_file", id="the path names the rule"),
+            pytest.param("invoke_tool", id="the tool names the rule"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "approvals",
+        [
+            pytest.param([], id="nothing approved"),
+            pytest.param(["rule:only_one"], id="the named rule approved"),
+        ],
+    )
+    def test_soft_deny_with_one_evaluation_naming_no_rule_is_fail_closed(self, approvals, action):
+        engine = PolicyEngine(task_type="new_task", repo="owner/repo", initial_approvals=approvals)
+        # No permit in the soft tier. For a Write, Cedar denies twice: one
+        # evaluation names the rule, the other names none.
+        text = (
+            '@tier("soft") @rule_id("only_one") '
+            f'forbid (principal, action == Agent::Action::"{action}", resource);'
+        )
+        engine._soft_policies = text
+        engine._soft_rules = _parse_policy_annotations(text)
+        d = engine.evaluate_tool_use("Write", {"file_path": "a.txt", "content": "x"})
+        assert d.outcome == Outcome.DENY
+        assert d.reason == "fail-closed: soft_deny_without_rule"
+        assert d.fail_closed is True
+
+    @pytest.mark.parametrize(
+        "approvals",
+        [
+            pytest.param([], id="nothing approved"),
+            pytest.param(["rule:force_push_any"], id="the parsed rule approved"),
+        ],
+    )
+    def test_soft_deny_naming_an_unparsed_rule_is_fail_closed(self, approvals):
+        engine = PolicyEngine(task_type="new_task", repo="owner/repo", initial_approvals=approvals)
+        # Cedar evaluates one rule more than the engine parsed. The call matches
+        # that rule and force_push_any.
+        engine._soft_policies += (
+            '\n@tier("soft") @rule_id("not_parsed") @severity("high") '
+            'forbid (principal, action == Agent::Action::"execute_bash", resource) '
+            'when { context.command like "*git push*" };'
+        )
+        d = engine.evaluate_tool_use("Bash", {"command": "git push --force origin feature"})
+        assert d.outcome == Outcome.DENY
+        assert d.reason == "fail-closed: soft_deny_without_rule"
+        assert d.fail_closed is True
+
+    def test_hard_deny_naming_an_unparsed_rule_is_fail_closed(self):
+        engine = PolicyEngine(task_type="new_task", repo="owner/repo")
+        engine._hard_policies += (
+            '\n@tier("hard") @rule_id("not_parsed") '
+            'forbid (principal, action == Agent::Action::"execute_bash", resource) '
+            'when { context.command like "*marker*" };'
+        )
+        d = engine.evaluate_tool_use("Bash", {"command": "echo marker"})
+        assert d.outcome == Outcome.DENY
+        assert d.fail_closed is True
+        # Beside a rule the engine parsed, the deny names that rule and keeps the flag.
+        d = engine.evaluate_tool_use("Bash", {"command": "rm -rf / marker"})
+        assert d.outcome == Outcome.DENY
+        assert d.reason == "Hard-deny: rm_slash"
+        assert d.fail_closed is True
 
 
 # ---------------------------------------------------------------------------
@@ -521,6 +601,225 @@ class TestThreeOutcomePipeline:
         assert d.outcome == Outcome.ALLOW
 
 
+_FORCE_PUSH_MAIN = {"command": "git push --force origin main"}
+_FORCE_PUSH_FEATURE = {"command": "git push --force origin feature"}
+
+# An operator's soft rule on a tool: the path or the command plays no part in it.
+_ASK_EVERY_WRITE = (
+    '@tier("soft") @rule_id("ask_every_write") @severity("medium") '
+    'forbid (principal, action == Agent::Action::"invoke_tool", resource == Agent::Tool::"Write");'
+)
+_ASK_EVERY_BASH = (
+    '@tier("soft") @rule_id("ask_every_bash") @severity("low") '
+    'forbid (principal, action == Agent::Action::"invoke_tool", resource == Agent::Tool::"Bash");'
+)
+
+_RULE_ON_TOOL_CASES = [
+    pytest.param(
+        _ASK_EVERY_WRITE,
+        "ask_every_write",
+        "Write",
+        {"file_path": ".env", "content": "KEY=1\n"},
+        ["write_env_files"],
+        {"file_path": "README.md", "content": "x"},
+        id="a rule on Write and the rule on the path",
+    ),
+    pytest.param(
+        _ASK_EVERY_BASH,
+        "ask_every_bash",
+        "Bash",
+        _FORCE_PUSH_MAIN,
+        ["force_push_any", "force_push_main"],
+        {"command": "npm test"},
+        id="a rule on Bash and the rules on the command",
+    ),
+]
+
+
+class TestEveryMatchingSoftRule:
+    """A call passes the soft tier when every rule it matches is approved. A
+    request names the matching rules that are not approved, whether the tool,
+    the path or the command matched them, with their highest severity."""
+
+    @staticmethod
+    def _engine(*approvals: str, rule: str | None = None) -> PolicyEngine:
+        return PolicyEngine(
+            task_type="new_task",
+            repo="owner/repo",
+            blueprint_policies=[rule] if rule else None,
+            initial_approvals=list(approvals),
+        )
+
+    def test_request_names_only_the_rule_that_is_not_approved(self):
+        # force_push_any (medium) and force_push_main (high) both match.
+        d = self._engine("rule:force_push_any").evaluate_tool_use("Bash", _FORCE_PUSH_MAIN)
+        assert d.outcome == Outcome.REQUIRE_APPROVAL
+        assert d.matching_rule_ids == ("force_push_main",)
+        assert d.severity == "high"
+        assert d.reason == "Soft-deny: force_push_main"
+
+        d = self._engine("rule:force_push_main").evaluate_tool_use("Bash", _FORCE_PUSH_MAIN)
+        assert d.outcome == Outcome.REQUIRE_APPROVAL
+        assert d.matching_rule_ids == ("force_push_any",)
+        assert d.severity == "medium"
+
+    def test_call_passes_once_every_matching_rule_is_approved(self):
+        engine = self._engine("rule:force_push_any")
+        assert engine.evaluate_tool_use("Bash", _FORCE_PUSH_FEATURE).outcome == Outcome.ALLOW
+        # An approval given during the task adds its scope the same way.
+        engine.allowlist.add("rule:force_push_main")
+        d = engine.evaluate_tool_use("Bash", _FORCE_PUSH_MAIN)
+        assert d.outcome == Outcome.ALLOW
+        assert d.reason.startswith("Allowlist rule: ")
+
+    @pytest.mark.parametrize(
+        ("rule", "rule_id", "tool", "gated_input", "input_rules", "plain_input"),
+        _RULE_ON_TOOL_CASES,
+    )
+    def test_request_names_the_rules_on_the_tool_and_on_its_input(
+        self, rule, rule_id, tool, gated_input, input_rules, plain_input
+    ):
+        d = self._engine(rule=rule).evaluate_tool_use(tool, gated_input)
+        assert d.outcome == Outcome.REQUIRE_APPROVAL
+        assert sorted(d.matching_rule_ids) == sorted([rule_id, *input_rules])
+        assert d.severity == "high"
+
+    @pytest.mark.parametrize(
+        ("rule", "rule_id", "tool", "gated_input", "input_rules", "plain_input"),
+        _RULE_ON_TOOL_CASES,
+    )
+    def test_approved_rule_on_a_tool_leaves_the_rules_on_its_input(
+        self, rule, rule_id, tool, gated_input, input_rules, plain_input
+    ):
+        engine = self._engine(f"rule:{rule_id}", rule=rule)
+        d = engine.evaluate_tool_use(tool, gated_input)
+        assert d.outcome == Outcome.REQUIRE_APPROVAL
+        assert sorted(d.matching_rule_ids) == input_rules
+        assert d.severity == "high"
+        # A call that only the rule on the tool gates passes.
+        assert engine.evaluate_tool_use(tool, plain_input).outcome == Outcome.ALLOW
+
+    def test_rule_matching_in_two_evaluations_is_named_once(self):
+        # A rule for every action matches when the tool is evaluated and again
+        # when the command is.
+        rule = (
+            '@tier("soft") @rule_id("ask_everything") @severity("low") '
+            "forbid (principal, action, resource);"
+        )
+        d = self._engine(rule=rule).evaluate_tool_use("Bash", _FORCE_PUSH_FEATURE)
+        assert d.outcome == Outcome.REQUIRE_APPROVAL
+        assert sorted(d.matching_rule_ids) == ["ask_everything", "force_push_any"]
+
+    def test_recent_denial_counts_for_the_rules_not_approved_only(self):
+        engine = self._engine("rule:force_push_any")
+        engine.recent_decisions.record_rule_decision("Bash", "force_push_any", "DENIED", "earlier")
+        d = engine.evaluate_tool_use("Bash", _FORCE_PUSH_MAIN)
+        assert d.outcome == Outcome.REQUIRE_APPROVAL
+        assert d.matching_rule_ids == ("force_push_main",)
+
+        engine.recent_decisions.record_rule_decision("Bash", "force_push_main", "DENIED", "no")
+        d = engine.evaluate_tool_use("Bash", _FORCE_PUSH_MAIN)
+        assert d.outcome == Outcome.DENY
+        assert "Recent DENIED on rule 'force_push_main'" in d.reason
+
+
+# An operator's soft rules that a NotebookEdit can match: on the path it
+# writes, on the Edit tool, on its own tool and on every tool.
+_ASK_REPORTS = (
+    '@tier("soft") @rule_id("ask_reports") @severity("low") '
+    'forbid (principal, action == Agent::Action::"write_file", resource) '
+    'when { context.file_path like "*/reports/*" };'
+)
+_ASK_EVERY_EDIT = (
+    '@tier("soft") @rule_id("ask_every_edit") @severity("medium") '
+    'forbid (principal, action == Agent::Action::"invoke_tool", resource == Agent::Tool::"Edit");'
+)
+_ASK_EVERY_NOTEBOOK_EDIT = (
+    '@tier("soft") @rule_id("ask_every_notebook_edit") @severity("high") '
+    'forbid (principal, action == Agent::Action::"invoke_tool", '
+    'resource == Agent::Tool::"NotebookEdit");'
+)
+_ASK_EVERY_TOOL = (
+    '@tier("soft") @rule_id("ask_every_tool") @severity("low") '
+    'forbid (principal, action == Agent::Action::"invoke_tool", resource);'
+)
+_REPORT_CELL = {"notebook_path": "/workspace/repo/reports/q3.ipynb", "new_source": "x = 1"}
+_OTHER_CELL = {"notebook_path": "/workspace/repo/analysis.ipynb", "new_source": "x = 1"}
+
+
+class TestNotebookEditIsAFileWrite:
+    """A NotebookEdit is judged as a write of the file at its notebook_path,
+    and the rules on the Edit tool hold for it."""
+
+    @staticmethod
+    def _engine(*rules: str, approvals: tuple[str, ...] = (), read_only: bool = False):
+        return PolicyEngine(
+            task_type="new_task",
+            repo="owner/repo",
+            read_only=read_only,
+            blueprint_policies=list(rules),
+            initial_approvals=list(approvals),
+        )
+
+    def test_file_rule_asks_for_a_matching_notebook_path(self):
+        engine = self._engine(_ASK_REPORTS)
+        d = engine.evaluate_tool_use("NotebookEdit", _REPORT_CELL)
+        assert d.outcome == Outcome.REQUIRE_APPROVAL
+        assert d.matching_rule_ids == ("ask_reports",)
+        # A notebook that no rule names is edited without a request.
+        d = engine.evaluate_tool_use("NotebookEdit", _OTHER_CELL)
+        assert d.outcome == Outcome.ALLOW
+        assert d.reason == "permitted"
+
+    @pytest.mark.parametrize(
+        ("scope", "pre_approved"),
+        [
+            pytest.param("write_path:*/reports/*", True, id="write_path for the notebook's path"),
+            pytest.param("write_path:docs/*", False, id="write_path for other paths"),
+            # The scope of the Edit tool and the file_write group do not take it in.
+            pytest.param("tool_type:Edit", False, id="tool_type for Edit"),
+            pytest.param("tool_group:file_write", False, id="tool_group file_write"),
+        ],
+    )
+    def test_which_scopes_pre_approve_a_gated_notebook_edit(self, scope, pre_approved):
+        engine = self._engine(_ASK_REPORTS, approvals=(scope,))
+        d = engine.evaluate_tool_use("NotebookEdit", _REPORT_CELL)
+        if pre_approved:
+            assert d.outcome == Outcome.ALLOW
+            assert d.reason == "Pre-approved by allowlist"
+        else:
+            assert d.outcome == Outcome.REQUIRE_APPROVAL
+            assert d.matching_rule_ids == ("ask_reports",)
+
+    def test_rule_on_the_edit_tool_asks_for_a_notebook_edit(self):
+        d = self._engine(_ASK_EVERY_EDIT).evaluate_tool_use("NotebookEdit", _OTHER_CELL)
+        assert d.outcome == Outcome.REQUIRE_APPROVAL
+        assert d.matching_rule_ids == ("ask_every_edit",)
+
+    def test_request_names_each_matching_rule_once(self):
+        # The rule on every tool matches when NotebookEdit is evaluated and
+        # again when Edit is.
+        engine = self._engine(
+            _ASK_REPORTS, _ASK_EVERY_EDIT, _ASK_EVERY_NOTEBOOK_EDIT, _ASK_EVERY_TOOL
+        )
+        d = engine.evaluate_tool_use("NotebookEdit", _REPORT_CELL)
+        assert d.outcome == Outcome.REQUIRE_APPROVAL
+        assert sorted(d.matching_rule_ids) == [
+            "ask_every_edit",
+            "ask_every_notebook_edit",
+            "ask_every_tool",
+            "ask_reports",
+        ]
+        assert d.severity == "high"
+
+    def test_read_only_task_refuses_it_by_the_rule_on_edit_and_names_the_file_rule(self):
+        d = self._engine(read_only=True).evaluate_tool_use(
+            "NotebookEdit", {"notebook_path": ".git/info/notes.ipynb", "new_source": "x = 1"}
+        )
+        assert d.outcome == Outcome.DENY
+        assert d.reason == "Hard-deny: read_only_forbid_edit, write_git_internals"
+
+
 # ---------------------------------------------------------------------------
 # Recent-decision cache integration
 # ---------------------------------------------------------------------------
@@ -688,27 +987,6 @@ class TestLoadTimeValidation:
         )
         assert e.approval_gate_cap == APPROVAL_GATE_CAP_MAX
 
-    def test_blueprint_disable_rejects_builtin_hard_deny_rule(self):
-        # §5.1, finding #9: blueprints may NOT disable built-in hard-deny
-        # rules. Attempting `disable: [rm_slash]` must fail at task start.
-        with pytest.raises(ValueError, match="rm_slash"):
-            PolicyEngine(
-                task_type="new_task",
-                repo="owner/repo",
-                blueprint_disable=["rm_slash"],
-            )
-
-    def test_blueprint_disable_accepts_unknown_id(self):
-        # A disable entry that names a non-existent rule is tolerated (it's
-        # a no-op). Blueprint-drift safeguard — we reject only hard-deny.
-        e = PolicyEngine(
-            task_type="new_task",
-            repo="owner/repo",
-            blueprint_disable=["nonexistent_rule"],
-        )
-        # Constructs cleanly; the unknown ID is stored but does nothing.
-        assert "nonexistent_rule" in e._disabled_rule_ids
-
     def test_blueprint_64kb_cap_rejected(self):
         # §12.4, finding #12: combined blueprint text > 64 KB rejected.
         big = (
@@ -721,20 +999,7 @@ class TestLoadTimeValidation:
             PolicyEngine(
                 task_type="new_task",
                 repo="owner/repo",
-                blueprint_soft_policies=big,
-            )
-
-    def test_registry_extra_policies_counted_in_64kb_cap(self):
-        # #246 review: registry cedar_policy_module assets arrive via the legacy
-        # extra_policies path, which previously bypassed the cap entirely. An
-        # oversized registry policy must be rejected just like blueprint text.
-        big = 'forbid (principal, action, resource) when { context.x like "*aaaaaaaaaa*" };' * 1000
-        assert len(big) > POLICIES_MAX_BYTES
-        with pytest.raises(ValueError, match="64 KB cap"):
-            PolicyEngine(
-                task_type="new_task",
-                repo="owner/repo",
-                extra_policies=[big],
+                blueprint_policies=[big],
             )
 
     def test_blueprint_soft_rule_missing_rule_id_rejected(self):
@@ -743,7 +1008,7 @@ class TestLoadTimeValidation:
             PolicyEngine(
                 task_type="new_task",
                 repo="owner/repo",
-                blueprint_soft_policies=bad,
+                blueprint_policies=[bad],
             )
 
     def test_blueprint_soft_timeout_below_floor_rejected(self):
@@ -756,7 +1021,7 @@ class TestLoadTimeValidation:
             PolicyEngine(
                 task_type="new_task",
                 repo="owner/repo",
-                blueprint_soft_policies=bad,
+                blueprint_policies=[bad],
             )
 
     def test_blueprint_soft_timeout_sub_120s_emits_warn(self):
@@ -775,7 +1040,7 @@ class TestLoadTimeValidation:
         PolicyEngine(
             task_type="new_task",
             repo="owner/repo",
-            blueprint_soft_policies=ok_but_warn,
+            blueprint_policies=[ok_but_warn],
         )
 
     def test_duplicate_rule_id_across_tiers_rejected(self):
@@ -788,7 +1053,7 @@ class TestLoadTimeValidation:
             PolicyEngine(
                 task_type="new_task",
                 repo="owner/repo",
-                blueprint_soft_policies=conflict,
+                blueprint_policies=[conflict],
             )
 
     def test_invalid_scope_in_initial_approvals_rejected(self):
@@ -800,55 +1065,48 @@ class TestLoadTimeValidation:
             )
 
     @pytest.mark.parametrize(
-        ("policies", "message"),
+        ("text", "message"),
         [
             pytest.param(
-                {"extra_policies": ["forbid (principal, action, resource) when {"]},
+                "forbid (principal, action, resource) when {",
                 "Cedar policy parse failed",
                 id="text that is not Cedar",
             ),
             pytest.param(
-                {
-                    "blueprint_soft_policies": '@tier("soft") @rule_id("t") '
-                    '@approval_timeout_s("soon") forbid (principal, action, resource);'
-                },
+                '@tier("soft") @rule_id("t") '
+                '@approval_timeout_s("soon") forbid (principal, action, resource);',
                 "@approval_timeout_s must be integer",
                 id="a timeout that is not a number",
             ),
             pytest.param(
-                {
-                    "blueprint_soft_policies": '@tier("soft") @rule_id("t") '
-                    '@severity("urgent") forbid (principal, action, resource);'
-                },
+                '@tier("soft") @rule_id("t") '
+                '@severity("urgent") forbid (principal, action, resource);',
                 "@severity must be one of",
                 id="a severity outside low, medium, high",
             ),
             pytest.param(
-                {
-                    "blueprint_soft_policies": '@tier("soft") @rule_id("force_push_any") '
-                    "forbid (principal, action, resource);"
-                },
+                '@tier("soft") @rule_id("force_push_any") forbid (principal, action, resource);',
                 "duplicate @rule_id 'force_push_any'",
                 id="the rule id of a built-in rule of the same tier",
             ),
-            pytest.param(
-                {
-                    "blueprint_soft_policies": '@tier("hard") @rule_id("h") '
-                    "forbid (principal, action, resource);"
-                },
-                "lives in the 'soft' file",
-                id="a hard rule among the soft rules",
-            ),
         ],
     )
-    def test_policy_the_engine_cannot_use_fails_at_start(self, policies, message):
+    def test_policy_the_engine_cannot_use_fails_at_start(self, text, message):
         # One row per rejection. Without it the task would start with a rule
         # that does not mean what its author wrote: a rule without its timeout
-        # or with an unknown severity, two rules behind one id, an absolute
-        # rule that a human can approve. Text that is not Cedar has to be
-        # reported as a parse error, not as whatever fails after it.
+        # or with an unknown severity, or two rules behind one id. Text that is
+        # not Cedar has to be reported as a parse error, not as whatever fails
+        # after it.
         with pytest.raises(ValueError, match=message):
-            PolicyEngine(task_type="new_task", repo="owner/repo", **policies)
+            PolicyEngine(task_type="new_task", repo="owner/repo", blueprint_policies=[text])
+
+    def test_hard_rule_among_the_soft_rules_is_rejected(self):
+        # An absolute rule in the soft tier would be one a human can approve.
+        # Only a built-in file can put it there: an operator's entry goes to
+        # the tier it declares.
+        hard = '@tier("hard") @rule_id("h") forbid (principal, action, resource);'
+        with pytest.raises(ValueError, match="lives in the 'soft' file"):
+            _validate_tier(_parse_policy_annotations(hard), "soft", "soft_deny")
 
     @pytest.mark.parametrize(
         ("rule", "attribute"),
@@ -884,6 +1142,12 @@ class TestLoadTimeValidation:
                 id="a rule for the Edit tool reads the file path",
             ),
             pytest.param(
+                "forbid (principal, action, resource) when "
+                '{ resource == Agent::Tool::"NotebookEdit" && context.file_path like "*.pem" };',
+                "file_path",
+                id="a rule for the NotebookEdit tool reads the file path",
+            ),
+            pytest.param(
                 'forbid (principal, action == Agent::Action::"write_file", resource) '
                 'when { context.command like "*terraform destroy*" };',
                 "command",
@@ -905,7 +1169,7 @@ class TestLoadTimeValidation:
         # the engine then denies every call the rule is evaluated for
         # ("fail-closed"): with the first rule, every tool call of the task.
         with pytest.raises(ValueError, match=rf"soft-deny Cedar probe failed.*{attribute}"):
-            PolicyEngine(task_type="new_task", repo="owner/repo", extra_policies=[rule])
+            PolicyEngine(task_type="new_task", repo="owner/repo", blueprint_policies=[rule])
 
     def test_hard_rule_reading_an_absent_context_attribute_fails_at_start(self):
         rule = (
@@ -913,7 +1177,20 @@ class TestLoadTimeValidation:
             'when { context.command like "*terraform destroy*" };'
         )
         with pytest.raises(ValueError, match=r"hard-deny Cedar probe failed.*command"):
-            PolicyEngine(task_type="new_task", repo="owner/repo", blueprint_hard_policies=rule)
+            PolicyEngine(task_type="new_task", repo="owner/repo", blueprint_policies=[rule])
+
+    def test_file_write_rule_cedar_cannot_evaluate_fails_a_read_only_task_at_start(self):
+        # A read-only task refuses Write and Edit by the tool. The rules on the
+        # path are evaluated for such a call as well, so the start probes them.
+        rule = (
+            '@tier("hard") @rule_id("no_destroy") '
+            'forbid (principal, action == Agent::Action::"write_file", resource) '
+            'when { context.command like "*terraform destroy*" };'
+        )
+        with pytest.raises(ValueError, match=r"hard-deny Cedar probe failed.*command"):
+            PolicyEngine(
+                task_type="new_task", repo="owner/repo", read_only=True, blueprint_policies=[rule]
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -929,14 +1206,7 @@ class TestFailClosedPosture:
         d = engine.evaluate_tool_use("Write", {"file_path": "a.py"})
         assert d.outcome == Outcome.DENY
         assert "fail-closed" in d.reason
-
-    def test_engine_disabled_returns_deny(self):
-        engine = PolicyEngine(task_type="new_task", repo="owner/repo")
-        engine._disabled = True
-        engine._cedarpy = None
-        d = engine.evaluate_tool_use("Read", {"file_path": "a.py"})
-        assert d.outcome == Outcome.DENY
-        assert "unavailable" in d.reason
+        assert d.fail_closed is True
 
     def test_unhashable_tool_input_surfaces_distinct_reason(self):
         # Review finding #5: a non-JSON-serializable tool_input should be
@@ -957,48 +1227,6 @@ class TestReviewRegressions:
     """Lock the review findings from Chunk 2 so a future refactor cannot
     silently reintroduce them.
     """
-
-    # Finding #1: blueprint_disable actually disables the soft rule at eval time.
-    def test_blueprint_disable_suppresses_soft_deny(self):
-        engine = PolicyEngine(
-            task_type="new_task",
-            repo="owner/repo",
-            blueprint_disable=["force_push_any"],
-        )
-        d = engine.evaluate_tool_use("Bash", {"command": "git push --force origin feature"})
-        assert d.outcome == Outcome.ALLOW, (
-            "blueprint_disable must actually disable the matching soft rule, "
-            "not just log-and-continue"
-        )
-
-    def test_blueprint_disable_partial_leaves_surviving_rules(self):
-        # Only disable force_push_any; force_push_main still fires on push to main.
-        engine = PolicyEngine(
-            task_type="new_task",
-            repo="owner/repo",
-            blueprint_disable=["force_push_any"],
-        )
-        d = engine.evaluate_tool_use("Bash", {"command": "git push --force origin main"})
-        assert d.outcome == Outcome.REQUIRE_APPROVAL
-        assert "force_push_main" in d.matching_rule_ids
-        assert "force_push_any" not in d.matching_rule_ids
-
-    # Finding #2: legacy extra_policies with annotations rejected.
-    def test_legacy_extra_policies_with_tier_annotation_rejected(self):
-        with pytest.raises(ValueError, match="already declares"):
-            PolicyEngine(
-                task_type="new_task",
-                repo="owner/repo",
-                extra_policies=['@tier("soft") forbid (principal, action, resource);'],
-            )
-
-    def test_legacy_extra_policies_with_rule_id_annotation_rejected(self):
-        with pytest.raises(ValueError, match="already declares"):
-            PolicyEngine(
-                task_type="new_task",
-                repo="owner/repo",
-                extra_policies=['@rule_id("foo") forbid (principal, action, resource);'],
-            )
 
     # Finding #6: scope whitespace normalization + empty-value rejection.
     def test_allowlist_strips_whitespace(self):
@@ -1021,11 +1249,7 @@ class TestReviewRegressions:
             'when { context.command like "*foo*" };'
         )
         with pytest.raises(ValueError, match="missing @tier"):
-            PolicyEngine(
-                task_type="new_task",
-                repo="owner/repo",
-                blueprint_soft_policies=bad,
-            )
+            _validate_tier(_parse_policy_annotations(bad), "soft", "soft_deny")
 
 
 # ---------------------------------------------------------------------------

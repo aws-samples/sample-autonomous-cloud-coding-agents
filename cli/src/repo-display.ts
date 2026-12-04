@@ -26,7 +26,8 @@ import {
 import type { GithubTokenSecretSource } from './github-token';
 import { geoPrefixOf } from './model-id';
 import { redactSecretArn } from './operator-context';
-import { RepoConfigRow } from './repo-lookup';
+import { RepoCliChange, RepoConfigRow } from './repo-lookup';
+import { REPO_SETTINGS } from './repo-settings';
 
 export type FieldSource = 'blueprint' | 'platform';
 
@@ -57,7 +58,8 @@ export const PLATFORM_REPO_DEFAULTS = {
    * healthy stack while every task fails at turn 0 with AccessDenied.
    */
   model_id: 'global.anthropic.claude-opus-5-5',
-  max_turns: 200,
+  /** ``DEFAULT_MAX_TURNS`` of ``cdk/src/handlers/shared/validation.ts``; a test holds the two equal. */
+  max_turns: 100,
   /** ``DEFAULT_MEMORY_TOKEN_BUDGET`` of ``cdk/src/handlers/shared/memory.ts``; a test holds the two equal. */
   memory_token_budget: 2_000,
   poll_interval_ms: 30_000,
@@ -85,6 +87,8 @@ export interface RepoConfigDisplay {
   readonly status: RepoConfigRow['status'];
   readonly onboarded_at?: string;
   readonly updated_at?: string;
+  /** The last change made with `repo onboard` or `repo offboard`, as the row holds it. A Blueprint's deploy records none. */
+  readonly last_cli_change?: RepoCliChange;
   readonly compute_deployment: ComputeDeploymentStatus;
   readonly compute_available: boolean;
   readonly configuration_error?: string;
@@ -142,11 +146,7 @@ export function formatRepoConfigForDisplay(
   fieldSources.github_token_secret_arn = usesBlueprintToken ? 'blueprint' : 'platform';
 
   const blueprintOverrides: Record<string, unknown> = {};
-  for (const key of [
-    'compute_type', 'runtime_arn', 'model_id', 'max_turns', 'max_budget_usd', 'memory_token_budget',
-    'poll_interval_ms', 'approval_gate_cap', 'system_prompt_overrides',
-    'egress_allowlist', 'cedar_policies', 'github_token_secret_arn',
-  ] as const) {
+  for (const key of [...Object.keys(REPO_SETTINGS), 'egress_allowlist'] as (keyof RepoConfigRow)[]) {
     const value = config[key];
     if (value !== undefined && value !== null && !(Array.isArray(value) && value.length === 0)) {
       // `repo show` (text and JSON) must never echo a raw secret ARN — redact
@@ -164,6 +164,7 @@ export function formatRepoConfigForDisplay(
     status: config.status,
     onboarded_at: config.onboarded_at,
     updated_at: config.updated_at,
+    last_cli_change: config.last_cli_change,
     compute_deployment: describeComputeDeployment(platform.deployment),
     compute_available: compute.compute_available,
     configuration_error: compute.configuration_error,
@@ -196,12 +197,22 @@ function formatSourcedValue(value: string, source: FieldSource): string {
   return `(platform default) ${value}`;
 }
 
+/** When, by whom and with which command the CLI last changed the row, and the settings that command set and unset. */
+function formatCliChange(change: RepoCliChange): string {
+  const settings = [
+    ...(change.set.length > 0 ? [`set ${change.set.join(', ')}`] : []),
+    ...(change.unset.length > 0 ? [`unset ${change.unset.join(', ')}`] : []),
+  ].join('; ');
+  return `${change.at} by ${change.by} (repo ${change.offboard ? 'offboard' : 'onboard'}${settings && `: ${settings}`})`;
+}
+
 /** Text lines for ``repo show`` — omits unset optional customization fields. */
 export function buildRepoShowLines(display: RepoConfigDisplay): RepoShowLine[] {
   const lines: RepoShowLine[] = [
     { key: 'status', text: display.status },
     { key: 'onboarded_at', text: display.onboarded_at ?? '-' },
     { key: 'updated_at', text: display.updated_at ?? '-' },
+    ...(display.last_cli_change ? [{ key: 'last_cli_change', text: formatCliChange(display.last_cli_change) }] : []),
     {
       key: 'deployed_compute_types',
       text: display.compute_deployment.compute_types?.join(', ') ?? '(legacy additive deployment)',
@@ -261,25 +272,12 @@ export function buildRepoShowLines(display: RepoConfigDisplay): RepoShowLine[] {
     lines.push({ key: 'configuration_error', text: display.configuration_error });
   }
 
-  if (typeof display.blueprint_overrides.system_prompt_overrides === 'string') {
-    lines.push({
-      key: 'system_prompt_overrides',
-      text: `${display.blueprint_overrides.system_prompt_overrides} (per-blueprint override)`,
-    });
-  }
-  const egress = display.blueprint_overrides.egress_allowlist;
-  if (Array.isArray(egress) && egress.length > 0) {
-    lines.push({
-      key: 'egress_allowlist',
-      text: `${egress.join(', ')} (per-blueprint override)`,
-    });
-  }
-  const cedar = display.blueprint_overrides.cedar_policies;
-  if (Array.isArray(cedar) && cedar.length > 0) {
-    lines.push({
-      key: 'cedar_policies',
-      text: `${cedar.length} policy/policies (per-blueprint override)`,
-    });
+  // The other settings have no platform default: each gets a line only when the row holds it.
+  for (const [key, value] of Object.entries(display.blueprint_overrides)) {
+    if (key === 'github_token_secret_arn' || lines.some((line) => line.key === key)) continue;
+    const text = !Array.isArray(value) ? String(value)
+      : key === 'cedar_policies' ? `${value.length} policy/policies` : value.join(', ');
+    lines.push({ key, text: `${text} (per-blueprint override)` });
   }
 
   lines.push({

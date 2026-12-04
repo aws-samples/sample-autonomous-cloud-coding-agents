@@ -25,6 +25,14 @@ import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import { LinearIntegration } from '../../src/constructs/linear-integration';
 
+/** The repo table, the budget table and the guardrail that every LinearIntegration takes. The tables are outside the stack. */
+const admissionInputs = (stack: Stack) => ({
+  repoTable: dynamodb.Table.fromTableName(stack, 'RepoTable', 'Repos'),
+  budgetTable: dynamodb.Table.fromTableName(stack, 'BudgetTable', 'Budgets'),
+  guardrailId: 'gr-abc123',
+  guardrailVersion: '1',
+});
+
 describe('LinearIntegration construct', () => {
   let template: Template;
 
@@ -43,8 +51,10 @@ describe('LinearIntegration construct', () => {
     });
 
     new LinearIntegration(stack, 'LinearIntegration', {
+      ...admissionInputs(stack),
       api,
       userPool,
+      linkAuthorizer: new apigw.CognitoUserPoolsAuthorizer(stack, 'TestAuthorizer', { cognitoUserPools: [userPool] }),
       taskTable,
       taskEventsTable,
     });
@@ -56,6 +66,20 @@ describe('LinearIntegration construct', () => {
     // TaskTable + TaskEventsTable + LinearProjectMapping + LinearUserMapping
     // + LinearWorkspaceRegistry + LinearWebhookDedup = 6
     template.resourceCountIs('AWS::DynamoDB::Table', 6);
+  });
+
+  // The logical IDs of a deployed stack: under another ID or key the table is replaced and its rows are lost.
+  test.each<[string, string, string | undefined, string[]]>([
+    ['LinearIntegrationProjectMappingTableF152E008', 'linear_project_id', undefined, []],
+    ['LinearIntegrationUserMappingTable0DA89F6E', 'linear_identity', 'ttl', ['PlatformUserIndex']],
+    ['LinearIntegrationWorkspaceRegistryTableC954A5BC', 'linear_workspace_id', undefined, []],
+    ['LinearIntegrationWebhookDedupTable1162175A', 'dedup_key', 'ttl', []],
+  ])('table %s: partition key %s, TTL attribute %s, indexes %j, DeletionPolicy Delete', (logicalId, partitionKey, ttlAttribute, indexNames) => {
+    const table = template.toJSON().Resources[logicalId];
+    expect(table).toMatchObject({ Type: 'AWS::DynamoDB::Table', DeletionPolicy: 'Delete' });
+    expect(table.Properties.KeySchema).toEqual([{ AttributeName: partitionKey, KeyType: 'HASH' }]);
+    expect(table.Properties.TimeToLiveSpecification?.AttributeName).toBe(ttlAttribute);
+    expect((table.Properties.GlobalSecondaryIndexes ?? []).map((index: { IndexName: string }) => index.IndexName)).toEqual(indexNames);
   });
 
   test('workspace registry table is keyed on linear_workspace_id', () => {
@@ -95,6 +119,22 @@ describe('LinearIntegration construct', () => {
     );
     expect(onSlug).toHaveLength(1);
     expect((onSlug[0].Properties as { AuthorizationType?: string }).AuthorizationType).toBe('COGNITO_USER_POOLS');
+  });
+
+  test.each([
+    ['POST', 'link'],
+    ['DELETE', '{slug}'],
+  ])('%s on %s is behind the authorizer handed to the construct, the only one in the stack', (httpMethod, pathPart) => {
+    const authorizers = Object.keys(template.findResources('AWS::ApiGateway::Authorizer'));
+    expect(authorizers).toEqual([expect.stringMatching(/^TestAuthorizer/)]);
+    const resources = Object.keys(template.findResources('AWS::ApiGateway::Resource', { Properties: { PathPart: pathPart } }));
+    expect(resources).toHaveLength(1);
+    template.hasResourceProperties('AWS::ApiGateway::Method', {
+      HttpMethod: httpMethod,
+      ResourceId: { Ref: resources[0] },
+      AuthorizationType: 'COGNITO_USER_POOLS',
+      AuthorizerId: { Ref: authorizers[0] },
+    });
   });
 
   // Locate the RemoveWorkspaceFn INDEPENDENTLY of any IAM policy: it is the
@@ -263,8 +303,10 @@ describe('LinearIntegration construct — seed-time root release throttle', () =
       })
       : undefined;
     new LinearIntegration(stack, 'LinearIntegration', {
+      ...admissionInputs(stack),
       api,
       userPool,
+      linkAuthorizer: new apigw.CognitoUserPoolsAuthorizer(stack, 'TestAuthorizer', { cognitoUserPools: [userPool] }),
       taskTable,
       taskEventsTable,
       orchestrationTable,
@@ -322,8 +364,10 @@ describe('LinearIntegration construct — attachmentsBucket wiring', () => {
     const attachmentsBucket = new s3.Bucket(stack, 'AttachmentsBucket');
 
     new LinearIntegration(stack, 'LinearIntegration', {
+      ...admissionInputs(stack),
       api,
       userPool,
+      linkAuthorizer: new apigw.CognitoUserPoolsAuthorizer(stack, 'TestAuthorizer', { cognitoUserPools: [userPool] }),
       taskTable,
       taskEventsTable,
       attachmentsBucket,
@@ -343,21 +387,17 @@ describe('LinearIntegration construct — attachmentsBucket wiring', () => {
     });
   });
 
-  test('processor role can PutObject and DeleteObject on the attachments bucket', () => {
-    template.hasResourceProperties('AWS::IAM::Policy', {
-      PolicyDocument: {
-        Statement: Match.arrayWith([
-          Match.objectLike({
-            Action: Match.arrayWith(['s3:PutObject']),
-            Effect: 'Allow',
-          }),
-          Match.objectLike({
-            Action: 's3:DeleteObject*',
-            Effect: 'Allow',
-          }),
-        ]),
-      },
-    });
+  test('the webhook processor may put and delete attachment objects and holds no other S3 access', () => {
+    const statements = Object.entries(template.findResources('AWS::IAM::Policy'))
+      .filter(([logicalId]) => logicalId.startsWith('LinearIntegrationWebhookProcessorFn'))
+      .flatMap(([, policy]) => policy.Properties.PolicyDocument.Statement as Array<{ Action: string | string[]; Resource: unknown }>);
+    const onTheBucket = statements.filter(statement => JSON.stringify(statement.Resource).includes('AttachmentsBucket'));
+    expect(onTheBucket).toEqual([{
+      Action: ['s3:PutObject', 's3:DeleteObject'],
+      Effect: 'Allow',
+      Resource: { 'Fn::Join': ['', [{ 'Fn::GetAtt': [expect.stringMatching(/^AttachmentsBucket/), 'Arn'] }, '/attachments/*']] },
+    }]);
+    expect(statements.flatMap(statement => statement.Action).filter(action => action.startsWith('s3:'))).toEqual(['s3:PutObject', 's3:DeleteObject']);
   });
 });
 
@@ -379,7 +419,8 @@ describe('revoked-authorization recording (#812)', () => {
       partitionKey: { name: 'task_id', type: dynamodb.AttributeType.STRING },
       sortKey: { name: 'event_id', type: dynamodb.AttributeType.STRING },
     });
-    new LinearIntegration(stack, 'LinearIntegration', { api, userPool, taskTable, taskEventsTable });
+    const linkAuthorizer = new apigw.CognitoUserPoolsAuthorizer(stack, 'TestAuthorizer', { cognitoUserPools: [userPool] });
+    new LinearIntegration(stack, 'LinearIntegration', { ...admissionInputs(stack), api, userPool, linkAuthorizer, taskTable, taskEventsTable });
     const template = Template.fromStack(stack);
 
     const processorPolicy = Object.values(template.findResources('AWS::IAM::Policy')).find((p) =>
@@ -419,9 +460,12 @@ describe('LinearIntegration construct — agent sessions (ADR-018 Phase 2)', () 
       partitionKey: { name: 'task_id', type: dynamodb.AttributeType.STRING },
       sortKey: { name: 'nudge_id', type: dynamodb.AttributeType.STRING },
     });
+    const userPool = new cognito.UserPool(stack, 'TestUserPool');
     new LinearIntegration(stack, 'LinearIntegration', {
+      ...admissionInputs(stack),
       api: new apigw.RestApi(stack, 'TestApi'),
-      userPool: new cognito.UserPool(stack, 'TestUserPool'),
+      userPool,
+      linkAuthorizer: new apigw.CognitoUserPoolsAuthorizer(stack, 'TestAuthorizer', { cognitoUserPools: [userPool] }),
       taskTable,
       taskEventsTable,
       ...(agentSessions && {

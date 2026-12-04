@@ -17,9 +17,9 @@
  *  SOFTWARE.
  */
 
-// `add-workspace`, `invite-user`, `update-webhook-secret` and `list-projects` on a stack whose
-// registry already holds a workspace, driven through `parseAsync` with the OAuth flow, Linear
-// and AWS replaced by doubles.
+// `add-workspace`, `invite-user`, `update-webhook-secret` and `list-projects`, and one case of
+// `setup`, on a stack whose registry already holds a workspace, driven through `parseAsync` with
+// the OAuth flow, Linear and AWS replaced by doubles.
 //
 // The commands find a workspace by scanning the registry. DynamoDB applies a Scan's `Limit`
 // to the rows it reads, before the filter, and the registry double below answers the same
@@ -390,6 +390,36 @@ describe('linear commands on a registry that already holds a workspace', () => {
     });
   });
 
+  describe('a team query that Linear refuses', () => {
+    test.each([
+      ['setup', ['setup', 'beta', '--client-id', 'cid', '--no-browser']],
+      ['add-workspace', ['add-workspace', 'beta', '--no-browser']],
+    ])('`%s` records the workspace without team keys and says what they are for', async (_command, argv) => {
+      linear.teams = { errors: [{ message: 'Authentication required' }] };
+      // Of the two, only `setup` reads the stack-wide signing secret, which the stack names in an output.
+      cfnSend.mockResolvedValue({
+        Stacks: [{
+          Outputs: [
+            { OutputKey: 'LinearWorkspaceRegistryTableName', OutputValue: 'registry-table' },
+            { OutputKey: 'LinearUserMappingTableName', OutputValue: 'user-mapping-table' },
+            { OutputKey: 'LinearWebhookSecretArn', OutputValue: 'arn:stack-wide' },
+          ],
+        }],
+      });
+      secrets['stack-wide'] = 'lin_wh_alpha';
+
+      const printed = await run(...argv);
+
+      const [row] = puts('registry-table');
+      expect(row).toMatchObject({ workspace_slug: 'beta', status: 'active' });
+      expect(row).not.toHaveProperty('team_keys');
+      expect(printed).toContain(
+        '  ⚠ Could not read this workspace\'s Linear team keys; the registry row is written '
+        + 'without them (they only help tell apart two rows that share a slug).',
+      );
+    });
+  });
+
   describe('invite-user', () => {
     beforeEach(() => {
       registry = [workspaceRow('alpha'), workspaceRow('beta')];
@@ -416,6 +446,30 @@ describe('linear commands on a registry that already holds a workspace', () => {
       expect(invite.ttl).toBeGreaterThanOrEqual(before + day);
       expect(invite.ttl).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + day);
       expect(printed).toContain(`      bgagent linear link ${String(invite.linear_identity).slice('pending#'.length)}`);
+      // Written only where no invite is stored under the code.
+      expect(ddbSend.mock.calls.map(([cmd]) => cmd).find((cmd) => cmd instanceof PutCommand)?.input.ConditionExpression)
+        .toBe('attribute_not_exists(linear_identity)');
+    });
+
+    test.each([
+      [
+        'an invite is already stored under the code it drew, and asks to be run again',
+        { name: 'ConditionalCheckFailedException', message: 'The conditional request failed' },
+        'No invite was created: the code that was drawn is already held by another invite. Run the command again to draw a new code.',
+      ],
+      ['the write fails for another reason, which it reports as it is', { name: 'ThrottlingException', message: 'Rate exceeded' }, 'Rate exceeded'],
+    ])('prints no invite when %s', async (_why, failure, reported) => {
+      ddbSend.mockImplementation(async (cmd: unknown) => {
+        if (cmd instanceof PutCommand) throw Object.assign(new Error(failure.message), { name: failure.name });
+        return cmd instanceof ScanCommand ? scanRegistry(registry, cmd.input) : {};
+      });
+      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      try {
+        await expect(makeLinearCommand().parseAsync(['node', 'bgagent', 'invite-user', 'beta'])).rejects.toThrow(reported);
+        expect(logSpy.mock.calls.flat().join('\n')).not.toMatch(/Invite created|bgagent linear link/);
+      } finally {
+        logSpy.mockRestore();
+      }
     });
 
     test('still refuses a workspace that was removed, and sends it to `setup`', async () => {

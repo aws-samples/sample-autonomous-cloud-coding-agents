@@ -23,6 +23,21 @@ import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import { TaskApi, type TaskApiProps } from '../../src/constructs/task-api';
 
+/** The repo table, the budget table and the guardrail that every TaskApi takes. */
+function admissionInputs(stack: Stack): Pick<TaskApiProps, 'repoTable' | 'budgetTable' | 'guardrailId' | 'guardrailVersion'> {
+  return {
+    repoTable: new dynamodb.Table(stack, 'RepoTable', {
+      partitionKey: { name: 'repo', type: dynamodb.AttributeType.STRING },
+    }),
+    budgetTable: new dynamodb.Table(stack, 'BudgetTable', {
+      partitionKey: { name: 'scope_key', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'period', type: dynamodb.AttributeType.STRING },
+    }),
+    guardrailId: 'gr-abc123',
+    guardrailVersion: '1',
+  };
+}
+
 function createStack(overrides?: Partial<TaskApiProps>, withUploads = false): { stack: Stack; template: Template } {
   const app = new App();
   const stack = new Stack(app, 'TestStack');
@@ -37,6 +52,7 @@ function createStack(overrides?: Partial<TaskApiProps>, withUploads = false): { 
   });
 
   new TaskApi(stack, 'TaskApi', {
+    ...admissionInputs(stack),
     taskTable,
     taskEventsTable,
     ...(withUploads && {
@@ -52,7 +68,7 @@ function createStack(overrides?: Partial<TaskApiProps>, withUploads = false): { 
   return { stack, template };
 }
 
-function createStackWithWebhooks(overrides?: Partial<TaskApiProps>): { stack: Stack; template: Template } {
+function createStackWithWebhooks(overrides?: Partial<TaskApiProps>, withAttachments = false): { stack: Stack; template: Template } {
   const app = new App();
   const stack = new Stack(app, 'TestStack');
 
@@ -70,36 +86,16 @@ function createStackWithWebhooks(overrides?: Partial<TaskApiProps>): { stack: St
   });
 
   new TaskApi(stack, 'TaskApi', {
+    ...admissionInputs(stack),
     taskTable,
     taskEventsTable,
     webhookTable,
+    ...(withAttachments && { attachmentsBucket: new s3.Bucket(stack, 'AttachmentsBucket') }),
     ...overrides,
   });
 
   const template = Template.fromStack(stack);
   return { stack, template };
-}
-
-function createStackWithBudget(): { stack: Stack; template: Template } {
-  const app = new App();
-  const stack = new Stack(app, 'TestStack');
-  const taskTable = new dynamodb.Table(stack, 'TaskTable', {
-    partitionKey: { name: 'task_id', type: dynamodb.AttributeType.STRING },
-  });
-  const taskEventsTable = new dynamodb.Table(stack, 'TaskEventsTable', {
-    partitionKey: { name: 'task_id', type: dynamodb.AttributeType.STRING },
-    sortKey: { name: 'event_id', type: dynamodb.AttributeType.STRING },
-  });
-  const budgetTable = new dynamodb.Table(stack, 'BudgetTable', {
-    partitionKey: { name: 'scope_key', type: dynamodb.AttributeType.STRING },
-    sortKey: { name: 'period', type: dynamodb.AttributeType.STRING },
-  });
-  new TaskApi(stack, 'TaskApi', {
-    taskTable,
-    taskEventsTable,
-    budgetTable,
-  });
-  return { stack, template: Template.fromStack(stack) };
 }
 
 // Presigned-upload flow: the attachments bucket and the user-concurrency table
@@ -118,6 +114,7 @@ function createStackWithAttachments(overrides?: Partial<TaskApiProps>): { stack:
     partitionKey: { name: 'user_id', type: dynamodb.AttributeType.STRING },
   });
   new TaskApi(stack, 'TaskApi', {
+    ...admissionInputs(stack),
     taskTable,
     taskEventsTable,
     attachmentsBucket: new s3.Bucket(stack, 'AttachmentsBucket'),
@@ -148,6 +145,7 @@ function createStackWithWebhooksAndApiKeys(): { stack: Stack; template: Template
   });
 
   new TaskApi(stack, 'TaskApi', {
+    ...admissionInputs(stack),
     taskTable,
     taskEventsTable,
     webhookTable,
@@ -160,12 +158,10 @@ function createStackWithWebhooksAndApiKeys(): { stack: Stack; template: Template
 
 describe('TaskApi construct', () => {
   let baseTemplate: Template;
-  let budgetTemplate: Template;
   let webhookTemplate: Template;
 
   beforeAll(() => {
     baseTemplate = createStack().template;
-    budgetTemplate = createStackWithBudget().template;
     webhookTemplate = createStackWithWebhooks().template;
   });
 
@@ -222,8 +218,7 @@ describe('TaskApi construct', () => {
   });
 
   test('personal budget view reuses ListTasksFn with budget-table read access', () => {
-    budgetTemplate.resourceCountIs('AWS::Lambda::Function', 6);
-    const functions = budgetTemplate.findResources('AWS::Lambda::Function');
+    const functions = baseTemplate.findResources('AWS::Lambda::Function');
     const listTasksFn = Object.entries(functions)
       .find(([id]) => id.startsWith('TaskApiListTasksFn'));
     expect(listTasksFn).toBeDefined();
@@ -231,7 +226,7 @@ describe('TaskApi construct', () => {
       Ref: expect.stringMatching(/^BudgetTable/),
     });
 
-    const policies = budgetTemplate.findResources('AWS::IAM::Policy');
+    const policies = baseTemplate.findResources('AWS::IAM::Policy');
     const listTasksPolicy = Object.entries(policies)
       .find(([id]) => id.startsWith('TaskApiListTasksFnServiceRoleDefaultPolicy'));
     expect(listTasksPolicy).toBeDefined();
@@ -512,26 +507,8 @@ describe('TaskApi construct', () => {
     });
   });
 
-  test('createTask Lambda has REPO_TABLE_NAME when repoTable is provided', () => {
-    const app = new App();
-    const stack = new Stack(app, 'RepoStack');
-    const taskTable = new dynamodb.Table(stack, 'TaskTable', {
-      partitionKey: { name: 'task_id', type: dynamodb.AttributeType.STRING },
-    });
-    const taskEventsTable = new dynamodb.Table(stack, 'TaskEventsTable', {
-      partitionKey: { name: 'task_id', type: dynamodb.AttributeType.STRING },
-      sortKey: { name: 'event_id', type: dynamodb.AttributeType.STRING },
-    });
-    const repoTable = new dynamodb.Table(stack, 'RepoTable', {
-      partitionKey: { name: 'repo', type: dynamodb.AttributeType.STRING },
-    });
-    new TaskApi(stack, 'TaskApi', {
-      taskTable,
-      taskEventsTable,
-      repoTable,
-    });
-    const template = Template.fromStack(stack);
-    template.hasResourceProperties('AWS::Lambda::Function', {
+  test('createTask Lambda has REPO_TABLE_NAME', () => {
+    baseTemplate.hasResourceProperties('AWS::Lambda::Function', {
       Environment: {
         Variables: Match.objectLike({
           REPO_TABLE_NAME: Match.anyValue(),
@@ -540,12 +517,8 @@ describe('TaskApi construct', () => {
     });
   });
 
-  test('createTask Lambda has guardrail env vars when provided', () => {
-    const { template } = createStack({
-      guardrailId: 'gr-abc123',
-      guardrailVersion: '1',
-    });
-    template.hasResourceProperties('AWS::Lambda::Function', {
+  test('createTask Lambda has guardrail env vars', () => {
+    baseTemplate.hasResourceProperties('AWS::Lambda::Function', {
       Environment: {
         Variables: Match.objectLike({
           GUARDRAIL_ID: 'gr-abc123',
@@ -645,9 +618,11 @@ describe('TaskApi construct', () => {
 
 describe('TaskApi construct with webhooks', () => {
   let template: Template;
+  let attachmentsTemplate: Template;
 
   beforeAll(() => {
     template = createStackWithWebhooks().template;
+    attachmentsTemplate = createStackWithWebhooks(undefined, true).template;
   });
 
   test('creates webhook API resources', () => {
@@ -727,6 +702,28 @@ describe('TaskApi construct with webhooks', () => {
       },
     });
   });
+
+  type Statement = { Action: string | string[]; Resource: unknown };
+  /** The S3 statements in the policy of a function's role. */
+  function s3Statements(stackTemplate: Template, functionName: string): Statement[] {
+    const policies = Object.entries(stackTemplate.findResources('AWS::IAM::Policy'))
+      .filter(([id]) => id.startsWith(`TaskApi${functionName}ServiceRoleDefaultPolicy`));
+    expect(policies).toHaveLength(1);
+    return (policies[0][1].Properties.PolicyDocument.Statement as Statement[])
+      .filter(statement => JSON.stringify(statement.Action).includes('"s3:'));
+  }
+
+  test.each(['CreateTaskFn', 'WebhookCreateTaskFn'])('%s may store and delete inline attachments, on the attachment objects of the bucket only', name => {
+    expect(s3Statements(attachmentsTemplate, name)).toEqual([{
+      Action: ['s3:PutObject', 's3:DeleteObject'],
+      Effect: 'Allow',
+      Resource: { 'Fn::Join': ['', [{ 'Fn::GetAtt': [expect.stringMatching(/^AttachmentsBucket/), 'Arn'] }, '/attachments/*']] },
+    }]);
+  });
+
+  test.each(['CreateTaskFn', 'WebhookCreateTaskFn'])('%s gets no S3 grant without an attachments bucket', name => {
+    expect(s3Statements(template, name)).toEqual([]);
+  });
 });
 
 describe('TaskApi construct — confirm-uploads admission cap', () => {
@@ -765,11 +762,10 @@ describe('TaskApi construct — nudge endpoint (Phase 2)', () => {
       sortKey: { name: 'nudge_id', type: dynamodb.AttributeType.STRING },
     });
     new TaskApi(stack, 'TaskApi', {
+      ...admissionInputs(stack),
       taskTable,
       taskEventsTable,
       taskNudgesTable,
-      guardrailId: 'gr-abc',
-      guardrailVersion: '1',
     });
     nudgeTemplate = Template.fromStack(stack);
   });
@@ -813,19 +809,19 @@ describe('TaskApi construct — nudge endpoint (Phase 2)', () => {
     });
   });
 
-  test('nudge Lambda has guardrail env vars when provided', () => {
+  test('nudge Lambda has guardrail env vars', () => {
     nudgeTemplate.hasResourceProperties('AWS::Lambda::Function', {
       Environment: {
         Variables: Match.objectLike({
           NUDGES_TABLE_NAME: Match.anyValue(),
-          GUARDRAIL_ID: 'gr-abc',
+          GUARDRAIL_ID: 'gr-abc123',
           GUARDRAIL_VERSION: '1',
         }),
       },
     });
   });
 
-  test('nudge Lambda has bedrock:ApplyGuardrail permission when guardrail configured', () => {
+  test('nudge Lambda has bedrock:ApplyGuardrail permission', () => {
     nudgeTemplate.hasResourceProperties('AWS::IAM::Policy', {
       PolicyDocument: {
         Statement: Match.arrayWith([
@@ -853,11 +849,10 @@ describe('TaskApi construct — nudge endpoint (Phase 2)', () => {
       sortKey: { name: 'nudge_id', type: dynamodb.AttributeType.STRING },
     });
     new TaskApi(stack, 'TaskApi', {
+      ...admissionInputs(stack),
       taskTable,
       taskEventsTable,
       taskNudgesTable,
-      guardrailId: 'gr-abc',
-      guardrailVersion: '1',
       nudgeRateLimitPerMinute: 25,
     });
     const template = Template.fromStack(stack);
@@ -886,6 +881,7 @@ describe('TaskApi construct — trace endpoint (design §10.1)', () => {
     });
     const traceBucket = new s3.Bucket(stack, 'TraceBucket');
     new TaskApi(stack, 'TaskApi', {
+      ...admissionInputs(stack),
       taskTable,
       taskEventsTable,
       traceArtifactsBucket: traceBucket,
@@ -1010,6 +1006,7 @@ describe('MicroVM approval wake wiring', () => {
       ...(sortKey && { sortKey: { name: sortKey, type: dynamodb.AttributeType.STRING } }),
     });
     new TaskApi(stack, 'Api', {
+      ...admissionInputs(stack),
       taskTable: table('Tasks'),
       taskEventsTable: table('Events', 'event_id'),
       taskApprovalsTable: table('Approvals', 'request_id'),
@@ -1054,5 +1051,96 @@ describe('MicroVM approval wake wiring', () => {
       expect(resource.Properties.Timeout).toBe(15);
       expect(resource.Properties.Environment.Variables.MICROVM_IMAGE_IDENTIFIER).toBeUndefined();
     }
+  });
+});
+
+describe('TaskApi construct — pending approvals', () => {
+  test('GetPendingFn may query the approvals table and update its rate-limit rows there, nothing else', () => {
+    const stack = new Stack(new App(), 'PendingStack');
+    const table = (id: string, sortKey?: string) => new dynamodb.Table(stack, id, {
+      partitionKey: { name: 'task_id', type: dynamodb.AttributeType.STRING },
+      ...(sortKey && { sortKey: { name: sortKey, type: dynamodb.AttributeType.STRING } }),
+    });
+    new TaskApi(stack, 'TaskApi', {
+      ...admissionInputs(stack),
+      taskTable: table('TaskTable'),
+      taskEventsTable: table('TaskEventsTable', 'event_id'),
+      taskApprovalsTable: table('ApprovalsTable', 'request_id'),
+    });
+    const policies = Object.entries(Template.fromStack(stack).findResources('AWS::IAM::Policy'))
+      .filter(([id]) => id.startsWith('TaskApiGetPendingFnServiceRoleDefaultPolicy'));
+    expect(policies).toHaveLength(1);
+    const approvalsTableArn = { 'Fn::GetAtt': [expect.stringMatching(/^ApprovalsTable/), 'Arn'] };
+    expect(policies[0][1].Properties.PolicyDocument.Statement).toEqual([
+      { Action: 'dynamodb:Query', Effect: 'Allow', Resource: [approvalsTableArn, { 'Fn::Join': ['', [approvalsTableArn, '/index/*']] }] },
+      {
+        Action: 'dynamodb:UpdateItem',
+        Condition: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['RATE#*#PENDING'] } },
+        Effect: 'Allow',
+        Resource: approvalsTableArn,
+      },
+    ]);
+  });
+});
+
+describe('TaskApi construct — repo table, budget table and guardrail of each function', () => {
+  type Statement = { Action: string | string[]; Effect: string; Resource: unknown };
+  let template: Template;
+
+  beforeAll(() => {
+    const stack = new Stack(new App(), 'WiringStack');
+    const table = (id: string, partitionKey: string, sortKey?: string) => new dynamodb.Table(stack, id, {
+      partitionKey: { name: partitionKey, type: dynamodb.AttributeType.STRING },
+      ...(sortKey && { sortKey: { name: sortKey, type: dynamodb.AttributeType.STRING } }),
+    });
+    // Webhooks, presigned uploads and nudges together: all four functions that screen input.
+    new TaskApi(stack, 'TaskApi', {
+      ...admissionInputs(stack),
+      taskTable: table('TaskTable', 'task_id'),
+      taskEventsTable: table('TaskEventsTable', 'task_id', 'event_id'),
+      webhookTable: table('WebhookTable', 'webhook_id'),
+      taskNudgesTable: table('TaskNudgesTable', 'task_id', 'nudge_id'),
+      attachmentsBucket: new s3.Bucket(stack, 'AttachmentsBucket'),
+      userConcurrencyTable: table('UserConcurrencyTable', 'user_id'),
+    });
+    template = Template.fromStack(stack);
+  });
+
+  /** Properties of the one resource of a type whose logical id starts with the prefix. */
+  function resourceOf(type: string, idPrefix: string): Record<string, any> {
+    const found = Object.entries(template.findResources(type)).filter(([id]) => id.startsWith(`TaskApi${idPrefix}`));
+    expect(found).toHaveLength(1);
+    return found[0][1].Properties;
+  }
+  const environment = (name: string): Record<string, unknown> => resourceOf('AWS::Lambda::Function', name).Environment.Variables;
+  const statements = (name: string): Statement[] => resourceOf('AWS::IAM::Policy', `${name}ServiceRoleDefaultPolicy`).PolicyDocument.Statement;
+
+  test.each(['CreateTaskFn', 'WebhookCreateTaskFn', 'ConfirmUploadsFn', 'NudgeTaskFn'])('%s gets the guardrail and may apply it', name => {
+    expect(environment(name)).toMatchObject({ GUARDRAIL_ID: 'gr-abc123', GUARDRAIL_VERSION: '1' });
+    const applied = statements(name).filter(statement => statement.Action === 'bedrock:ApplyGuardrail');
+    expect(applied.map(statement => JSON.stringify(statement.Resource))).toEqual([expect.stringContaining(':guardrail/gr-abc123')]);
+    expect(applied.map(statement => statement.Effect)).toEqual(['Allow']);
+  });
+
+  test.each(['CreateTaskFn', 'WebhookCreateTaskFn'])('%s gets the repo table and may read it', name => {
+    expect(environment(name).REPO_TABLE_NAME).toEqual({ Ref: expect.stringMatching(/^RepoTable/) });
+    const read = statements(name).filter(statement => JSON.stringify(statement.Resource).includes('"RepoTable'));
+    expect(read.flatMap(statement => statement.Action)).toEqual(expect.arrayContaining(['dynamodb:GetItem']));
+  });
+
+  test.each(['CreateTaskFn', 'WebhookCreateTaskFn'])('%s gets the budget table and may read it', name => {
+    expect(environment(name).BUDGET_TABLE_NAME).toEqual({ Ref: expect.stringMatching(/^BudgetTable/) });
+    const read = statements(name).filter(statement => JSON.stringify(statement.Resource).includes('"BudgetTable'));
+    expect(read.flatMap(statement => statement.Action)).toEqual(expect.arrayContaining(['dynamodb:GetItem']));
+  });
+
+  // Held by the type check (`mise //cdk:typecheck`), not by jest, which checks no types: once the budget
+  // table can be left out, the directive has no error to expect, and that is an error.
+  test('the budget table cannot be left out', () => {
+    const { budgetTable, ...others } = admissionInputs(new Stack());
+    // @ts-expect-error -- budgetTable is missing
+    const withoutBudgetTable: ReturnType<typeof admissionInputs> = others;
+
+    expect(Object.keys(withoutBudgetTable)).toEqual(['repoTable', 'guardrailId', 'guardrailVersion']);
   });
 });

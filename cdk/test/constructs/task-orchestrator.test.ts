@@ -201,7 +201,6 @@ describe('TaskOrchestrator construct', () => {
           Match.objectLike({
             Action: [
               'bedrock-agentcore:InvokeAgentRuntime',
-              'bedrock-agentcore:InvokeAgentRuntimeForUser',
               'bedrock-agentcore:StopRuntimeSession',
             ],
             Effect: 'Allow',
@@ -213,6 +212,10 @@ describe('TaskOrchestrator construct', () => {
         ]),
       },
     });
+  });
+
+  test('does not grant bedrock-agentcore:InvokeAgentRuntimeForUser', () => {
+    expect(JSON.stringify(baseTemplate.toJSON())).not.toContain('InvokeAgentRuntimeForUser');
   });
 
   test('attaches durable execution managed policy', () => {
@@ -335,7 +338,6 @@ describe('TaskOrchestrator construct', () => {
           Match.objectLike({
             Action: [
               'bedrock-agentcore:InvokeAgentRuntime',
-              'bedrock-agentcore:InvokeAgentRuntimeForUser',
               'bedrock-agentcore:StopRuntimeSession',
             ],
             Effect: 'Allow',

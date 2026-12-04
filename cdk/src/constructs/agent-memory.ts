@@ -92,7 +92,7 @@ export class AgentMemory extends Construct {
   }
 
   /**
-   * Grant read + write access to the memory (for the agent runtime).
+   * Grant read + write access to the memory (for the orchestrator).
    * @param grantee - the principal to grant access to.
    */
   grantReadWrite(grantee: iam.IGrantable): void {

@@ -20,9 +20,12 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { ListUsersCommand } from '@aws-sdk/client-cognito-identity-provider';
+import { QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { resolveCognitoAdminContext } from '../../src/cognito-admin';
 import { decodeBundle, encodeBundle, generateTempPassword, makeAdminCommand } from '../../src/commands/admin';
 import { CliError } from '../../src/errors';
+import { getStackOutputs } from '../../src/stack-outputs';
 import { CliConfig } from '../../src/types';
 
 // Mock the Cognito admin layer so `invite-user` resolves a fixed context and
@@ -36,6 +39,20 @@ jest.mock('../../src/cognito-admin', () => ({
     configureBundle: null,
   }),
   adminInviteUser: jest.fn().mockResolvedValue(undefined),
+}));
+
+// The Cognito client and the DynamoDB client share one `send`, so that a test reads the
+// order of all AWS calls of a command from it.
+const send = jest.fn();
+
+jest.mock('@aws-sdk/client-cognito-identity-provider', () => ({
+  ...jest.requireActual('@aws-sdk/client-cognito-identity-provider'),
+  CognitoIdentityProviderClient: jest.fn(() => ({ send })),
+}));
+jest.mock('../../src/dynamo-clients', () => ({ documentClient: jest.fn(() => ({ send })) }));
+jest.mock('../../src/stack-outputs', () => ({
+  ...jest.requireActual('../../src/stack-outputs'),
+  getStackOutputs: jest.fn(),
 }));
 
 describe('admin bundle helpers', () => {
@@ -199,5 +216,149 @@ describe('admin invite-user credentials file', () => {
     const bundleLine = lines.find((l) => l.startsWith('bundle:'));
     expect(bundleLine).toBeDefined();
     expect(bundleLine!.indexOf(encodeBundle(bundleConfig))).toBe('temp password:'.length + 1);
+  });
+});
+
+describe('admin revoke-links and delete-user', () => {
+  let consoleSpy: jest.SpiedFunction<typeof console.log>;
+
+  /** Runs `bgagent admin <args>`. A command that does not exist throws, where commander would end the process. */
+  const runAdmin = (...args: string[]): Promise<unknown> =>
+    makeAdminCommand().exitOverride().parseAsync(['node', 'admin', ...args, '--region', 'us-east-1']);
+  /** The names of the AWS commands sent, in order. */
+  const sentCommands = (): string[] => send.mock.calls.map(([command]) => command.constructor.name);
+  /** The user id that each query of a user-mapping table asked for. */
+  const queriedUsers = (): unknown[] => send.mock.calls
+    .filter(([command]) => command instanceof QueryCommand)
+    .map(([command]) => command.input.ExpressionAttributeValues[':user']);
+  /** One Slack link and two Linear links of the user; a Cognito user whose Username is not its sub. */
+  const answer = async (command: unknown): Promise<unknown> => {
+    if (command instanceof ListUsersCommand) {
+      return { Users: [{ Username: 'username-1', Attributes: [{ Name: 'sub', Value: 'sub-1' }] }] };
+    }
+    if (command instanceof QueryCommand) {
+      return {
+        Items: command.input.TableName === 'slack-users'
+          ? [{ slack_identity: 'T1#U1' }]
+          : [{ linear_identity: 'ws-1#lin-1' }, { linear_identity: 'ws-2#lin-2' }],
+      };
+    }
+    return {};
+  };
+
+  beforeEach(() => {
+    consoleSpy = jest.spyOn(console, 'log').mockImplementation();
+    send.mockReset();
+    send.mockImplementation(answer);
+    // The pool is the one of the mocked admin context above.
+    jest.mocked(getStackOutputs).mockResolvedValue({
+      UserPoolId: 'us-east-1_abc',
+      SlackUserMappingTableName: 'slack-users',
+      LinearUserMappingTableName: 'linear-users',
+      JiraUserMappingTableName: null,
+    });
+  });
+
+  afterEach(() => {
+    consoleSpy.mockRestore();
+  });
+
+  test('revoke-links resolves an email to the sub of the user, ends the links and prints the count of each surface', async () => {
+    await runAdmin('revoke-links', 'teammate@example.com', '--stack-name', 'my-stack');
+
+    expect(getStackOutputs).toHaveBeenCalledWith('us-east-1', 'my-stack', expect.any(Array));
+    expect(sentCommands()).toEqual([
+      'ListUsersCommand',
+      'QueryCommand', 'UpdateCommand',
+      'QueryCommand', 'UpdateCommand', 'UpdateCommand',
+    ]);
+    expect(queriedUsers()).toEqual(['sub-1', 'sub-1']);
+    expect(consoleSpy.mock.calls).toEqual([
+      ['✓ Ended the account links of sub-1: Slack 1, Linear 2, Jira not deployed'],
+    ]);
+  });
+
+  test('revoke-links takes a value without @ as the user id and asks Cognito nothing', async () => {
+    await runAdmin('revoke-links', 'sub-9');
+
+    expect(getStackOutputs).toHaveBeenCalledWith('us-east-1', 'backgroundagent-dev', expect.any(Array));
+    expect(sentCommands()).toEqual(['QueryCommand', 'UpdateCommand', 'QueryCommand', 'UpdateCommand', 'UpdateCommand']);
+    expect(queriedUsers()).toEqual(['sub-9', 'sub-9']);
+    expect(consoleSpy.mock.calls).toEqual([
+      ['✓ Ended the account links of sub-9: Slack 1, Linear 2, Jira not deployed'],
+    ]);
+  });
+
+  test('delete-user ends the links of the user, then deletes the user', async () => {
+    await runAdmin('delete-user', 'teammate@example.com');
+
+    expect(sentCommands()).toEqual([
+      'ListUsersCommand',
+      'QueryCommand', 'UpdateCommand',
+      'QueryCommand', 'UpdateCommand', 'UpdateCommand',
+      'ListUsersCommand', 'AdminDeleteUserCommand',
+    ]);
+    expect(queriedUsers()).toEqual(['sub-1', 'sub-1']);
+    expect(send.mock.lastCall![0].input).toEqual({ UserPoolId: 'us-east-1_abc', Username: 'username-1' });
+    expect(consoleSpy.mock.calls).toEqual([
+      ['✓ Ended the account links of sub-1: Slack 1, Linear 2, Jira not deployed'],
+      ['✓ Deleted Cognito user teammate@example.com'],
+    ]);
+  });
+
+  test('delete-user leaves the user in place when ending the links fails', async () => {
+    const denied = Object.assign(new Error('not authorized to perform: dynamodb:Query'), { name: 'AccessDeniedException' });
+    send.mockImplementation(async (command: unknown) => {
+      if (command instanceof QueryCommand) throw denied;
+      return answer(command);
+    });
+
+    await expect(runAdmin('delete-user', 'teammate@example.com')).rejects.toBe(denied);
+
+    expect(sentCommands()).toEqual(['ListUsersCommand', 'QueryCommand']);
+    expect(consoleSpy).not.toHaveBeenCalled();
+  });
+
+  test('both commands refuse a stack that deploys another user pool, and change nothing', async () => {
+    jest.mocked(getStackOutputs).mockResolvedValue({
+      UserPoolId: 'us-east-1_other',
+      SlackUserMappingTableName: 'slack-users',
+      LinearUserMappingTableName: 'linear-users',
+      JiraUserMappingTableName: null,
+    });
+
+    for (const args of [['delete-user', 'teammate@example.com'], ['revoke-links', 'sub-9']]) {
+      await expect(runAdmin(...args))
+        .rejects.toThrow("Stack 'backgroundagent-dev' is not the deployment of user pool us-east-1_abc");
+    }
+
+    // Only delete-user's lookup of the user's id: no table was read or written, and no user deleted.
+    expect(sentCommands()).toEqual(['ListUsersCommand']);
+    expect(consoleSpy).not.toHaveBeenCalled();
+  });
+
+  test('prints 0 for a surface on which the user has no link, not "not deployed"', async () => {
+    send.mockImplementation(async (command: unknown) =>
+      (command instanceof QueryCommand && command.input.TableName === 'slack-users' ? { Items: [] } : answer(command)));
+
+    await runAdmin('revoke-links', 'sub-9');
+
+    expect(consoleSpy.mock.calls).toEqual([
+      ['✓ Ended the account links of sub-9: Slack 0, Linear 2, Jira not deployed'],
+    ]);
+  });
+
+  test('both commands stop at an email that is not in the pool, and read no table', async () => {
+    send.mockImplementation(async (command: unknown) =>
+      (command instanceof ListUsersCommand ? { Users: [] } : answer(command)));
+
+    for (const command of ['delete-user', 'revoke-links']) {
+      await expect(runAdmin(command, 'gone@example.com'))
+        .rejects.toThrow('User gone@example.com was not found in pool us-east-1_abc.');
+    }
+
+    expect(sentCommands()).toEqual(['ListUsersCommand', 'ListUsersCommand']);
+    expect(getStackOutputs).not.toHaveBeenCalled();
+    expect(consoleSpy).not.toHaveBeenCalled();
   });
 });

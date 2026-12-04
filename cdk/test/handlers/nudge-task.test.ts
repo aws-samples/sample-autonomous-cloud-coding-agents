@@ -385,6 +385,30 @@ describe('nudge-task handler — guardrail screening', () => {
     const putCalls = mockSend.mock.calls.filter(c => c[0]._type === 'Put');
     expect(putCalls).toHaveLength(0);
   });
+
+  test('returns 503 and stores nothing inside a Lambda function without the guardrail variables', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env, AWS_LAMBDA_FUNCTION_NAME: 'nudge-task', GUARDRAIL_ID: undefined, GUARDRAIL_VERSION: undefined,
+    });
+    try {
+      // The guardrail's id and version are read when the screening module is loaded.
+      let unconfigured!: typeof handler;
+      jest.isolateModules(() => {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports -- a copy of the handler loaded without the guardrail variables
+        unconfigured = require('../../src/handlers/nudge-task').handler;
+      });
+
+      const result = await unconfigured(makeEvent());
+
+      expect(result.statusCode).toBe(503);
+      expect(JSON.parse(result.body).error.code).toBe('SERVICE_UNAVAILABLE');
+      expect(mockBedrockSend).not.toHaveBeenCalled();
+      // The read of the task, then no rate-limit update and no nudge.
+      expect(mockSend.mock.calls.map(([command]) => command._type)).toEqual(['Get']);
+    } finally {
+      env.restore();
+    }
+  });
 });
 
 describe('nudge-task handler — error paths', () => {

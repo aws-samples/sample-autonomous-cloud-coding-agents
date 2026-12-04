@@ -35,7 +35,7 @@ import { Command } from 'commander';
 import { ApiClient } from '../api-client';
 import { cognitoSubFromSession } from '../auth';
 import { loadConfig } from '../config';
-import { CliError } from '../errors';
+import { CliError, unknownOptionByName } from '../errors';
 import { requireDeployedFeature } from '../feature-guard';
 import { formatJson } from '../format';
 import { generateInviteCode } from '../invite-code';
@@ -59,7 +59,7 @@ import {
 import { awaitOauthCallback, CALLBACK_URL, openBrowser, randomState } from '../oauth-callback-server';
 import { promptLine, promptSecret } from '../prompt-secret';
 import { loadActiveRepoConfig } from '../repo-lookup';
-import { findStackOutput } from '../stack-outputs';
+import { findStackOutput, requireStackOutputs } from '../stack-outputs';
 import { makeClient, makeDocClient } from '../ua';
 
 /** Default label that triggers an ABCA task when applied to a Jira issue. */
@@ -474,7 +474,7 @@ export function makeJiraCommand(): Command {
       .option('--region <region>', 'AWS region (defaults to configured region)')
       .option('--stack-name <name>', 'CloudFormation stack name', 'backgroundagent-dev')
       .option('--client-id <id>', 'Atlassian OAuth app Client ID (else prompted)')
-      .option('--client-secret <secret>', 'Atlassian OAuth app Client Secret (else prompted; prefer interactive)')
+      .configureOutput(unknownOptionByName)
       .option('--no-browser', 'Print the authorization URL instead of opening a browser (for SSH/headless)')
       .action(async (opts) => {
         const config = loadConfig();
@@ -482,23 +482,13 @@ export function makeJiraCommand(): Command {
         const stackName = opts.stackName;
 
         // ─── Stack outputs ───────────────────────────────────────────────
-        const [
-          workspaceRegistryTable,
-          webhookSecretArn,
-        ] = await Promise.all([
-          findStackOutput(region, stackName, 'JiraWorkspaceRegistryTableName'),
-          findStackOutput(region, stackName, 'JiraWebhookSecretArn'),
-        ]);
-
-        const missing: string[] = [];
-        if (!workspaceRegistryTable) missing.push('JiraWorkspaceRegistryTableName');
-        if (!webhookSecretArn) missing.push('JiraWebhookSecretArn');
-        if (missing.length > 0) {
-          throw new CliError(
-            `Stack '${stackName}' is missing outputs ${missing.join(', ')}. `
-            + 'Re-deploy with the JiraIntegration CDK changes (mise //cdk:deploy).',
-          );
-        }
+        const {
+          JiraWorkspaceRegistryTableName: workspaceRegistryTable,
+          JiraWebhookSecretArn: webhookSecretArn,
+        } = await requireStackOutputs(region, stackName, [
+          'JiraWorkspaceRegistryTableName',
+          'JiraWebhookSecretArn',
+        ], 'Re-deploy with the JiraIntegration CDK changes (mise //cdk:deploy).');
 
         // ─── Resolve caller identity ─────────────────────────────────────
         const cognitoSub = cognitoSubFromSession();
@@ -514,7 +504,7 @@ export function makeJiraCommand(): Command {
         if (!clientId) {
           throw new CliError('Client ID is required.');
         }
-        const clientSecret = (opts.clientSecret ?? await promptSecret('Atlassian Client Secret: ')).trim();
+        const clientSecret = (await promptSecret('Atlassian Client Secret: ')).trim();
         if (!clientSecret) {
           throw new CliError('Client Secret is required.');
         }
@@ -743,7 +733,7 @@ export function makeJiraCommand(): Command {
       .description('Configure the dedicated Jira Forge app identity for outbound writes')
       .argument('<cloud-id>', 'Atlassian tenant cloudId (UUID)')
       .requiredOption('--proxy-url <url>', 'v2 URL from `forge webtrigger create`')
-      .option('--shared-secret <secret>', 'Forge BGAGENT_PROXY_SECRET (else prompted; prefer interactive)')
+      .configureOutput(unknownOptionByName)
       .option('--region <region>', 'AWS region (defaults to configured region)')
       .option('--stack-name <name>', 'CloudFormation stack name', 'backgroundagent-dev')
       .action(async (cloudId: string, opts) => {
@@ -775,9 +765,7 @@ export function makeJiraCommand(): Command {
           );
         }
 
-        const sharedSecret = (
-          opts.sharedSecret ?? await promptSecret('Forge BGAGENT_PROXY_SECRET: ')
-        ).trim();
+        const sharedSecret = (await promptSecret('Forge BGAGENT_PROXY_SECRET: ')).trim();
         if (sharedSecret.length < JIRA_APP_ACTOR_MIN_SECRET_LENGTH) {
           throw new CliError('Forge proxy shared secret must be at least 32 characters.');
         }
@@ -872,19 +860,13 @@ export function makeJiraCommand(): Command {
         const config = loadConfig();
         const region = opts.region || config.region;
         const stackName = opts.stackName;
-        const [workspaceRegistryTable, webhookSecretArn] = await Promise.all([
-          findStackOutput(region, stackName, 'JiraWorkspaceRegistryTableName'),
-          findStackOutput(region, stackName, 'JiraWebhookSecretArn'),
-        ]);
-        const missing: string[] = [];
-        if (!workspaceRegistryTable) missing.push('JiraWorkspaceRegistryTableName');
-        if (!webhookSecretArn) missing.push('JiraWebhookSecretArn');
-        if (missing.length > 0) {
-          throw new CliError(
-            `Stack '${stackName}' is missing outputs ${missing.join(', ')}. `
-            + 'Re-deploy with the JiraIntegration CDK changes (mise //cdk:deploy).',
-          );
-        }
+        const {
+          JiraWorkspaceRegistryTableName: workspaceRegistryTable,
+          JiraWebhookSecretArn: webhookSecretArn,
+        } = await requireStackOutputs(region, stackName, [
+          'JiraWorkspaceRegistryTableName',
+          'JiraWebhookSecretArn',
+        ], 'Re-deploy with the JiraIntegration CDK changes (mise //cdk:deploy).');
 
         const ddb = makeDocClient({ region });
         const registry = await ddb.send(new GetCommand({
@@ -946,19 +928,13 @@ export function makeJiraCommand(): Command {
         const region = opts.region || config.region;
         const stackName = opts.stackName;
 
-        const [workspaceRegistryTable, userMappingTable] = await Promise.all([
-          findStackOutput(region, stackName, 'JiraWorkspaceRegistryTableName'),
-          findStackOutput(region, stackName, 'JiraUserMappingTableName'),
-        ]);
-        const missing: string[] = [];
-        if (!workspaceRegistryTable) missing.push('JiraWorkspaceRegistryTableName');
-        if (!userMappingTable) missing.push('JiraUserMappingTableName');
-        if (missing.length > 0) {
-          throw new CliError(
-            `Stack '${stackName}' is missing outputs ${missing.join(', ')}. `
-            + 'Re-deploy with the JiraIntegration CDK changes (mise //cdk:deploy).',
-          );
-        }
+        const {
+          JiraWorkspaceRegistryTableName: workspaceRegistryTable,
+          JiraUserMappingTableName: userMappingTable,
+        } = await requireStackOutputs(region, stackName, [
+          'JiraWorkspaceRegistryTableName',
+          'JiraUserMappingTableName',
+        ], 'Re-deploy with the JiraIntegration CDK changes (mise //cdk:deploy).');
 
         const callerCognitoSub = cognitoSubFromSession();
 
