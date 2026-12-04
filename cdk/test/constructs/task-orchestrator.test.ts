@@ -201,6 +201,7 @@ describe('TaskOrchestrator construct', () => {
           Match.objectLike({
             Action: [
               'bedrock-agentcore:InvokeAgentRuntime',
+              'bedrock-agentcore:InvokeAgentRuntimeForUser',
               'bedrock-agentcore:StopRuntimeSession',
             ],
             Effect: 'Allow',
@@ -214,8 +215,16 @@ describe('TaskOrchestrator construct', () => {
     });
   });
 
-  test('does not grant bedrock-agentcore:InvokeAgentRuntimeForUser', () => {
-    expect(JSON.stringify(baseTemplate.toJSON())).not.toContain('InvokeAgentRuntimeForUser');
+  test('grants bedrock-agentcore:InvokeAgentRuntimeForUser on the runtime ARNs only', () => {
+    const statements = Object.values(baseTemplate.findResources('AWS::IAM::Policy'))
+      .flatMap(p => p.Properties.PolicyDocument.Statement as Array<{ Action: string | string[]; Resource: unknown }>)
+      .filter(s => [s.Action].flat().includes('bedrock-agentcore:InvokeAgentRuntimeForUser'));
+    expect(statements.map(s => s.Resource)).toEqual([[
+      'arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/test-runtime',
+      'arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/test-runtime/*',
+    ]]);
+    // No managed policy, inline policy of a role or other resource names it.
+    expect(JSON.stringify(baseTemplate.toJSON()).match(/InvokeAgentRuntimeForUser/g)).toHaveLength(1);
   });
 
   test('attaches durable execution managed policy', () => {
@@ -338,6 +347,7 @@ describe('TaskOrchestrator construct', () => {
           Match.objectLike({
             Action: [
               'bedrock-agentcore:InvokeAgentRuntime',
+              'bedrock-agentcore:InvokeAgentRuntimeForUser',
               'bedrock-agentcore:StopRuntimeSession',
             ],
             Effect: 'Allow',

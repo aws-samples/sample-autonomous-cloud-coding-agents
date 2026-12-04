@@ -57,8 +57,8 @@ describe('AgentCoreComputeStrategy', () => {
       const acHandle = handle as Extract<typeof handle, { strategyType: 'agentcore' }>;
       expect(acHandle.runtimeArn).toBe(defaultRuntimeArn);
       expect(mockSend).toHaveBeenCalledTimes(1);
-      // A call that names a user needs bedrock-agentcore:InvokeAgentRuntimeForUser,
-      // which the orchestrator's role does not hold.
+      // The invoke names no user: the agent reads no workload access token from
+      // the runtime and mints its own where it needs one.
       const invokeInput = mockSend.mock.calls[0][0].input;
       expect(invokeInput).not.toHaveProperty('runtimeUserId');
     });
