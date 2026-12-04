@@ -134,7 +134,7 @@ describe('doctor verdict for a repository record it cannot read', () => {
         {
           ...warning,
           detail: "RepoTable row for 'acme/paused' has unexpected status 'paused' (expected one of active, removed). "
-            + "Skipping it; the API treats this repository as not onboarded. 'bgagent repo offboard acme/paused' marks the record removed.",
+            + "Skipping it; the API treats this repository as not onboarded. 'bgagent repo offboard acme/paused' marks the record removed and removes its per-repo settings.",
         },
         {
           ...warning,

@@ -60,7 +60,7 @@ export interface RepoCliChange {
   /** The settings the command set and those it removed, by column. */
   readonly set: readonly string[];
   readonly unset: readonly string[];
-  /** Present when the command was `repo offboard`, which names no setting. */
+  /** Present when the command was `repo offboard`, which removes every setting and lists none. */
   readonly offboard?: true;
 }
 
@@ -73,8 +73,8 @@ export type RepoSettings = Omit<RepoConfigRow, 'repo' | 'status' | 'onboarded_at
 /**
  * Thrown when a repo is absent from RepoTable (never registered via Blueprint
  * or operator onboard). Distinguished from infrastructure failures (table
- * missing, AccessDenied, throttling) so callers can safely treat only this as
- * "start from scratch" — see {@link onboardRepo}.
+ * missing, AccessDenied, throttling), which a caller must not read as a
+ * repository without a record.
  */
 export class RepoNotOnboardedError extends CliError {
   readonly repo: string;
@@ -180,7 +180,7 @@ export async function listRepoConfigs(
         onSkipped(
           `${err.message} Skipping it; the API treats this repository as not onboarded. `
           + (REPO_PATTERN.test(String(item.repo))
-            ? `'bgagent repo offboard ${item.repo}' marks the record removed.`
+            ? `'bgagent repo offboard ${item.repo}' marks the record removed and removes its per-repo settings.`
             : `Its key is not of the form owner/repo, so no bgagent command takes it: delete the item from table '${tableName}'.`),
         );
       }

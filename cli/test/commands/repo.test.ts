@@ -106,7 +106,7 @@ describe('listRepoConfigs', () => {
       ]);
       expect(warnSpy.mock.calls).toEqual([[
         "⚠ RepoTable row for 'acme/no-status' has unexpected status 'undefined' (expected one of active, removed). "
-        + "Skipping it; the API treats this repository as not onboarded. 'bgagent repo offboard acme/no-status' marks the record removed.",
+        + "Skipping it; the API treats this repository as not onboarded. 'bgagent repo offboard acme/no-status' marks the record removed and removes its per-repo settings.",
       ]]);
     } finally {
       warnSpy.mockRestore();

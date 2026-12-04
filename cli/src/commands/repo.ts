@@ -184,14 +184,15 @@ export function makeRepoCommand(): Command {
     onboard
       .option(
         '--unset <column>',
-        `Remove a per-repo setting so that the platform default applies again: ${columns.join(', ')}. Repeatable`,
+        `Remove a per-repo setting so that the platform default applies again: ${columns.join(', ')}. Repeatable. `
+        + 'Removing stored cedar_policies or cedar_policy_modules needs --allow-drop.',
         collect,
         [] as readonly string[],
       )
       .option(
         '--allow-drop',
-        'Let --cedar-policy-file and --cedar-policy-module drop the stored entries that are not among those given. '
-        + 'Without it such a command stops and lists them.',
+        'Let --cedar-policy-file and --cedar-policy-module drop the stored entries that are not among those given, '
+        + 'and --unset remove stored cedar_policies and cedar_policy_modules. Without it such a command stops and lists them.',
       )
       .option('--output <format>', 'Output format: text or json', 'text')
       .action(async (repoId: string, opts) => {
@@ -316,7 +317,7 @@ export function makeRepoCommand(): Command {
 
   repo.addCommand(
     new Command('offboard')
-      .description('Soft-delete a repository (status=removed + TTL; operator path)')
+      .description('Soft-delete a repository (status=removed + TTL, per-repo settings removed; operator path)')
       .argument('<owner/repo>', 'Repository identifier')
       .option('--region <region>', 'AWS region (defaults to configured region or AWS_REGION)')
       .option('--stack-name <name>', 'CloudFormation stack name', DEFAULT_STACK_NAME)
@@ -333,6 +334,7 @@ export function makeRepoCommand(): Command {
 
         const config = await offboardRepo(region, tableName, repoId);
         const notes = [
+          'The per-repo settings of this repository are removed: when it is onboarded again, it starts from the settings of that command or Blueprint.',
           'If a Blueprint declares this repository, the next CDK deploy activates it again, and it then stays active.',
           'To stop it for good, remove its Blueprint.',
         ];

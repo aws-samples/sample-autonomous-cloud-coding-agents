@@ -18,12 +18,15 @@
  */
 
 import { GetCallerIdentityCommand, STSClient } from '@aws-sdk/client-sts';
-import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { CliError } from '../../src/errors';
 import { RepoNotOnboardedError } from '../../src/repo-lookup';
 import { onboardRepo, offboardRepo, REMOVED_REPO_TTL_DAYS } from '../../src/repo-onboard';
+import { REPO_SETTINGS } from '../../src/repo-settings';
 
+/** The writes, and apart from them the read of the row that `onboardRepo` makes first: a test counts the writes alone. */
 const ddbSend = jest.fn();
+const ddbRead = jest.fn();
 const stsSend = jest.fn();
 
 jest.mock('@aws-sdk/client-sts', () => ({
@@ -36,20 +39,8 @@ jest.mock('@aws-sdk/lib-dynamodb', () => {
   return {
     ...actual,
     DynamoDBDocumentClient: {
-      from: jest.fn(() => ({ send: ddbSend })),
+      from: jest.fn(() => ({ send: (command: unknown) => (command instanceof actual.GetCommand ? ddbRead : ddbSend)(command) })),
     },
-  };
-});
-
-jest.mock('../../src/repo-lookup', () => {
-  const actual = jest.requireActual('../../src/repo-lookup');
-  return {
-    ...actual,
-    loadRepoConfig: jest.fn(async () => ({
-      repo: 'acme/a',
-      status: 'active',
-      onboarded_at: '2026-01-01T00:00:00Z',
-    })),
   };
 });
 
@@ -59,11 +50,11 @@ const BASE_SET = 'SET #status = :active, #updated_at = :now, #onboarded_at = if_
 const BASE_NAMES = { '#status': 'status', '#updated_at': 'updated_at', '#onboarded_at': 'onboarded_at', '#last_cli_change': 'last_cli_change', '#ttl': 'ttl' };
 const BASE_VALUES = { ':active': 'active', ':now': expect.any(String), ':last_cli_change': expect.any(Object) };
 
-/** DynamoDB refuses a placeholder that is used and not declared, and one that is declared and not used. */
+/** DynamoDB refuses a placeholder that is used and not declared, and one that is declared and not used, in either expression. */
 function expectDeclaredPlaceholders(command: unknown): void {
   expect(command).toBeInstanceOf(UpdateCommand);
-  const { UpdateExpression, ExpressionAttributeNames, ExpressionAttributeValues } = (command as UpdateCommand).input;
-  const used = (placeholder: RegExp) => [...new Set(UpdateExpression?.match(placeholder))].sort();
+  const { UpdateExpression, ConditionExpression, ExpressionAttributeNames, ExpressionAttributeValues } = (command as UpdateCommand).input;
+  const used = (placeholder: RegExp) => [...new Set([UpdateExpression, ConditionExpression].join(' ').match(placeholder))].sort();
   expect(used(/#\w+/g)).toEqual(Object.keys(ExpressionAttributeNames ?? {}).sort());
   expect(used(/:\w+/g)).toEqual(Object.keys(ExpressionAttributeValues ?? {}).sort());
 }
@@ -72,6 +63,8 @@ describe('repo onboard/offboard', () => {
   beforeEach(() => {
     ddbSend.mockReset();
     ddbSend.mockResolvedValue({ Attributes: { repo: 'acme/a', status: 'active' } });
+    ddbRead.mockReset();
+    ddbRead.mockResolvedValue({ Item: { repo: 'acme/a', status: 'active', onboarded_at: '2026-01-01T00:00:00Z' } });
     stsSend.mockReset();
     stsSend.mockResolvedValue({ Arn: CALLER });
   });
@@ -95,14 +88,7 @@ describe('repo onboard/offboard', () => {
   });
 
   test('onboardRepo probes when an existing repo is switched to lambda-microvm', async () => {
-    const { loadRepoConfig } = jest.requireMock('../../src/repo-lookup') as {
-      loadRepoConfig: jest.Mock;
-    };
-    loadRepoConfig.mockResolvedValueOnce({
-      repo: 'acme/a',
-      status: 'active',
-      compute_type: 'agentcore',
-    });
+    ddbRead.mockResolvedValueOnce({ Item: { repo: 'acme/a', status: 'active', compute_type: 'agentcore' } });
     const microvmSend = jest.fn().mockResolvedValue({ images: [] });
 
     await onboardRepo(
@@ -119,14 +105,7 @@ describe('repo onboard/offboard', () => {
   });
 
   test('onboardRepo probes when reactivating an existing lambda-microvm repo without a flag', async () => {
-    const { loadRepoConfig } = jest.requireMock('../../src/repo-lookup') as {
-      loadRepoConfig: jest.Mock;
-    };
-    loadRepoConfig.mockResolvedValueOnce({
-      repo: 'acme/a',
-      status: 'removed',
-      compute_type: 'lambda-microvm',
-    });
+    ddbRead.mockResolvedValueOnce({ Item: { repo: 'acme/a', status: 'removed', compute_type: 'lambda-microvm' } });
     const microvmSend = jest.fn().mockResolvedValue({ images: [] });
 
     await onboardRepo(
@@ -179,8 +158,7 @@ describe('repo onboard/offboard', () => {
   });
 
   test('rejects an AgentCore pin when the additive deployment omits AgentCore', async () => {
-    const { loadRepoConfig } = jest.requireMock('../../src/repo-lookup') as { loadRepoConfig: jest.Mock };
-    loadRepoConfig.mockResolvedValueOnce({ repo: 'acme/a', status: 'active', compute_type: 'agentcore' });
+    ddbRead.mockResolvedValueOnce({ Item: { repo: 'acme/a', status: 'active', compute_type: 'agentcore' } });
     await expect(onboardRepo('us-east-1', 'RepoTable', 'acme/a', {
       deployment: {
         stackName: 'test',
@@ -193,8 +171,7 @@ describe('repo onboard/offboard', () => {
   });
 
   test('rejects stale stored overrides before a probe or write', async () => {
-    const { loadRepoConfig } = jest.requireMock('../../src/repo-lookup') as { loadRepoConfig: jest.Mock };
-    loadRepoConfig.mockResolvedValueOnce({ repo: 'acme/a', status: 'active', compute_type: 'lambda-microvm' });
+    ddbRead.mockResolvedValueOnce({ Item: { repo: 'acme/a', status: 'active', compute_type: 'lambda-microvm' } });
     const send = jest.fn();
     await expect(onboardRepo('us-east-1', 'RepoTable', 'acme/a', {
       deployment: { stackName: 'test', computeSubstrate: 'ecs', computeDeploymentMode: 'exclusive' },
@@ -204,8 +181,7 @@ describe('repo onboard/offboard', () => {
   });
 
   test('does not check a stored compute type that the same command unsets', async () => {
-    const { loadRepoConfig } = jest.requireMock('../../src/repo-lookup') as { loadRepoConfig: jest.Mock };
-    loadRepoConfig.mockResolvedValueOnce({ repo: 'acme/a', status: 'active', compute_type: 'lambda-microvm' });
+    ddbRead.mockResolvedValueOnce({ Item: { repo: 'acme/a', status: 'active', compute_type: 'lambda-microvm' } });
     const send = jest.fn();
     await onboardRepo('us-east-1', 'RepoTable', 'acme/a', {
       deployment: { stackName: 'test', computeSubstrate: 'ecs', computeDeploymentMode: 'exclusive' },
@@ -240,7 +216,7 @@ describe('repo onboard/offboard', () => {
     const update = ddbSend.mock.calls[0][0] as UpdateCommand;
     expect(update.input.UpdateExpression).toBe(`${BASE_SET} REMOVE #ttl`);
     expect(update.input.ExpressionAttributeNames).toEqual(BASE_NAMES);
-    expect(update.input.ExpressionAttributeValues).toEqual(BASE_VALUES);
+    expect(update.input.ExpressionAttributeValues).toEqual({ ...BASE_VALUES, ':read_status': 'active' });
     expect(update.input.ExpressionAttributeValues?.[':last_cli_change']).toStrictEqual({
       by: CALLER, at: update.input.ExpressionAttributeValues?.[':now'], set: [], unset: [],
     });
@@ -265,7 +241,7 @@ describe('repo onboard/offboard', () => {
     await offboardRepo('us-east-1', 'RepoTable', 'acme/a');
 
     const update = ddbSend.mock.calls[0][0] as UpdateCommand;
-    expect(update.input.UpdateExpression).toBe('SET #status = :removed, #updated = :now, #ttl = :ttl, #last_cli_change = :last_cli_change');
+    expect(update.input.UpdateExpression).toMatch(/^SET #status = :removed, #updated = :now, #ttl = :ttl, #last_cli_change = :last_cli_change REMOVE /);
     expect(update.input.ExpressionAttributeNames?.['#last_cli_change']).toBe('last_cli_change');
     expect(update.input.ExpressionAttributeValues?.[':last_cli_change']).toStrictEqual({
       by: CALLER, at: update.input.ExpressionAttributeValues?.[':now'], set: [], unset: [], offboard: true,
@@ -296,7 +272,7 @@ describe('repo onboard/offboard', () => {
     expect(update.input.ExpressionAttributeNames)
       .toEqual({ ...BASE_NAMES, '#max_turns': 'max_turns', '#cedar_policies': 'cedar_policies', '#poll_interval_ms': 'poll_interval_ms' });
     expect(update.input.ExpressionAttributeValues)
-      .toEqual({ ...BASE_VALUES, ':max_turns': 150, ':cedar_policies': ['policy'], ':poll_interval_ms': 0 });
+      .toEqual({ ...BASE_VALUES, ':read_status': 'active', ':max_turns': 150, ':cedar_policies': ['policy'], ':poll_interval_ms': 0 });
   });
 
   test('onboardRepo removes each column of unset once', async () => {
@@ -309,7 +285,7 @@ describe('repo onboard/offboard', () => {
     expect(update.input.UpdateExpression).toBe(`${BASE_SET} REMOVE #ttl, #model_id, #mcp_servers`);
     expect(update.input.ExpressionAttributeNames)
       .toEqual({ ...BASE_NAMES, '#model_id': 'model_id', '#mcp_servers': 'mcp_servers' });
-    expect(update.input.ExpressionAttributeValues).toEqual(BASE_VALUES);
+    expect(update.input.ExpressionAttributeValues).toEqual({ ...BASE_VALUES, ':read_status': 'active' });
   });
 
   test('onboardRepo refuses a column that is both set and unset before any send', async () => {
@@ -320,9 +296,8 @@ describe('repo onboard/offboard', () => {
     expect(ddbSend).not.toHaveBeenCalled();
   });
 
-  test('onboardRepo refuses unset for a repository without a row before any send', async () => {
-    const { loadRepoConfig } = jest.requireMock('../../src/repo-lookup') as { loadRepoConfig: jest.Mock };
-    loadRepoConfig.mockRejectedValueOnce(new RepoNotOnboardedError('acme/a'));
+  test('onboardRepo refuses unset for a repository without a row before any write', async () => {
+    ddbRead.mockResolvedValueOnce({});
 
     await expect(onboardRepo('us-east-1', 'RepoTable', 'acme/a', { unset: ['model_id'] }))
       .rejects.toBeInstanceOf(RepoNotOnboardedError);
@@ -330,14 +305,13 @@ describe('repo onboard/offboard', () => {
   });
 
   test('onboardRepo returns the row as stored after the write and the row it read before', async () => {
-    const { loadRepoConfig } = jest.requireMock('../../src/repo-lookup') as { loadRepoConfig: jest.Mock };
     const stored = { repo: 'acme/a', status: 'removed', onboarded_at: '2025-01-01T00:00:00Z', build_command: 'make' };
-    loadRepoConfig.mockResolvedValueOnce(stored);
+    ddbRead.mockResolvedValueOnce({ Item: stored });
     ddbSend.mockResolvedValue({ Attributes: { ...stored, status: 'active', max_turns: 150 } });
 
     const result = await onboardRepo('us-east-1', 'RepoTable', 'acme/a', { set: { max_turns: 150 } });
 
-    expect(result.previous).toBe(stored);
+    expect(result.previous).toEqual(stored);
     expect(result.config).toEqual({ ...stored, status: 'active', max_turns: 150 });
   });
 
@@ -349,26 +323,79 @@ describe('repo onboard/offboard', () => {
   });
 
   test('onboardRepo treats a missing row as a fresh onboard', async () => {
-    const { loadRepoConfig } = jest.requireMock('../../src/repo-lookup') as {
-      loadRepoConfig: jest.Mock;
-    };
-    loadRepoConfig.mockRejectedValueOnce(new RepoNotOnboardedError('acme/a'));
+    ddbRead.mockResolvedValueOnce({});
 
     const { previous } = await onboardRepo('us-east-1', 'RepoTable', 'acme/a', { unset: [] });
     expect(previous).toBeUndefined();
     expect(ddbSend).toHaveBeenCalledTimes(1);
   });
 
-  test('onboardRepo re-throws non-not-found load errors without writing', async () => {
-    const { loadRepoConfig } = jest.requireMock('../../src/repo-lookup') as {
-      loadRepoConfig: jest.Mock;
-    };
-    loadRepoConfig.mockRejectedValueOnce(
+  test('onboardRepo passes on a failure of the read without writing', async () => {
+    ddbRead.mockRejectedValueOnce(
       Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' }),
     );
 
     await expect(onboardRepo('us-east-1', 'RepoTable', 'acme/a')).rejects.toThrow('throttled');
     expect(ddbSend).not.toHaveBeenCalled();
+  });
+
+  test('onboardRepo refuses a row whose status it cannot read, without writing', async () => {
+    ddbRead.mockResolvedValueOnce({ Item: { repo: 'acme/a', status: 'paused', cedar_policies: ['policy'] } });
+
+    await expect(onboardRepo('us-east-1', 'RepoTable', 'acme/a', { set: { cedar_policies: ['other'] }, allowDrop: true }))
+      .rejects.toThrow("RepoTable row for 'acme/a' has unexpected status 'paused' (expected one of active, removed).");
+    expect(ddbSend).not.toHaveBeenCalled();
+  });
+
+  test('onboardRepo reads the row once, with a consistent read, before it writes', async () => {
+    await onboardRepo('us-east-1', 'RepoTable', 'acme/a', { set: { cedar_policies: ['policy'] } });
+
+    expect(ddbRead.mock.calls).toEqual([[expect.any(GetCommand)]]);
+    expect((ddbRead.mock.calls[0][0] as GetCommand).input).toEqual({ TableName: 'RepoTable', Key: { repo: 'acme/a' }, ConsistentRead: true });
+    expect(ddbRead.mock.invocationCallOrder[0]).toBeLessThan(ddbSend.mock.invocationCallOrder[0]);
+  });
+
+  test.each([
+    [
+      'a row that holds updated_at',
+      { repo: 'acme/a', status: 'active', updated_at: '2026-11-30T10:00:00.000Z' },
+      '#status = :read_status AND #updated_at = :read_updated_at',
+      { ':read_status': 'active', ':read_updated_at': '2026-11-30T10:00:00.000Z' },
+    ],
+    [
+      'a row without updated_at',
+      { repo: 'acme/a', status: 'removed' },
+      '#status = :read_status AND attribute_not_exists(#updated_at)',
+      { ':read_status': 'removed' },
+    ],
+    ['no row', undefined, 'attribute_not_exists(repo)', {}],
+  ])('onboardRepo over %s sends its update with a condition on what it read', async (_read, Item, condition, values) => {
+    ddbRead.mockResolvedValueOnce({ Item });
+
+    await onboardRepo('us-east-1', 'RepoTable', 'acme/a');
+
+    const update = ddbSend.mock.calls[0][0] as UpdateCommand;
+    expect(update.input.ConditionExpression).toBe(condition);
+    expect(update.input.ExpressionAttributeNames).toEqual(BASE_NAMES);
+    expect(update.input.ExpressionAttributeValues).toEqual({ ...BASE_VALUES, ...values });
+  });
+
+  test('onboardRepo stops when the row changed between its read and its write: the one update is refused, and the error says to check the record and run the command again', async () => {
+    ddbSend.mockRejectedValue(Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' }));
+
+    await expect(onboardRepo('us-east-1', 'RepoTable', 'acme/a', { set: { cedar_policies: ['policy'] } })).rejects.toMatchObject({
+      name: 'CliError',
+      exitCode: 1,
+      message: "The record of 'acme/a' changed while this command ran, so the write was refused. Check it with 'bgagent repo show acme/a', then run the command again.",
+    });
+    expect(ddbSend).toHaveBeenCalledTimes(1);
+  });
+
+  test('onboardRepo passes on any other failure of the update', async () => {
+    const throttled = Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' });
+    ddbSend.mockRejectedValue(throttled);
+
+    await expect(onboardRepo('us-east-1', 'RepoTable', 'acme/a')).rejects.toBe(throttled);
   });
 
   test('offboardRepo rejects an invalid repo format before any write', async () => {
@@ -378,17 +405,30 @@ describe('repo onboard/offboard', () => {
   });
 
   test('offboardRepo does not read the row first: it sends one update on the condition that the row exists and returns the row as stored', async () => {
-    const { loadRepoConfig } = jest.requireMock('../../src/repo-lookup') as { loadRepoConfig: jest.Mock };
-    const retired = { repo: 'acme/a', status: 'removed', updated_at: '2026-11-28T00:00:00.000Z', ttl: 1800000000, build_command: 'make' };
+    const retired = { repo: 'acme/a', status: 'removed', updated_at: '2026-11-28T00:00:00.000Z', ttl: 1800000000, onboarded_at: '2026-01-01T00:00:00.000Z' };
     ddbSend.mockResolvedValue({ Attributes: retired });
 
     await expect(offboardRepo('us-east-1', 'RepoTable', 'acme/a')).resolves.toEqual(retired);
 
-    expect(loadRepoConfig).not.toHaveBeenCalled();
+    expect(ddbRead).not.toHaveBeenCalled();
     expect(ddbSend).toHaveBeenCalledTimes(1);
     const update = ddbSend.mock.calls[0][0] as UpdateCommand;
     expect(update.input.ConditionExpression).toBe('attribute_exists(repo)');
     expect(update.input.ReturnValues).toBe('ALL_NEW');
+  });
+
+  test('offboardRepo removes every setting of the row and no other attribute', async () => {
+    await offboardRepo('us-east-1', 'RepoTable', 'acme/a');
+
+    const { UpdateExpression, ExpressionAttributeNames } = (ddbSend.mock.calls[0][0] as UpdateCommand).input;
+    const removed = UpdateExpression?.split(' REMOVE ')[1].split(', ').map((placeholder) => ExpressionAttributeNames?.[placeholder]) ?? [];
+    expect([...removed].sort()).toEqual([
+      'approval_gate_cap', 'build_command', 'cedar_policies', 'cedar_policy_modules', 'compute_type', 'egress_allowlist',
+      'github_token_secret_arn', 'lint_command', 'max_budget_usd', 'max_turns', 'mcp_servers', 'memory_token_budget', 'model_id',
+      'poll_interval_ms', 'runtime_arn', 'skills', 'system_prompt_overrides',
+    ]);
+    // A setting that `repo onboard` learns to write has to be removed here as well.
+    expect(removed).toEqual(expect.arrayContaining(Object.keys(REPO_SETTINGS)));
   });
 
   test('offboardRepo of a repository without a row throws RepoNotOnboardedError', async () => {
@@ -420,8 +460,7 @@ describe('repo onboard/offboard', () => {
     const README = 'registry://skill/acme/readme-helper@1.0.0';
 
     const storing = (row: Record<string, unknown>): void => {
-      const { loadRepoConfig } = jest.requireMock('../../src/repo-lookup') as { loadRepoConfig: jest.Mock };
-      loadRepoConfig.mockResolvedValueOnce({ repo: 'acme/a', status: 'active', ...row });
+      ddbRead.mockResolvedValueOnce({ Item: { repo: 'acme/a', status: 'active', ...row } });
     };
     const written = (): Record<string, unknown> | undefined => (ddbSend.mock.calls[0][0] as UpdateCommand).input.ExpressionAttributeValues;
 
@@ -497,6 +536,49 @@ describe('repo onboard/offboard', () => {
       });
 
       expect((ddbSend.mock.calls[0][0] as UpdateCommand).input.UpdateExpression).toBe(`${BASE_SET}, #mcp_servers = :mcp_servers, #skills = :skills REMOVE #ttl`);
+    });
+
+    test.each([
+      [
+        'cedar_policies' as const,
+        '  cedar_policies: // Terraform state is not destroyed. (rule_id: no_terraform_destroy)\n  cedar_policies: @tier("soft") (rule_id: ask_before_publish)\n',
+      ],
+      ['cedar_policy_modules' as const, `  cedar_policy_modules: ${GUARD}@^1.0.0\n  cedar_policy_modules: ${AUDIT}@1.2.3\n`],
+    ])('refuses, before any write, to unset %s over stored entries and lists every one of them, and none of the other list; with allowDrop it removes the column', async (column, listed) => {
+      const row = { cedar_policies: [NO_DESTROY, ASK_PUBLISH], cedar_policy_modules: [`${GUARD}@^1.0.0`, `${AUDIT}@1.2.3`] };
+      storing(row);
+
+      await expect(onboardRepo('us-east-1', 'RepoTable', 'acme/a', { unset: [column] })).rejects.toMatchObject({
+        name: 'CliError',
+        message: `This command would drop stored entries of 'acme/a' that are not among those given:\n${listed}`
+          + "Pass them as well to keep them, or add --allow-drop to drop them. 'bgagent repo show acme/a --output json' prints the stored entries in full.",
+      });
+      expect(ddbSend).not.toHaveBeenCalled();
+
+      storing(row);
+      await onboardRepo('us-east-1', 'RepoTable', 'acme/a', { unset: [column], allowDrop: true });
+
+      expect((ddbSend.mock.calls[0][0] as UpdateCommand).input.UpdateExpression).toBe(`${BASE_SET} REMOVE #ttl, #${column}`);
+    });
+
+    test.each([
+      [
+        'the MCP servers and the skills, beside stored rules and policy modules',
+        { cedar_policies: [NO_DESTROY], cedar_policy_modules: [`${AUDIT}@1.2.3`], mcp_servers: [DOCS], skills: [README] },
+        ['mcp_servers', 'skills'] as const,
+      ],
+      [
+        'a rule list that holds no entry and a list of policy modules that is not stored',
+        { cedar_policies: [] },
+        ['cedar_policies', 'cedar_policy_modules'] as const,
+      ],
+    ])('unsets %s without a confirmation', async (_lists, row, unset) => {
+      storing(row);
+
+      await onboardRepo('us-east-1', 'RepoTable', 'acme/a', { unset });
+
+      expect((ddbSend.mock.calls[0][0] as UpdateCommand).input.UpdateExpression)
+        .toBe(`${BASE_SET} REMOVE #ttl, ${unset.map((column) => `#${column}`).join(', ')}`);
     });
 
     test('names each rule id of an entry behind its first line, and none for a rule without one or for a value that is no identifier', async () => {

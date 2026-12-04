@@ -21,6 +21,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { makeRepoCommand } from '../../src/commands/repo';
+import { CliError } from '../../src/errors';
 import { onboardRepo, offboardRepo } from '../../src/repo-onboard';
 import { getStackOutput, getStackOutputs } from '../../src/stack-outputs';
 
@@ -234,6 +235,15 @@ describe('repo onboard/offboard commands', () => {
       unset,
       allowDrop: undefined,
     });
+  });
+
+  test.each([[[]], [['--output', 'json']]])('repo onboard %j fails with the error of a write that onboardRepo refused and prints nothing', async (output) => {
+    const refusal = new CliError("The record of 'acme/a' changed while this command ran, so the write was refused. Check it with 'bgagent repo show acme/a', then run the command again.");
+    (onboardRepo as jest.Mock).mockRejectedValue(refusal);
+
+    await expect(makeRepoCommand().parseAsync(['node', 'test', 'onboard', 'acme/a', '--region', 'us-east-1', '--unset', 'cedar_policies', ...output]))
+      .rejects.toBe(refusal);
+    expect(consoleSpy).not.toHaveBeenCalled();
   });
 
   test('repo onboard --allow-drop tells onboardRepo that stored rules and policy modules may be dropped', async () => {
@@ -488,8 +498,13 @@ describe('repo onboard/offboard commands', () => {
     ],
     [
       '--allow-drop',
-      'Let --cedar-policy-file and --cedar-policy-module drop the stored entries that are not among those given. '
-        + 'Without it such a command stops and lists them.',
+      'Let --cedar-policy-file and --cedar-policy-module drop the stored entries that are not among those given, '
+        + 'and --unset remove stored cedar_policies and cedar_policy_modules. Without it such a command stops and lists them.',
+    ],
+    [
+      '--unset',
+      `Remove a per-repo setting so that the platform default applies again: ${COLUMNS}. Repeatable. `
+        + 'Removing stored cedar_policies or cedar_policy_modules needs --allow-drop.',
     ],
   ])('repo onboard --help has a row for %s that says what it does', (flag, description) => {
     const onboard = makeRepoCommand().commands.find((command) => command.name() === 'onboard');
@@ -583,8 +598,9 @@ describe('repo onboard/offboard commands', () => {
     expect(consoleSpy.mock.calls[0][0]).toContain('offboarded');
   });
 
-  test('repo offboard says what the next deploy of a Blueprint that declares the repository does, in the text and in the JSON output', async () => {
+  test('repo offboard says that the settings are removed and what the next deploy of a Blueprint that declares the repository does, in the text and in the JSON output', async () => {
     const notes = [
+      'The per-repo settings of this repository are removed: when it is onboarded again, it starts from the settings of that command or Blueprint.',
       'If a Blueprint declares this repository, the next CDK deploy activates it again, and it then stays active.',
       'To stop it for good, remove its Blueprint.',
     ];
@@ -597,5 +613,10 @@ describe('repo onboard/offboard commands', () => {
     await makeRepoCommand().parseAsync([...offboard, '--output', 'json']);
     expect(consoleSpy).toHaveBeenCalledTimes(1);
     expect(JSON.parse(consoleSpy.mock.calls[0][0] as string)).toEqual({ repo: { repo: 'acme/a', status: 'removed' }, notes });
+  });
+
+  test('repo offboard --help says that the per-repo settings are removed', () => {
+    expect(makeRepoCommand().commands.find((command) => command.name() === 'offboard')?.description())
+      .toBe('Soft-delete a repository (status=removed + TTL, per-repo settings removed; operator path)');
   });
 });
