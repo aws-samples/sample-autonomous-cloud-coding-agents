@@ -17,7 +17,7 @@
  *  SOFTWARE.
  */
 
-import { RemovalPolicy } from 'aws-cdk-lib';
+import { CfnOutput, RemovalPolicy, Stack } from 'aws-cdk-lib';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as logs from 'aws-cdk-lib/aws-logs';
@@ -179,6 +179,12 @@ export class DnsFirewall extends Construct {
       firewallRules: rules,
     });
     ruleGroup.applyRemovalPolicy(removalPolicy);
+
+    // Scoped to the stack, so the output key is `DnsFirewallMode` without a hash, on the stack that holds the rule group.
+    new CfnOutput(Stack.of(this), 'DnsFirewallMode', {
+      value: catchAllAction,
+      description: 'DNS firewall action on a lookup of a name off the allowlist (context key `dnsFirewallEnforce`).',
+    });
 
     // --- VPC association ---
 

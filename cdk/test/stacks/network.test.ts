@@ -72,6 +72,12 @@ function withoutNetworkParameters(resource: TemplateJson): TemplateJson {
   return { ...resource, Properties: Object.keys(parameters).length ? { ...properties, Parameters: parameters } : properties };
 }
 
+/** The exports of a network stack: every output but the mode of its DNS firewall. */
+function networkExports(template: TemplateJson): TemplateJson[] {
+  const { DnsFirewallMode: _mode, ...exported } = template.Outputs as Record<string, TemplateJson>;
+  return Object.values(exported);
+}
+
 function importedExports(template: TemplateJson | readonly TemplateJson[]): Set<string> {
   const imports = new Set<string>();
   function visit(value: any): void {
@@ -204,16 +210,16 @@ describe.each(['agentcore', 'ecs', 'lambda-microvm'] as const)('%s network extra
       { 'Fn::GetAtt': [runtimeGroup[0], 'GroupId'] },
       ...privateSubnets.map(([id]) => ({ Ref: id })),
     ];
-    const outputs = Object.values(network.Outputs as Record<string, TemplateJson>);
+    const outputs = networkExports(network);
     expect(outputs.map(output => JSON.stringify(output.Value)).sort()).toEqual(expected.map(value => JSON.stringify(value)).sort());
     for (const output of outputs) expect(output.Export.Name).toMatch(`${NETWORK_NAME}:ExportsOutput`);
   });
 
   test('can release the third subnet export by deploying only the two-zone application first', () => {
-    const oldExports = new Map(Object.values(threeZones.network!.Outputs as Record<string, TemplateJson>)
+    const oldExports = new Map(networkExports(threeZones.network!)
       .map(output => [output.Export.Name, output.Value]));
     const reducedNetwork = reducedZones.network!;
-    const newExports = new Map(Object.values(reducedNetwork.Outputs as Record<string, TemplateJson>)
+    const newExports = new Map(networkExports(reducedNetwork)
       .map(output => [output.Export.Name, output.Value]));
     const removed = [...oldExports.keys()].filter(name => !newExports.has(name));
     expect(removed).toHaveLength(1);
@@ -275,11 +281,14 @@ describe.each(['agentcore', 'ecs', 'lambda-microvm'] as const)('%s network extra
     );
     expect(apiResources(split.application)).toEqual(apiResources(inline.application));
     expect(apiResources(network)).toEqual({});
-    expect(split.application.Outputs).toEqual(inline.application.Outputs);
+    // The mode of the DNS firewall is an output of the stack that holds the firewall.
+    const { DnsFirewallMode: mode, ...shared } = inline.application.Outputs;
+    expect(split.application.Outputs).toEqual(shared);
+    expect(network.Outputs.DnsFirewallMode).toEqual(mode);
   });
 
   test('resolves network imports to the same references without changing application service properties', () => {
-    const exports = new Map(Object.values(network.Outputs as Record<string, TemplateJson>)
+    const exports = new Map(networkExports(network)
       .map(output => [JSON.stringify(output.Export.Name), output.Value]));
     const imports = new Set<string>();
     const versionOf = (template: TemplateJson): [string, TemplateJson] => {
@@ -412,6 +421,46 @@ describe('DNS firewall settings in the split topology', () => {
         .toEqual([[100, 'ALLOW', undefined], [200, 'ALLOW', undefined], [300, 'BLOCK', 'NODATA']]);
       const additional = resources.find(resource => resource.Properties?.Name === 'blueprint-additional')!;
       expect(additional.Properties.Domains).toEqual(['packages.example.com', '*.internal.example.org']);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
+describe('DNS firewall mode output', () => {
+  test.each([
+    ['inline', 'without the key', 'ALERT', {}],
+    ['inline', 'with false, as cdk.json holds it', 'ALERT', { dnsFirewallEnforce: false }],
+    ['inline', 'with "true", as -c passes it', 'BLOCK', { dnsFirewallEnforce: 'true' }],
+    ['split', 'without the key', 'ALERT', {}],
+    ['split', 'with false, as cdk.json holds it', 'ALERT', { dnsFirewallEnforce: false }],
+    ['split', 'with "true", as -c passes it', 'BLOCK', { dnsFirewallEnforce: 'true' }],
+  ] as const)('%s topology, %s: %s on the stack that holds the rule group, and on no other template', async (networkTopology, _case, mode, context) => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'network-dns-mode-'));
+    try {
+      const app = await buildApp({
+        account: FIXTURE.account,
+        region: FIXTURE.region,
+        describeAzs: async () => [...FIXTURE.zones],
+        resolveCallerAccount: async () => FIXTURE.account,
+        appProps: {
+          outdir: directory,
+          autoSynth: false,
+          context: { networkTopology, ...context },
+          postCliContext: STRUCTURAL_CONTEXT,
+        },
+      });
+      app.synth();
+      // Every template of the assembly, nested ones included: [file, holds the rule group, the output's value].
+      const templates = readdirSync(directory).filter(file => file.endsWith('.template.json')).map(file => {
+        const template: TemplateJson = JSON.parse(readFileSync(path.join(directory, file), 'utf8'));
+        const holdsRuleGroup = Object.values((template.Resources ?? {}) as Record<string, TemplateJson>)
+          .some(resource => resource.Type === 'AWS::Route53Resolver::FirewallRuleGroup');
+        return [file, holdsRuleGroup, template.Outputs?.DnsFirewallMode?.Value];
+      });
+      expect(templates.length).toBeGreaterThan(1);
+      expect(templates.filter(([, holdsRuleGroup, value]) => holdsRuleGroup || value !== undefined))
+        .toEqual([[`${networkTopology === 'split' ? NETWORK_NAME : APP_NAME}.template.json`, true, mode]]);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
