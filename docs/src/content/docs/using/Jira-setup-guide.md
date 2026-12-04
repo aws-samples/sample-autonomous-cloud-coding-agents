@@ -358,9 +358,9 @@ The body must be verified as the *raw unparsed bytes* — never parsed-and-restr
 
 A `comment_created` webhook starts a PR iteration only when the comment contains the token-bounded mention `@bgagent` (case-insensitive). The remaining comment text becomes the `coding/pr-iteration-v1` instruction. A bare `@bgagent` asks the agent to address the latest PR review feedback.
 
-ABCA resolves the Jira tenant and issue key to the newest prior task that actually opened a PR. Newer attempts without a PR do not hide an older valid PR target. If no ABCA PR exists, ABCA posts a clear comment and creates no task.
+ABCA resolves the Jira tenant and issue key to the newest prior task that actually opened a PR. Newer attempts without a PR do not hide an older valid PR target. If no ABCA PR exists, ABCA tells a linked author so in a comment and creates no task.
 
-The iteration belongs to the comment's author, whose Jira account must be linked to an ABCA user ([step 6](#6-link-your-jira-identity)). A comment from an account without an active link starts nothing: ABCA answers on the issue with the `bgagent jira invite-user <cloud-id> <account-id>` command for that account and asks to comment again once the link code is redeemed. Comments without the mention, app-authored comments, and ABCA's own generated status comments are no-ops.
+The iteration belongs to the comment's author, whose Jira account must be linked to an ABCA user ([step 6](#6-link-your-jira-identity)). A comment from an account without an active link starts nothing: ABCA answers on the issue with the `bgagent jira invite-user <cloud-id> <account-id>` command for that account and asks to comment again once the link code is redeemed. It gives that answer before it says anything about the issue's pull request, and once per issue and account in 24 hours: a further `@bgagent` comment of that account on that issue in that time gets no answer. An `@bgagent retry` from such an account is refused with the same command, and the refusal counts as that answer. An answer that could not be posted does not count: the next comment gets one. Comments without the mention, app-authored comments, and ABCA's own generated status comments are no-ops.
 
 The acknowledgement is immediate after task admission and its Jira comment ID is stored on the iteration task. Eligible long-running iterations edit that comment with elapsed time; they do not add heartbeat comments. When the iteration finishes, fan-out owns the terminal edit for a standalone iteration and the orchestration reconciler owns it for a child iteration so dependent restacking remains ordered. Both replace the same comment with the outcome, cost, turns, duration, task ID, and PR link when available.
 
@@ -465,6 +465,8 @@ Check the webhook-processor warning for `jira_account_id`, `jira_account_source`
 bgagent jira invite-user <cloud-id> <jira-account-id-from-the-log>
 bgagent jira link <generated-code>
 ```
+
+A further `@bgagent` comment of an account that is still not linked gets no answer on that issue for 24 hours after the answer to the first one. So a comment without an answer can also come from an account that is not linked; the first answer on the issue names the account to link. For such a comment the processor logs `Jira unlinked commenter already answered on this issue — not answering again` after the warning. `Jira unlinked commenter was not answered, and the marker of the answer could not be removed` means that an answer could not be posted and the account gets none on that issue until 24 hours have passed.
 
 ### `setup` hangs at "Waiting for browser callback…"
 

@@ -58,6 +58,8 @@ BLUEPRINT_REPO=your-org/your-repo mise //cdk:deploy
 
 The default is `awslabs/agent-plugins`. For a quick end-to-end test, fork that repo and pass your fork (e.g. `-c blueprintRepo=jane-doe/agent-plugins`).
 
+Give the value at every deploy. A deploy without it registers `awslabs/agent-plugins`, marks the repository named before as removed and removes its stored per-repo settings, also those set with `bgagent repo onboard`. To keep the value, put `"blueprintRepo": "your-org/your-repo"` in the `context` block of `cdk/cdk.json`.
+
 ### Multiple repositories
 
 To onboard another repository, run `bgagent repo onboard` with operator AWS credentials. It writes the repository's record without a deploy, and its flags set the per-repo overrides, which [Per-repo overrides](./USER_GUIDE.md#per-repo-overrides) lists:
@@ -75,7 +77,7 @@ definitions.push({
 });
 ```
 
-Each entry supports the per-repo overrides from `BlueprintProps` in `cdk/src/constructs/blueprint.ts`, without a table reference. Keep its `id` stable across releases:
+Each entry supports the per-repo overrides from `BlueprintProps` in `cdk/src/constructs/blueprint.ts`, without a table reference. Keep its `id` stable across releases (a deploy that changes it leaves the repository removed until the next deploy, and removes the settings stored with `bgagent repo onboard`):
 
 ```typescript
 definitions.push({
@@ -463,6 +465,7 @@ After deployment, the stack emits these outputs (retrieve with `aws cloudformati
 | `TraceArtifactsBucketName` | S3 bucket for agent trace artifacts (7-day lifecycle) |
 | `GitHubTokenSecretArn` | Secrets Manager secret ARN for the GitHub PAT |
 | `OperationalAlertsTopicArn` | ARN of the `OperationalAlerts` topic, the SNS topic that every CloudWatch alarm of the stack notifies (Lambda errors, DLQ depth, monthly budgets, webhook screening, XSS matches on the signed webhook routes) |
+| `DnsFirewallMode` | What the DNS firewall does with a lookup of a name off its allowlist: `ALERT` (logged and answered) or `BLOCK` (answered with no data). Set by the context key `dnsFirewallEnforce`. In the split topology the output is on `${stackName}-network` |
 
 When the Slack or Linear integrations are enabled, the stack emits additional outputs (e.g. `Slack*` and `Linear*` secret ARNs and integration table names).
 

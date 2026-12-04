@@ -180,7 +180,7 @@ The integration supports multiple Slack workspaces. The app that `bgagent slack 
 
 ## Ending a person's account links
 
-`bgagent admin revoke-links <email-or-user-id>` ends a person's Slack, Linear and Jira account links, and `bgagent admin delete-user <email>` does the same before it deletes the person's ABCA account. Both run with operator AWS credentials, like the other `bgagent admin` commands. The links are marked revoked and kept. A revoked link stops working at once: Shoof answers that person's mentions, direct messages and **Cancel Task** clicks with "Your Slack account is not linked". Revoking ends a link and does not prevent a new one: a person who still has an ABCA account can link again with `/bgagent link`.
+`bgagent admin revoke-links <email-or-user-id>` ends a person's Slack, Linear and Jira account links, and `bgagent admin delete-user <email>` does the same before it deletes the person's ABCA account. Both run with operator AWS credentials, like the other `bgagent admin` commands. The links are marked revoked and kept. A revoked link stops working at once: Shoof answers that person's mentions, direct messages and **Cancel Task** clicks with "Your Slack account is not linked". Revoking ends a link and does not prevent a new one: a person who still has an ABCA account can link again with `/bgagent link`. A person whose ABCA account is disabled or deleted cannot: `bgagent slack link <code>` answers `Your account is not active.`
 
 ## Removing the integration
 

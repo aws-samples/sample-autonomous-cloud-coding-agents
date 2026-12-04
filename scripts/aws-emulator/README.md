@@ -34,7 +34,7 @@ mise run emulator:down
 7. Every expected failure or emulator-specific branch names the record it waits for: an ABCA issue or pull request for a product defect, the upstream record for an emulator gap.
 8. Nothing but the emulator and loopback. Stub every endpoint that is not an AWS SDK call, and never follow a URL the emulator returns. The tooling enforces this for the Node processes the wrapper starts and for the pytest process.
 
-Rule 1 is not met everywhere yet. The agent suite copies its table key schemas and its session-role policy by hand from the constructs, the two `cli` fixture stacks are written by hand to match the `TaskApi` construct and the stack's GitHub token secret, and some rows are seeded by the tests. Nothing fails there when a construct changes.
+Rule 1 is not met everywhere yet. The agent suite copies its table key schemas and its session-role policy by hand from the constructs, the two `cli` fixture stacks are written by hand to match the `TaskApi` construct and the stack's GitHub token secret, the cdk account-link suite creates its user pool by hand (e-mail address as the username), and some rows are seeded by the tests. Nothing fails there when a construct changes.
 
 ## Where a green run can be trusted
 

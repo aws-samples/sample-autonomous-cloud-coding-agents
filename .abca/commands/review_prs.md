@@ -35,9 +35,11 @@ core tool, `Workflow`, is unavailable to headless tasks by construction:
   every task — the incident-driven hardening after a repo-less task launched a detached background
   `Workflow` and finalized on a placeholder — plus each of `Bash`, `Write` and `Edit` that the
   task's workflow tool list (`allowed_tools`) does not name, and `NotebookEdit` along with `Edit`.
-  Those four are the only tools the runtime withholds on account of a workflow's tool list: the
-  runtime runs under `permission_mode="bypassPermissions"`, and to the SDK `allowed_tools` is an
-  auto-approve list (Cedar PreToolUse default-permits on no-match). So the guarantee rests on
+  The runner also passes `tools`, the list `_resolve_tools(allowed_tools)` returns, so a session
+  has no built-in tool that its workflow's list does not name. `Workflow` is withheld in addition,
+  from every task and also from a list that names it: the runtime runs under
+  `permission_mode="bypassPermissions"`, and to the SDK `allowed_tools` itself is an auto-approve
+  list (Cedar PreToolUse default-permits on no-match). So the guarantee rests on
   `_DISALLOWED_TOOLS`, not on `Workflow` being off the allow-list. Interactive Claude Code / Cursor
   sessions are not gated this way, so `Workflow` is available there — which is where this command runs.
 - The runtime loads project `.claude/` config only when a repo is cloned:

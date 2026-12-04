@@ -120,18 +120,24 @@ custom egress domains. This **does** require editing the CDK app and redeploying
    });
    ```
 
+   A deploy that changes the `id` leaves the repo removed until the next deploy, and
+   removes the settings stored with `bgagent repo onboard`.
+
 3. Redeploy with the `deploy` skill: `bgagent setup` with the stack's current features (`DeploymentFeatures` output) and `--yes`. Setup shows the diff and refuses to delete data without the user's confirmation.
 
 A setting deleted from a definition stays in the row: to remove it, also run
-`bgagent repo onboard <owner/repo> --unset <column>`. The lists of MCP servers and
+`bgagent repo onboard <owner/repo> --unset <column>` (with `--allow-drop` for stored Cedar rules or policy modules). The lists of MCP servers and
 skills are the exception: a deploy removes them when the definition no longer declares
 them. A list of policy modules stays unless the definition declares it as `[]` or
-`--unset cedar_policy_modules` is run.
+`--unset cedar_policy_modules --allow-drop` is run.
 
 > **Sample-repo shortcut:** the stack's AgentPlugins blueprint resolves its `repo` from
 > `BLUEPRINT_REPO` (env) → CDK context `blueprintRepo` → default `awslabs/agent-plugins`.
 > To target a fork of the sample without adding a construct, set
 > `export BLUEPRINT_REPO=owner/repo` (or `cdk.json` context) and redeploy.
+> Give the value at every deploy: a deploy without it registers `awslabs/agent-plugins`,
+> marks the fork removed and removes its stored per-repo settings. The `cdk.json` context
+> keeps it.
 
 ## Model not yet wired into the runtime (the one real code change)
 
