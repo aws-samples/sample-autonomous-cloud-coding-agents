@@ -20,7 +20,7 @@
 import * as crypto from 'crypto';
 import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
 import { S3Client } from '@aws-sdk/client-s3';
-import { GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { ulid } from 'ulid';
 import type { ScreeningConfig } from './shared/attachment-screening';
 import {
@@ -93,6 +93,8 @@ const ORCHESTRATION_TABLE = process.env.ORCHESTRATION_TABLE_NAME;
 const USER_CONCURRENCY_TABLE = process.env.USER_CONCURRENCY_TABLE_NAME;
 const MAX_CONCURRENT = Number(process.env.MAX_CONCURRENT_TASKS_PER_USER ?? '10');
 const COMMENT_ACK_TTL_SECONDS = 86_400;
+/** How long one answer to a commenter without an active link stands for that account on that issue. */
+const UNLINKED_ANSWER_TTL_SECONDS = 86_400;
 
 // Attachment enrichment (#577). The processor downloads Jira `media` file
 // attachments, screens them through the Bedrock Guardrail, and uploads the
@@ -122,27 +124,28 @@ async function freeConcurrencyBudget(userId: string): Promise<number | undefined
 /**
  * Post a Jira comment without ever propagating an error. Mirrors the
  * Linear `safeReportIssueFailure` contract — feedback is best-effort,
- * advisory, and must never gate task-rejection logic.
+ * advisory, and must never gate task-rejection logic. Resolves true when the
+ * comment was posted.
  */
 async function safeReportIssueFailure(
   issueIdOrKey: string,
   cloudId: string | undefined,
   message: string,
-): Promise<void> {
+): Promise<boolean> {
   if (!WORKSPACE_REGISTRY_TABLE) {
     logger.warn('Skipping Jira feedback: JIRA_WORKSPACE_REGISTRY_TABLE_NAME not set', {
       issue_id_or_key: issueIdOrKey,
     });
-    return;
+    return false;
   }
   if (!cloudId) {
     logger.warn('Skipping Jira feedback: webhook payload missing cloudId', {
       issue_id_or_key: issueIdOrKey,
     });
-    return;
+    return false;
   }
   try {
-    await reportIssueFailure(
+    return await reportIssueFailure(
       { cloudId, registryTableName: WORKSPACE_REGISTRY_TABLE },
       issueIdOrKey,
       message,
@@ -151,6 +154,71 @@ async function safeReportIssueFailure(
     logger.warn('Jira feedback failed (non-fatal)', {
       issue_id_or_key: issueIdOrKey,
       jira_cloud_id: cloudId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return false;
+  }
+}
+
+/**
+ * Answer an `@bgagent` comment whose author has no active link, once per issue
+ * and account in UNLINKED_ANSWER_TTL_SECONDS: a marker row records the answer,
+ * and a later comment of that account on that issue gets none until the marker
+ * has expired. An answer that could not be posted does not count. Without the
+ * orchestration table every such comment is answered.
+ */
+async function answerUnlinkedCommenter(
+  issueKey: string,
+  cloudId: string,
+  accountId: string | undefined,
+  commentId: string,
+  message: string,
+): Promise<void> {
+  if (!ORCHESTRATION_TABLE) {
+    await safeReportIssueFailure(issueKey, cloudId, message);
+    return;
+  }
+  const marker = {
+    TableName: ORCHESTRATION_TABLE,
+    Key: {
+      orchestration_id: deriveOrchestrationId(issueKey),
+      // The id hashes the bare issue key, so the marker names the site.
+      sub_issue_id: `ack#unlinked:${cloudId}:${accountId ?? ''}`,
+    },
+  };
+  const logContext = {
+    jira_cloud_id: cloudId,
+    jira_account_id: accountId,
+    issue_key: issueKey,
+    comment_id: commentId,
+  };
+  const now = Date.now();
+  const nowSeconds = Math.floor(now / 1000);
+  try {
+    await ddb.send(new UpdateCommand({
+      ...marker,
+      UpdateExpression: 'SET acked_at = :at, #ttl = :ttl',
+      // DynamoDB deletes an expired row later, so an expired marker can still be in the table.
+      ConditionExpression: 'attribute_not_exists(orchestration_id) OR #ttl < :now',
+      ExpressionAttributeNames: { '#ttl': 'ttl' },
+      ExpressionAttributeValues: {
+        ':at': new Date(now).toISOString(),
+        ':ttl': nowSeconds + UNLINKED_ANSWER_TTL_SECONDS,
+        ':now': nowSeconds,
+      },
+    }));
+  } catch (err) {
+    if ((err as { name?: string })?.name !== 'ConditionalCheckFailedException') throw err;
+    logger.info('Jira unlinked commenter already answered on this issue — not answering again', logContext);
+    return;
+  }
+  if (await safeReportIssueFailure(issueKey, cloudId, message)) return;
+  // The answer is not on the issue, so it does not count: the next comment gets one.
+  try {
+    await ddb.send(new DeleteCommand(marker));
+  } catch (err) {
+    logger.warn('Jira unlinked commenter was not answered, and the marker of the answer could not be removed', {
+      ...logContext,
       error: err instanceof Error ? err.message : String(err),
     });
   }
@@ -914,13 +982,16 @@ async function handleCommentTrigger(
         issue_key: issue.key,
         comment_id: comment.id,
       });
-      await safeReportIssueFailure(
+      await answerUnlinkedCommenter(
         issue.key,
         cloudId,
+        comment.author?.accountId,
+        comment.id,
         // Starts with a marker parseCommentTrigger rejects: a site that writes
         // with the OAuth token gets this comment back as a human's, mention and all.
         '❌ ABCA can only retry an orchestration for a linked ABCA user. '
-          + 'Link your Jira account first, then comment `@bgagent retry` again.',
+          + `To link your Jira account, ask an ABCA admin to run \`bgagent jira invite-user ${cloudId} ${comment.author?.accountId || '<account-id-or-email>'}\`, `
+          + 'redeem the generated link code, then comment `@bgagent retry` again.',
       );
       return;
     }
@@ -954,6 +1025,32 @@ async function handleCommentTrigger(
       project_key: priorProjectKey,
     });
   }
+  // Before the answers about the issue's pull request, so that an author
+  // without an active link is told how to link and nothing else.
+  const authorAccountId = comment.author?.accountId;
+  linkedCommentAuthor ??= authorAccountId
+    ? await lookupPlatformUser(cloudId, authorAccountId)
+    : null;
+  if (!linkedCommentAuthor) {
+    logger.warn('Jira comment iteration refused: commenter has no linked platform user', {
+      jira_cloud_id: cloudId,
+      jira_account_id: authorAccountId,
+      issue_key: issue.key,
+      comment_id: comment.id,
+    });
+    await answerUnlinkedCommenter(
+      issue.key,
+      cloudId,
+      authorAccountId,
+      comment.id,
+      // Starts with a marker parseCommentTrigger rejects, as the retry refusal does.
+      '❌ ABCA can only act on an `@bgagent` comment from a Jira account that is linked to an ABCA user. '
+        + `To link yours, ask an ABCA admin to run \`bgagent jira invite-user ${cloudId} ${authorAccountId || '<account-id-or-email>'}\`, `
+        + 'redeem the generated link code, then comment again.',
+    );
+    return;
+  }
+
   const prNumber = priorTask ? prNumberFromTask(priorTask) : null;
   if (!priorTask || prNumber === null) {
     await safeReportIssueFailure(
@@ -968,28 +1065,6 @@ async function handleCommentTrigger(
       issue.key,
       cloudId,
       "❌ I found the earlier ABCA task, but it has no repository recorded, so I can't update its pull request.",
-    );
-    return;
-  }
-
-  const authorAccountId = comment.author?.accountId;
-  linkedCommentAuthor ??= authorAccountId
-    ? await lookupPlatformUser(cloudId, authorAccountId)
-    : null;
-  if (!linkedCommentAuthor) {
-    logger.warn('Jira comment iteration refused: commenter has no linked platform user', {
-      jira_cloud_id: cloudId,
-      jira_account_id: authorAccountId,
-      issue_key: issue.key,
-      comment_id: comment.id,
-    });
-    await safeReportIssueFailure(
-      issue.key,
-      cloudId,
-      // Starts with a marker parseCommentTrigger rejects, as the retry refusal does.
-      '❌ ABCA can only act on an `@bgagent` comment from a Jira account that is linked to an ABCA user. '
-        + `To link yours, ask an ABCA admin to run \`bgagent jira invite-user ${cloudId} ${authorAccountId || '<account-id-or-email>'}\`, `
-        + 'redeem the generated link code, then comment again.',
     );
     return;
   }

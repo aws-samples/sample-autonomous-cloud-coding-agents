@@ -232,7 +232,7 @@ describe('jira-webhook-processor orchestration adapter', () => {
     createTaskCoreMock.mockReset();
     createTaskCoreMock.mockResolvedValue({ statusCode: 201, body: '{}' });
     reportIssueFailureMock.mockReset();
-    reportIssueFailureMock.mockResolvedValue(undefined);
+    reportIssueFailureMock.mockResolvedValue(true);
     resolveJiraOauthTokenMock.mockReset();
     resolveJiraOauthTokenMock.mockResolvedValue(oauth);
     getRegistryRowStrictMock.mockReset();

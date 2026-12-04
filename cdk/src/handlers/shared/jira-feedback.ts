@@ -838,14 +838,16 @@ export async function updateIssueCommentAdf(
 /**
  * Post a feedback comment with the failure marker (❌) folded into the
  * message text. Mirrors `linear-feedback.reportIssueFailure` semantics
- * (best-effort, never throws, returns void) so callers don't branch on
- * the result. The marker is included in `message` by the caller — this
+ * (best-effort, never throws), so callers need not branch on the result:
+ * it resolves true when the comment was posted, for a caller that records
+ * the answer. The marker is included in `message` by the caller — this
  * helper exists for symmetry with Linear's API surface.
  */
 export async function reportIssueFailure(
   ctx: JiraFeedbackContext,
   issueIdOrKey: string,
   message: string,
-): Promise<void> {
-  await Promise.allSettled([postIssueComment(ctx, issueIdOrKey, message)]);
+): Promise<boolean> {
+  const [post] = await Promise.allSettled([postIssueComment(ctx, issueIdOrKey, message)]);
+  return post.status === 'fulfilled' && post.value !== null;
 }
