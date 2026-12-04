@@ -82,7 +82,7 @@ Agent Registry is enabled by default for compatibility. Customers that cannot us
 cdk deploy --context enableAgentRegistry=false
 ```
 
-The boolean or string value `false` omits the registry nested stack, registry API, IAM grants, `AGENT_REGISTRY_ID`, and registry outputs. Repositories without `registry://` references continue to run normally. If a repository's record still holds a registry reference (`bgagent repo show <owner/repo>` prints the record), task startup fails closed with an error directing the operator to remove the `registry://` refs from the repository record, or deploy with `enableAgentRegistry=true`. It says how for each kind of list. MCP servers and skills: leave them out of the Blueprint and deploy, or run `bgagent repo onboard <owner/repo> --unset mcp_servers --unset skills`. Policy modules: declare `assets.cedarPolicyModules` as `[]` in the Blueprint and deploy, or run `bgagent repo onboard <owner/repo> --unset cedar_policy_modules`; a list of policy modules that the Blueprint leaves out stays in the record.
+The boolean or string value `false` omits the registry nested stack, registry API, IAM grants, `AGENT_REGISTRY_ID`, and registry outputs. Repositories without `registry://` references continue to run normally. If a repository's record still holds a registry reference (`bgagent repo show <owner/repo>` prints the record), task startup fails closed with an error directing the operator to remove the `registry://` refs from the repository record, or deploy with `enableAgentRegistry=true`. It says how for each kind of list. MCP servers and skills: leave them out of the Blueprint and deploy, or run `bgagent repo onboard <owner/repo> --unset mcp_servers --unset skills`. Policy modules: declare `assets.cedarPolicyModules` as `[]` in the Blueprint and deploy, or run `bgagent repo onboard <owner/repo> --unset cedar_policy_modules --allow-drop`; a list of policy modules that the Blueprint leaves out stays in the record.
 
 The string form is case-sensitive: use lowercase `true` or `false`. Any other value fails synthesis with an actionable validation error.
 
@@ -218,7 +218,7 @@ For the length of a task that loads a registry `mcp_server`, the file is platfor
 
 These measures keep the file out of commits; the file itself stays in the clone for the length of the task. The `runtime` of an `mcp_server` asset should therefore carry only a credential scoped to what any task of a repository that pins the asset may do. [ADR-019](../decisions/ADR-019-agentcore-gateway-tool-federation.md) (proposed) describes a path on which a tool's credential stays outside the session; it is not built for registry assets.
 
-**PR 3** added the `cedar_policy_module` and `skill` loaders: resolved Cedar text is concatenated into the **same** `cedar_policies` payload field as inline blueprint policies (byte-identical from the `PolicyEngine`'s view — cedar-parity holds by construction), and resolved skill `prompt_fragment`s are appended to the system prompt (`prompt_builder.py`, after channel guidance).
+**PR 3** added the `cedar_policy_module` and `skill` loaders: resolved Cedar text is concatenated into the **same** `cedar_policies` payload field as inline blueprint policies (byte-identical from the `PolicyEngine`'s view: one engine, the agent's `cedarpy`, parses both; see [ADR-028](../decisions/ADR-028-one-cedar-engine.md)), and resolved skill `prompt_fragment`s are appended to the system prompt (`prompt_builder.py`, after channel guidance).
 
 > **Resolve happens in the orchestrator, not create-task.** `createTaskCore` is shared by 5+ entry-point Lambdas (API, Slack, Jira, Linear, webhook); resolving there would force the Agent Registry SDK + IAM into all of them. The orchestrator is a single Lambda that already loads `blueprintConfig` and assembles the payload — exactly how `cedar_policies` already flows. Trade-off: an unresolvable ref surfaces as a FAILED task rather than a 422 at submit. This is still fail-closed (the task never runs with a missing/substituted asset), and Blueprint refs are already validated at synth by the construct.
 
@@ -249,6 +249,11 @@ When set, the stack adds a `Blueprint` for `owner/repo` pinning
 published to the registry first (they are illustrative, not seeded) — otherwise
 task admission fails closed on the unresolved pins. Leave the flag unset for a
 normal deploy.
+
+The flag is read at every synthesis. A deploy without it, after one with it,
+removes that `Blueprint`: the repository's record is marked removed and loses its
+per-repo settings, also those stored with `bgagent repo onboard`
+([REPO_ONBOARDING.md](./REPO_ONBOARDING.md#blueprint-construct)).
 
 ## 13. Accepted risk
 

@@ -95,8 +95,8 @@ An unrestricted tool surface increases the risk of confused deputy attacks and u
 
 | Control | Scope |
 |---------|-------|
-| The workflow's tool list (`agent_config.allowed_tools`) | `Bash`, `Write` and `Edit` are withheld from a session whose list does not name them, and `NotebookEdit` is withheld with `Edit` (`_resolve_disallowed_tools` in `agent/src/runner.py`). An empty list stands for the full built-in set |
-| Off-session tools | `Workflow`, `Task`, `Agent`, `Monitor`, `SendMessage`, `CronCreate`, `CronDelete`, `CronList` and `ScheduleWakeup` are withheld from every task |
+| The workflow's tool list (`agent_config.allowed_tools`) | A session has the built-in tools its list names and no other (`_resolve_tools` in `agent/src/runner.py`), and `NotebookEdit` only when the list also names `Edit` (`_resolve_disallowed_tools`). A workflow file's list has at least one entry. The tools of MCP servers are not limited by the list |
+| Off-session tools | `Workflow`, `Task`, `Agent`, `Monitor`, `SendMessage`, `CronCreate`, `CronDelete`, `CronList` and `ScheduleWakeup` are withheld from every task, whatever its list names |
 | Cedar rules | The rules deny (hard tier) or ask for approval of (soft tier) the calls their patterns match (see [Mid-execution enforcement](#mid-execution-enforcement) and [CEDAR_HITL_GATES.md](./CEDAR_HITL_GATES.md)) |
 
 The tool gateway (AgentCore Gateway, [ADR-019](../decisions/ADR-019-agentcore-gateway-tool-federation.md)) is an optional module and off by default. Where MCP servers, skills and the repository's own configuration come from is in [WORKFLOWS.md](./WORKFLOWS.md) ("Agent configuration: the three planes").

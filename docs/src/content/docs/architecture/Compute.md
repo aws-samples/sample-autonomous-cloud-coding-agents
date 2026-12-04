@@ -231,10 +231,10 @@ Route 53 Resolver DNS Firewall checks each DNS lookup from the VPC against a dom
 
 **Default: logged, not blocked.** A lookup of a name off the allowlist is logged (ALERT) and answered. The context key `dnsFirewallEnforce=true` makes the third rule BLOCK, with the answer `NODATA`, in both network topologies. The rollout process:
 
-1. Deploy without the key (the default)
+1. Deploy with the key as `cdk/cdk.json` ships it, `false` (the default)
 2. Analyze DNS query logs over 1-2 weeks
 3. Add missing domains to baseline or Blueprint `egressAllowlist`
-4. Deploy with `dnsFirewallEnforce=true` to enforce blocking. The [deployment guide](/sample-autonomous-cloud-coding-agents/getting-started/deployment-guide#dns-firewall-mode) says how to pass the key and what blocking covers. Blocking has not been exercised on a deployed stack.
+4. Deploy with `dnsFirewallEnforce=true` to enforce blocking. The output `DnsFirewallMode` of the stack that holds the firewall then reads `BLOCK`. The [deployment guide](/sample-autonomous-cloud-coding-agents/getting-started/deployment-guide#dns-firewall-mode) says how to pass the key and what blocking covers. Blocking has not been exercised on a deployed stack.
 
 Configured with `FirewallFailOpen: ENABLED` so a DNS Firewall outage does not kill running sessions.
 
