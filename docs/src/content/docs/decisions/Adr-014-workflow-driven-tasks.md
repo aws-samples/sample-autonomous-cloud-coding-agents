@@ -4,6 +4,7 @@ title: "ADR-014: Workflow-driven tasks with an agent-side step runner"
 
 **Status:** accepted
 **Date:** 2026-06-04
+**Last-updated:** 2026-12-03
 **Implementation:** Shipped ([#248](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/248)). The `task_type` enum is removed; `workflow_ref` resolves to a pinned `resolved_workflow` ({id, version}) at the create-task boundary, and the agent runs first-party workflows (`coding/new-task-v1`, `coding/pr-iteration-v1`, `coding/pr-review-v1`, plus repo-less `default/agent-v1` and `knowledge/web-research-v1`) via the agent-side step runner. The Cedar `context.read_only` migration (Phase 2a) and the repo-optional schema freeze are in place (see the 2026-06-08 addenda).
 
 ## Context
@@ -104,17 +105,37 @@ Open: whether the repository lane moves onto the runner, the runner is retired, 
 
 ## Addendum (2026-11-28): read-only, tool lists and repository-optional workflows as built
 
-This addendum records the state of the code. It is not a decision.
+This addendum records the state of the code. Where it says what a repository-optional workflow delivers for a request that names a repository, it describes a decision: the [amendment of 2026-12-03](#amendment-2026-12-03-the-default-workflow-opens-no-pull-request) records that decision and its consequences.
 
 **Read-only.** For a workflow with `read_only: true` the runner withholds `Write`, `Edit` and `NotebookEdit` from the session, and the hard rules `read_only_forbid_write` and `read_only_forbid_edit` refuse a call of them (the engine evaluates a `NotebookEdit` under the `Edit` tool as well).
 
-**A workflow's tool list.** `agent_config.allowed_tools` reaches the Claude Agent SDK as its auto-approve list. The runner also builds the SDK's list of withheld tools from it (`_resolve_disallowed_tools` in `agent/src/runner.py`): each of `Bash`, `Write` and `Edit` that the list does not name is withheld, and `NotebookEdit` along with `Edit`. A task of `default/agent-v1` or `knowledge/web-research-v1`, whose lists name `Read`, `Glob`, `Grep` and `WebFetch`, has none of the tools `Bash`, `Write`, `Edit` and `NotebookEdit`.
+**A workflow's tool list.** `agent_config.allowed_tools` reaches the Claude Agent SDK as its auto-approve list. The runner also passes the tools the list names as the SDK's `tools` (`_resolve_tools` in `agent/src/runner.py`): a session has no built-in tool that the list does not name. The tools of MCP servers are not limited by the list. From the same list the runner builds the SDK's list of withheld tools (`_resolve_disallowed_tools`): each of `Bash`, `Write` and `Edit` that the list does not name is withheld, and `NotebookEdit` along with `Edit`. The workflow schema refuses an empty list. A task of `default/agent-v1` or `knowledge/web-research-v1`, whose lists name `Read`, `Glob`, `Grep` and `WebFetch`, has those four built-in tools and no other.
 
 **Repository configuration.** Where the decision and the consequence "Full agent-config surface, three planes" say that a workflow gates the repo plane via `repo_config`, the fields `repo_config.discover` and `repo_config.ignore` are declared and validated, and the runner does not read them yet. A task with a repository loads the repository's project configuration (`CLAUDE.md`, `.claude/`, `.mcp.json`); a task without one loads no on-disk settings.
 
 **A task of a repository-optional workflow whose request names a repository.** `requires_repo: false` leaves the repository optional. A task without a repository is given no GitHub token. A task of `default/agent-v1` or `knowledge/web-research-v1` whose request names a repository is delivered by the artifact branch of the repository lane: the repository is cloned for the agent to read, the platform runs no install and no build in it, the platform's GitHub token is not in the agent's environment once the clone is done, and `pipeline.run_task` delivers the agent's answer through the workflow's `deliver_artifact` step, inline like the steps the 2026-11-26 addendum lists. When the agent succeeded and the delivery did, the task ends `COMPLETED` with `artifact_uri` set and without a pull request; when the agent did not succeed, nothing is delivered, and a delivery that fails fails the task. This is a change of the runtime: both workflow files keep version 1.0.0. The clone that the review of #296 asked for, so that the agent has the repository its prompt names, stays; the build and the pull request go.
 
 **The default.** An absent `workflow_ref` keeps resolving to `default/agent-v1`, for the reasons sub-decision 4 and the consequence "Always a workflow" give. A request that should change a repository names a coding workflow (`coding/new-task-v1`).
+
+## Amendment (2026-12-03): the default workflow opens no pull request
+
+This amendment records a decision and its consequences. The addendum of 2026-11-28 describes the runtime that carries it out.
+
+**Decision.** A workflow whose primary outcome is an artifact delivers the agent's answer as that artifact, with or without a repository. Of the shipped workflows, `default/agent-v1` and `knowledge/web-research-v1` declare that outcome, and both leave the repository optional. When a request names a repository, it is cloned for the agent to read. The platform runs no install, no build and no lint in it, commits and pushes nothing, and opens no pull request.
+
+An absent `workflow_ref` resolves to `default/agent-v1` (sub-decision 4). A request to `POST /v1/tasks` or `POST /v1/webhooks/tasks` that names a repository and no `workflow_ref` therefore gets an object in the artifacts bucket and no pull request. Until this amendment such a task took the build and pull-request steps of the repository lane, and opened a pull request when its agent had changed files.
+
+**Why.** The default runs when a request names no workflow, so it must not change a repository that the request did not ask it to change. The consequence "Always a workflow" calls it a minimal default, in place of the heavyweight coding path, and its file declares the tools `Read`, `Glob`, `Grep` and `WebFetch` and the primary outcome `artifact`. A session has no built-in tool that its workflow's list does not name (addendum of 2026-11-28), so a task of the default workflow has no `Bash`, `Write` or `Edit`. It is not equipped to change a repository, and the repository lane fails a task that ends without a commit where the lane expects a new pull request. The delivery therefore follows the outcome that the workflow file declares.
+
+**Consequences.**
+
+- (−) A caller that relied on the default workflow for a pull request must send `workflow_ref: coding/new-task-v1`. `bgagent submit --repo`, the console and the Slack, Linear and Jira integrations send a coding workflow already and are not affected.
+- (!) Such callers have to be found before a deployed stack is upgraded. The deployment guide says how, under [Behavior changes on upgrade (#1103)](/sample-autonomous-cloud-coding-agents/getting-started/deployment-guide#behavior-changes-on-upgrade-1103), "Before the upgrade".
+- (!) The task holds another result. It ends `COMPLETED` with `artifact_uri` set and without `pr_url`; `build_passed` and `lint_passed` stay empty, because neither gate runs. `artifact_uri` names the object, `s3://<artifacts bucket>/artifacts/<task_id>/result.md`, which holds the answer after the agent's secret screen. The task detail returns the URI and not the text: reading the whole answer takes AWS credentials for that bucket. The task's events carry its first 200 characters in the `delivered_comment` milestone, 4,096 for a task submitted with `trace`.
+- (−) The artifacts bucket keeps the object for 7 days, where a pull request stays on GitHub. After that the task record still holds `artifact_uri`, and the object is gone.
+- (!) On the scoreboard a completed task of this kind counts as `no_new_pr` ("Finished, no new pull request").
+
+**Why an amendment and not a superseding ADR.** The [rules for changing an accepted ADR](/sample-autonomous-cloud-coding-agents/decisions/readme#changing-an-accepted-adr-refine-in-place-vs-supersede) ask for a superseding ADR when a decision is reversed, or when a reader who followed the old record would now do something different. Neither is the case. The four sub-decisions stand. Sub-decision 4, the default, is unchanged: an absent `workflow_ref` resolves to `default/agent-v1`. What changes is what that workflow delivers when the request names a repository, which this record did not decide: it describes the default as repo-less and minimal. A reader who followed the record sent `coding/new-task-v1` for a pull request, as the migration map of sub-decision 4 says (`new_task → coding/new-task-v1`), and does the same now. The callers that must change are those that relied on what the runtime did with a repository. For them the change is recorded here as a decision, with its consequences, and not among the notes on the state of the code.
 
 ## References
 
@@ -130,3 +151,7 @@ This addendum records the state of the code. It is not a decision.
 - Prior art: `origin/merge/akw-integration` (commit `9d066a8`) — AKW YAML registry and models (reconciled, scoped down)
 - [ADR-013](/sample-autonomous-cloud-coding-agents/decisions/adr-013-tiered-validation-pyramid) — the validation pyramid the `promotion_gate` layers onto
 - [ADR-005](/sample-autonomous-cloud-coding-agents/decisions/adr-005-feedback-loop) — the feedback loop that workflow trajectory-evolution would extend (future, out of scope)
+
+## Changelog
+
+- **2026-12-03 — Amendment on what the default workflow delivers; two addenda on the code as built.** The amendment of 2026-12-03 records as a decision that a workflow whose primary outcome is an artifact delivers it with or without a repository, so that a request without `workflow_ref` opens no pull request. The addenda of 2026-11-26 and 2026-11-28 record the step runner, read-only enforcement, tool lists and repository-optional workflows as built. The four sub-decisions are unchanged: the amendment decides a case they left open and says why it supersedes nothing, and the addenda describe the implementation.

@@ -2,6 +2,7 @@
 
 **Status:** accepted — Phase 2 implemented behind a flag (#990, 2026-11-04)
 **Date:** 2026-06-17 · amended 2026-11-04
+**Last-updated:** 2026-12-03
 
 ## Context
 
@@ -253,3 +254,7 @@ The GA wait still applies to **Phase 3**: defaulting the flag on and deprecating
 - ADR-006 (feature flags), ADR-015 (Jira integration), ADR-016 (pluggable identity and auth)
 - Linear Agents API — `https://linear.app/developers/agents`,
   `https://linear.app/developers/agent-interaction` (Developer Preview)
+
+## Changelog
+
+- **2026-12-03 — Project-mapping check: a mapping that records no workspace.** The amendment of 2026-11-04 said that the shared check admits mappings written before the owning workspace was recorded. It now says when: such a mapping is admitted while one workspace is active and refused when more are, and it names the answer of each channel. The decision is unchanged: the label trigger and the agent session still share one check, `lookupLinearProjectMapping`, and the sentence follows what that check and its callers do.

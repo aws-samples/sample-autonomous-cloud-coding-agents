@@ -2,6 +2,7 @@
 
 **Status:** accepted
 **Date:** 2026-06-08
+**Last-updated:** 2026-12-03
 **Revised:** 2026-08-05 by [#709](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/709)
 
 ## Context
@@ -79,3 +80,7 @@ Atlassian **rotates the `refresh_token` on every use**. Only trusted Lambda code
 - [JIRA_SETUP_GUIDE.md](../guides/JIRA_SETUP_GUIDE.md) — operational walkthrough
 - [LINEAR_SETUP_GUIDE.md](../guides/LINEAR_SETUP_GUIDE.md) — the analog integration this mirrors
 - Reference implementation: `cdk/src/constructs/jira-integration.ts`, `cdk/src/handlers/jira-*.ts`, `cdk/src/handlers/shared/jira-{verify,oauth-resolver,feedback}.ts`, `agent/src/jira_reactions.py`, `agent/src/channel_mcp.py`
+
+## Changelog
+
+- **2026-12-03 — Dedup key and channel registry follow the code.** Point 5 of "Where Jira forced divergence from the Linear copy" gives the dedup key with the tenant that now leads it. The Decision notes that the channel registry of `agent/src/channel_mcp.py` was removed on 2026-11-26, with its one entry, the non-functional Jira placeholder. The decision is unchanged: the label trigger, the signature check, the 8-hour dedup window and the REST path through Forge are as decided, and both edits follow the implementation.
