@@ -3138,10 +3138,16 @@ class TestCrashedTaskIsReported:
 
     @staticmethod
     def _crash(
-        *, setup_error: Exception | None = None, agent_result: AgentResult | None = None
+        *,
+        setup_error: Exception | None = None,
+        agent_result: AgentResult | None = None,
+        raises: type[Exception] = RuntimeError,
+        **task_kwargs,
     ) -> SimpleNamespace:
         """Run a task that raises in the repository setup (``setup_error``) or, once
-        the agent has returned ``agent_result``, in ``ensure_pr``.
+        the agent has returned ``agent_result``, in ``ensure_pr``. ``task_kwargs`` go
+        to ``run_task``: a task that opens no pull request raises where its test
+        says, an error of the class ``raises``.
 
         The pipeline's clock is stubbed: the repository setup takes 5 minutes and
         the agent 40. Returns the FAILED payload and the ``print_metrics`` mock."""
@@ -3174,7 +3180,7 @@ class TestCrashedTaskIsReported:
             patch("pipeline.get_disk_usage", return_value=0),
             patch("pipeline.print_metrics") as print_metrics,
             patch("pipeline.time") as pipeline_time,
-            pytest.raises(RuntimeError),
+            pytest.raises(raises),
         ):
             pipeline_time.time.side_effect = lambda: clock.now
             task_state.get_task.return_value = None
@@ -3186,6 +3192,7 @@ class TestCrashedTaskIsReported:
                 github_token="ghp_test",
                 aws_region="us-east-1",
                 task_id="t-crash",
+                **task_kwargs,
             )
         task_state.write_terminal.assert_called_once()
         _task_id, status, payload = task_state.write_terminal.call_args.args
@@ -3252,6 +3259,37 @@ class TestCrashedTaskIsReported:
         crashed = self._crash(setup_error=RuntimeError("clone failed"))
 
         crashed.print_metrics.assert_called_once_with(crashed.failed)
+
+    def test_delivery_that_raises_closes_its_step_and_fails_the_task_with_its_error(
+        self, monkeypatch
+    ):
+        # A task of default/agent-v1 with a repository delivers its answer where a
+        # coding task opens its pull request. Here the bucket refuses the upload.
+        # The step it started is closed as failed, as the workflow runner closes
+        # it for a task without a repository.
+        from botocore.exceptions import ClientError
+
+        refused = ClientError(
+            {"Error": {"Code": "AccessDenied", "Message": "Access Denied"}}, "PutObject"
+        )
+        monkeypatch.setenv("ARTIFACTS_BUCKET_NAME", "artifacts-bkt")
+        s3, progress = MagicMock(), MagicMock()
+        s3.put_object.side_effect = refused
+        with (
+            patch("aws_session.tenant_client", return_value=s3),
+            patch("pipeline._ProgressWriter", return_value=progress),
+        ):
+            crashed = self._crash(
+                agent_result=_agent_succeeded(result_text="The parser is in src/parse.py."),
+                raises=ClientError,
+                resolved_workflow={"id": "default/agent-v1", "version": "1.0.0"},
+            )
+
+        assert crashed.failed["error"] == f"ClientError: {refused}"
+        assert progress.write_agent_milestone.call_args_list[-2:] == [
+            call("step:deliver:start"),
+            call("step:deliver:failed"),
+        ]
 
 
 # ---------------------------------------------------------------------------

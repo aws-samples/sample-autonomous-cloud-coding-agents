@@ -284,8 +284,8 @@ def _deliver_plan_artifact(
     change, so the build/PR post-hooks do not apply. This delivers the agent's final
     result text through each ``deliver_artifact`` step of the workflow, in order:
     to the target the step names (``s3`` when it names none), between the step's
-    ``start`` and ``succeeded`` milestones, as the workflow runner does for a task
-    without a repository. A workflow without such a step delivers to ``s3``.
+    ``start`` and ``succeeded`` or ``failed`` milestones, as the workflow runner does
+    for a task without a repository. A workflow without such a step delivers to ``s3``.
     Returns the ``s3://`` URI. Raises on delivery
     failure — delivery is the terminal side effect, so a failure must surface as a
     FAILED task (caught by the pipeline's outer handler), not a silent success.
@@ -316,7 +316,11 @@ def _deliver_plan_artifact(
     for step in steps:
         key = step.name or step.kind
         progress.write_agent_milestone(f"step:{key}:start")
-        delivered = deliver_artifact(step.target or DEFAULT_DELIVER_TARGET, deliver_ctx)
+        try:
+            delivered = deliver_artifact(step.target or DEFAULT_DELIVER_TARGET, deliver_ctx)
+        except Exception:
+            progress.write_agent_milestone(f"step:{key}:failed")
+            raise
         progress.write_agent_milestone(f"step:{key}:succeeded")
         artifact_uri = delivered.artifact_uri or artifact_uri
     if not steps:

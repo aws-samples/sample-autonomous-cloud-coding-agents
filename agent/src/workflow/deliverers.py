@@ -25,7 +25,9 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+import output_scanner
 from shell import log
+from task_state import _screened
 
 if TYPE_CHECKING:
     from .runner import StepContext
@@ -37,7 +39,7 @@ ARTIFACT_KEY_PREFIX = "artifacts"
 
 # Deferral / deflection phrases that mean "the deliverable is NOT here — it will
 # arrive later / is running elsewhere". A repo-less task's final message IS the
-# deliverable (it is uploaded verbatim), so a message that merely PROMISES the
+# deliverable (it is uploaded as the artifact), so a message that merely PROMISES the
 # work is a silently-wrong artifact: the task would finalize COMPLETED with a
 # placeholder. The tool surface already blocks the Workflow/Task/Agent tools
 # that caused this (see runner._DISALLOWED_TOOLS), so this is only an exit-path
@@ -137,7 +139,13 @@ DEFAULT_DELIVER_TARGET = "s3"
 
 
 def _artifact_body(ctx: StepContext) -> bytes:
-    """The deliverable bytes: the agent's final result text."""
+    """The deliverable bytes: the agent's final result text, screened.
+
+    The S3 object and the ``delivered_comment`` milestone are both made of them,
+    so both show a marker where the task record's ``answer_text`` shows one: in
+    place of what the output scanner takes for a credential, and of a token the
+    agent holds.
+    """
     text = ctx.agent_result.result_text if ctx.agent_result else ""
     if not text:
         raise ValueError("deliver_artifact: agent produced no result text to deliver")
@@ -152,11 +160,18 @@ def _artifact_body(ctx: StepContext) -> bytes:
             f"deliver_artifact: artifact text is {len(text)} characters, exceeds the "
             f"{MAX_ARTIFACT_BYTES}-byte limit"
         )
+    # The scanner reads a text up to its own limit and returns that part: a
+    # longer answer would be delivered cut there.
+    if len(text) > output_scanner._MAX_SCAN_LENGTH:
+        raise ValueError(
+            f"deliver_artifact: artifact text is {len(text)} characters, more than the "
+            f"{output_scanner._MAX_SCAN_LENGTH} that the secret screen reads"
+        )
     # Reject a deferral/placeholder message before it can be uploaded as the
     # deliverable (exit-path backstop to the runner tool block). After the cap:
     # the scan makes two more copies of the text.
     _reject_if_deferral(text)
-    body = text.encode("utf-8")
+    body = _screened(text).encode("utf-8")
     # Precise byte check for the borderline case (multibyte chars can push a
     # within-character-budget string just over the byte cap).
     if len(body) > MAX_ARTIFACT_BYTES:
