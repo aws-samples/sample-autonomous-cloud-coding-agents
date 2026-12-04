@@ -152,10 +152,14 @@ export async function loadActiveRepoConfig(
   return config;
 }
 
-/** Scan RepoTable and return all repo configs. */
+/**
+ * Scan RepoTable and return all repo configs. A row that cannot be read is left out, and `onSkipped`
+ * gets a line that names it: by default the line goes to stderr.
+ */
 export async function listRepoConfigs(
   region: string,
   tableName: string,
+  onSkipped: (line: string) => void = (line) => console.warn(`⚠ ${line}`),
 ): Promise<RepoConfigRow[]> {
   const ddb = documentClient(region);
   const items: RepoConfigRow[] = [];
@@ -173,8 +177,8 @@ export async function listRepoConfigs(
         if (!(err instanceof CliError)) throw err;
         // RepoTable's key is a string `repo`, so a scanned item is refused for its `status` only.
         // `repo offboard`, like every other command, takes a key of the form owner/repo only.
-        console.warn(
-          `⚠ ${err.message} Skipping it; the API treats this repository as not onboarded. `
+        onSkipped(
+          `${err.message} Skipping it; the API treats this repository as not onboarded. `
           + (REPO_PATTERN.test(String(item.repo))
             ? `'bgagent repo offboard ${item.repo}' marks the record removed.`
             : `Its key is not of the form owner/repo, so no bgagent command takes it: delete the item from table '${tableName}'.`),

@@ -154,6 +154,10 @@ export async function runPlatformDoctor(
   checks.push(await checkGithubToken(region, githubTokenSecretArn));
   const activeRepoResult = await loadActiveRepos(region, repoTableName);
   checks.push(checkActiveRepos(repoTableName, activeRepoResult));
+  // One warning per record the listing left out, with the line the other commands write to stderr.
+  for (const detail of activeRepoResult.skipped) {
+    checks.push({ id: 'repo_record_readable', label: 'Repository record readable', status: 'warn', detail });
+  }
   checks.push(await checkBedrockModel(region, DEFAULT_BEDROCK_MODEL_ID));
   checks.push(await checkBedrockInferenceProfile(region, DEFAULT_BEDROCK_MODEL_ID, bedrockGeoRegion));
   checks.push(await checkGrantedModelProfiles(region, bedrockModelIds, bedrockGeoRegion));
@@ -571,15 +575,17 @@ async function checkGithubToken(
 async function loadActiveRepos(
   region: string,
   repoTableName: string | null,
-): Promise<{ readonly repos: RepoConfigRow[]; readonly error?: string }> {
-  if (!repoTableName) return { repos: [] };
+): Promise<{ readonly repos: RepoConfigRow[]; readonly skipped: readonly string[]; readonly error?: string }> {
+  const skipped: string[] = [];
+  if (!repoTableName) return { repos: [], skipped };
   try {
     return {
-      repos: (await listRepoConfigs(region, repoTableName))
+      repos: (await listRepoConfigs(region, repoTableName, (line) => { skipped.push(line); }))
         .filter((repo) => repo.status === 'active'),
+      skipped,
     };
   } catch (err) {
-    return { repos: [], error: err instanceof Error ? err.message : String(err) };
+    return { repos: [], skipped, error: err instanceof Error ? err.message : String(err) };
   }
 }
 

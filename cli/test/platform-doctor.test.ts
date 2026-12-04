@@ -114,6 +114,62 @@ describe('doctor stack outputs', () => {
   });
 });
 
+describe('doctor verdict for a repository record it cannot read', () => {
+  test('warns once per record, with the record, the reason and what retires it, and writes nothing to stderr', async () => {
+    stackOutputMock.mockImplementation(async (_region: string, _stack: string, output: string) =>
+      (output === 'RepoTableName' ? 'RepoTable-dev' : null));
+    ddbSendMock.mockResolvedValue({
+      Items: [
+        { repo: 'acme/a', status: 'active' },
+        { repo: 'acme/paused', status: 'paused', build_command: 'make release' },
+        { repo: 'acme-typo' },
+      ],
+    });
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
+    try {
+      const checks = await runPlatformDoctor({ region: 'us-east-1', stackName: 'Abca' });
+
+      const warning = { id: 'repo_record_readable', label: 'Repository record readable', status: 'warn' };
+      expect(checks.filter((c) => c.id === 'repo_record_readable')).toEqual([
+        {
+          ...warning,
+          detail: "RepoTable row for 'acme/paused' has unexpected status 'paused' (expected one of active, removed). "
+            + "Skipping it; the API treats this repository as not onboarded. 'bgagent repo offboard acme/paused' marks the record removed.",
+        },
+        {
+          ...warning,
+          detail: "RepoTable row for 'acme-typo' has unexpected status 'undefined' (expected one of active, removed). "
+            + 'Skipping it; the API treats this repository as not onboarded. '
+            + "Its key is not of the form owner/repo, so no bgagent command takes it: delete the item from table 'RepoTable-dev'.",
+        },
+      ]);
+      // The repository check keeps its verdict over the records that were read.
+      expect(checks.find((c) => c.id === 'active_repos')).toEqual(expect.objectContaining({
+        status: 'pass',
+        detail: '1 active repo(s) in RepoTable-dev.',
+      }));
+      expect(checks.map((c) => c.id).join(' ')).toContain('active_repos repo_record_readable repo_record_readable');
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  test('still names a record it left out when a later page of the scan fails', async () => {
+    stackOutputMock.mockImplementation(async (_region: string, _stack: string, output: string) =>
+      (output === 'RepoTableName' ? 'RepoTable-dev' : null));
+    ddbSendMock
+      .mockResolvedValueOnce({ Items: [{ repo: 'acme/paused', status: 'paused' }], LastEvaluatedKey: { repo: 'acme/paused' } })
+      .mockRejectedValueOnce(new Error('Rate exceeded'));
+
+    const checks = await runPlatformDoctor({ region: 'us-east-1', stackName: 'Abca' });
+
+    expect(checks.find((c) => c.id === 'active_repos')).toEqual(expect.objectContaining({ status: 'fail', detail: 'Rate exceeded' }));
+    expect(checks.filter((c) => c.id === 'repo_record_readable').map((c) => c.detail))
+      .toEqual([expect.stringContaining("RepoTable row for 'acme/paused'")]);
+  });
+});
+
 describe('doctor verdict for Linear signing-secret provenance', () => {
   const REG = 'LinearWorkspaceRegistry';
 
