@@ -17,16 +17,18 @@
  *  SOFTWARE.
  */
 
+import { AdminGetUserCommand, CognitoIdentityProviderClient } from '@aws-sdk/client-cognito-identity-provider';
 import { GetCommand, PutCommand, DeleteCommand } from '@aws-sdk/lib-dynamodb';
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import { ulid } from 'ulid';
 import { extractUserId } from './gateway';
 import { logger } from './logger';
 import { ErrorCode, errorResponse, successResponse } from './response';
-import { makeDocClient } from './ua';
+import { makeClient, makeDocClient } from './ua';
 import { parseBody } from './validation';
 
 const ddb = makeDocClient();
+const cognito = makeClient(CognitoIdentityProviderClient);
 
 /** Longest code a request may carry. The codes the surfaces issue are much shorter. */
 const MAX_CODE_LENGTH = 64;
@@ -56,6 +58,9 @@ export interface LinkSpec {
  * code. It deletes the pending row and maps the surface identity stored with the code
  * to that user. A code is redeemed once: the delete is conditional, and of several
  * requests with one code only the one whose delete succeeds maps.
+ *
+ * The caller must be an enabled user of the pool `USER_POOL_ID` when the request
+ * arrives: a token that is still valid does not show it, so the handler asks the pool.
  */
 export function makeLinkHandler(spec: LinkSpec): (event: APIGatewayProxyEvent) => Promise<APIGatewayProxyResult> {
   return async (event) => {
@@ -76,6 +81,32 @@ export function makeLinkHandler(spec: LinkSpec): (event: APIGatewayProxyEvent) =
       if (code.length > MAX_CODE_LENGTH) {
         return errorResponse(400, ErrorCode.VALIDATION_ERROR, `The "code" field must be at most ${MAX_CODE_LENGTH} characters.`, requestId);
       }
+
+      // The token's `cognito:username` is the name the pool holds the user under. Where
+      // the request carries none (an authorizer that passes a user id and no claims), the
+      // user id stands in: the pool finds its own users by it.
+      const tokenUsername = event.requestContext.authorizer?.claims?.['cognito:username'];
+      let enabled = false;
+      try {
+        enabled = (await cognito.send(new AdminGetUserCommand({
+          UserPoolId: process.env.USER_POOL_ID,
+          Username: typeof tokenUsername === 'string' && tokenUsername ? tokenUsername : userId,
+        }))).Enabled === true;
+      } catch (err) {
+        if ((err as { name?: string })?.name !== 'UserNotFoundException') {
+          logger.error(`${spec.surface} link could not read the Cognito user`, {
+            platform_user_id: userId,
+            error: err instanceof Error ? err.message : String(err),
+            request_id: requestId,
+          });
+          return errorResponse(500, ErrorCode.INTERNAL_ERROR, 'Internal server error.', requestId);
+        }
+      }
+      if (!enabled) {
+        logger.warn(`${spec.surface} link refused: the Cognito user is disabled or gone`, { platform_user_id: userId, request_id: requestId });
+        return errorResponse(403, ErrorCode.FORBIDDEN, 'Your account is not active.', requestId);
+      }
+
       const pendingKey = { [spec.identityAttr]: `pending#${code}` };
       const nowSeconds = Math.floor(Date.now() / 1000);
       const refuse = () => {

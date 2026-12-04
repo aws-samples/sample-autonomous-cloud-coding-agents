@@ -20,7 +20,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { ListUsersCommand } from '@aws-sdk/client-cognito-identity-provider';
+import { AdminDisableUserCommand, ListUsersCommand } from '@aws-sdk/client-cognito-identity-provider';
 import { QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { resolveCognitoAdminContext } from '../../src/cognito-admin';
 import { decodeBundle, encodeBundle, generateTempPassword, makeAdminCommand } from '../../src/commands/admin';
@@ -289,16 +289,22 @@ describe('admin revoke-links and delete-user', () => {
     ]);
   });
 
-  test('delete-user ends the links of the user, then deletes the user', async () => {
-    await runAdmin('delete-user', 'teammate@example.com');
+  test('delete-user disables the user, then ends the links of the user, then deletes the user', async () => {
+    await runAdmin('delete-user', 'teammate@example.com', '--stack-name', 'my-stack');
 
+    // The check ahead of the disable and the links step each read the stack that was named.
+    expect(jest.mocked(getStackOutputs).mock.calls.map(([region, stack]) => [region, stack]))
+      .toEqual([['us-east-1', 'my-stack'], ['us-east-1', 'my-stack']]);
     expect(sentCommands()).toEqual([
       'ListUsersCommand',
+      'ListUsersCommand', 'AdminDisableUserCommand',
       'QueryCommand', 'UpdateCommand',
       'QueryCommand', 'UpdateCommand', 'UpdateCommand',
       'ListUsersCommand', 'AdminDeleteUserCommand',
     ]);
     expect(queriedUsers()).toEqual(['sub-1', 'sub-1']);
+    // The disable and the delete name the user by its Cognito Username.
+    expect(send.mock.calls[2][0].input).toEqual({ UserPoolId: 'us-east-1_abc', Username: 'username-1' });
     expect(send.mock.lastCall![0].input).toEqual({ UserPoolId: 'us-east-1_abc', Username: 'username-1' });
     expect(consoleSpy.mock.calls).toEqual([
       ['✓ Ended the account links of sub-1: Slack 1, Linear 2, Jira not deployed'],
@@ -306,16 +312,32 @@ describe('admin revoke-links and delete-user', () => {
     ]);
   });
 
-  test('delete-user leaves the user in place when ending the links fails', async () => {
+  test('delete-user leaves the user disabled and in place when ending the links fails, and says how to finish', async () => {
     const denied = Object.assign(new Error('not authorized to perform: dynamodb:Query'), { name: 'AccessDeniedException' });
     send.mockImplementation(async (command: unknown) => {
       if (command instanceof QueryCommand) throw denied;
       return answer(command);
     });
 
+    await expect(runAdmin('delete-user', 'teammate@example.com')).rejects.toThrow(new CliError(
+      'The account links of teammate@example.com could not be ended: not authorized to perform: dynamodb:Query\n'
+      + 'The Cognito user is disabled and was not deleted. Run the command again to end the links and delete the user.',
+    ));
+
+    expect(sentCommands()).toEqual(['ListUsersCommand', 'ListUsersCommand', 'AdminDisableUserCommand', 'QueryCommand']);
+    expect(consoleSpy).not.toHaveBeenCalled();
+  });
+
+  test('delete-user ends no link and deletes no user when the user cannot be disabled', async () => {
+    const denied = Object.assign(new Error('not authorized to perform: cognito-idp:AdminDisableUser'), { name: 'AccessDeniedException' });
+    send.mockImplementation(async (command: unknown) => {
+      if (command instanceof AdminDisableUserCommand) throw denied;
+      return answer(command);
+    });
+
     await expect(runAdmin('delete-user', 'teammate@example.com')).rejects.toBe(denied);
 
-    expect(sentCommands()).toEqual(['ListUsersCommand', 'QueryCommand']);
+    expect(sentCommands()).toEqual(['ListUsersCommand', 'ListUsersCommand', 'AdminDisableUserCommand']);
     expect(consoleSpy).not.toHaveBeenCalled();
   });
 
@@ -332,7 +354,7 @@ describe('admin revoke-links and delete-user', () => {
         .rejects.toThrow("Stack 'backgroundagent-dev' is not the deployment of user pool us-east-1_abc");
     }
 
-    // Only delete-user's lookup of the user's id: no table was read or written, and no user deleted.
+    // Only delete-user's lookup of the user's id: no user was disabled or deleted, and no table read or written.
     expect(sentCommands()).toEqual(['ListUsersCommand']);
     expect(consoleSpy).not.toHaveBeenCalled();
   });

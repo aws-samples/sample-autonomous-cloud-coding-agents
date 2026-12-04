@@ -30,7 +30,15 @@ jest.mock('@aws-sdk/lib-dynamodb', () => ({
   DeleteCommand: jest.fn((input: unknown) => ({ _type: 'Delete', input })),
 }));
 
+const cognitoSend = jest.fn();
+jest.mock('@aws-sdk/client-cognito-identity-provider', () => ({
+  CognitoIdentityProviderClient: jest.fn(() => ({ send: cognitoSend })),
+  AdminGetUserCommand: jest.fn((input: unknown) => ({ input })),
+}));
+
 jest.mock('ulid', () => ({ ulid: jest.fn(() => 'REQ-ULID') }));
+
+process.env.USER_POOL_ID = 'us-east-1_pool';
 
 import { makeLinkHandler, type LinkSpec } from '../../../src/handlers/shared/account-link';
 import { logger } from '../../../src/handlers/shared/logger';
@@ -64,16 +72,22 @@ function pendingRow(overrides: Record<string, unknown> = {}): Record<string, unk
   };
 }
 
-function linkEvent(body: unknown, userId = 'user-a'): APIGatewayProxyEvent {
+/** A request as the API's Cognito authorizer hands it over: the claims of the caller's ID token. */
+function linkEvent(body: unknown, userId = 'user-a', claims: Record<string, string> = { 'cognito:username': `name-of-${userId}` }): APIGatewayProxyEvent {
   return {
     body: JSON.stringify(body),
-    requestContext: { authorizer: { claims: { sub: userId } } },
+    requestContext: { authorizer: { claims: { sub: userId, ...claims } } },
   } as unknown as APIGatewayProxyEvent;
 }
 
 /** The error DynamoDB answers with when the condition of a write does not hold. */
 function conditionFailed(): Error {
   return Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' });
+}
+
+/** The error Cognito answers with for a user the pool does not hold. */
+function userNotFound(): Error {
+  return Object.assign(new Error('User does not exist.'), { name: 'UserNotFoundException' });
 }
 
 /**
@@ -99,15 +113,72 @@ const sent = (type?: Sent['_type']): Sent[] => ddbSend.mock.calls.map(([command]
 
 describe('makeLinkHandler', () => {
   let warn: jest.SpyInstance;
+  let error: jest.SpyInstance;
 
   beforeEach(() => {
     ddbSend.mockReset();
+    // The pool holds every caller as an enabled user, unless a test says otherwise.
+    cognitoSend.mockReset().mockResolvedValue({ Enabled: true });
     warn = jest.spyOn(logger, 'warn').mockImplementation(() => undefined);
     jest.spyOn(logger, 'info').mockImplementation(() => undefined);
-    jest.spyOn(logger, 'error').mockImplementation(() => undefined);
+    error = jest.spyOn(logger, 'error').mockImplementation(() => undefined);
   });
 
   afterEach(() => jest.restoreAllMocks());
+
+  test('asks the pool for the user that the token names, before it reads the code', async () => {
+    tableWith(pendingRow());
+
+    const result = await handler(linkEvent({ code: CODE }, 'user-a'));
+
+    expect(result.statusCode).toBe(200);
+    expect(cognitoSend.mock.calls.map(([command]) => command.input)).toEqual([{ UserPoolId: 'us-east-1_pool', Username: 'name-of-user-a' }]);
+    expect(cognitoSend.mock.invocationCallOrder[0]).toBeLessThan(ddbSend.mock.invocationCallOrder[0]);
+  });
+
+  test('asks the pool for the user id when the request carries no cognito:username', async () => {
+    tableWith(pendingRow());
+
+    const result = await handler(linkEvent({ code: CODE }, 'user-a', {}));
+
+    expect(result.statusCode).toBe(200);
+    expect(cognitoSend.mock.calls.map(([command]) => command.input)).toEqual([{ UserPoolId: 'us-east-1_pool', Username: 'user-a' }]);
+  });
+
+  test.each<[string, () => void, Record<string, unknown>]>([
+    ['a disabled user', () => cognitoSend.mockResolvedValue({ Enabled: false }), {}],
+    ['a disabled user in a dry run', () => cognitoSend.mockResolvedValue({ Enabled: false }), { dry_run: true }],
+    ['a user the pool does not hold', () => cognitoSend.mockRejectedValue(userNotFound()), {}],
+    ['a user the pool does not hold, in a dry run', () => cognitoSend.mockRejectedValue(userNotFound()), { dry_run: true }],
+    ['a user whose record does not say that it is enabled', () => cognitoSend.mockResolvedValue({}), {}],
+  ])('answers 403 to %s, with a warn line, and neither reads nor redeems the code', async (_case, arrange, extra) => {
+    tableWith(pendingRow());
+    arrange();
+
+    const result = await handler(linkEvent({ code: CODE, ...extra }, 'user-a'));
+
+    expect(result.statusCode).toBe(403);
+    expect(JSON.parse(result.body).error).toMatchObject({ code: 'FORBIDDEN', message: 'Your account is not active.' });
+    expect(sent()).toEqual([]);
+    expect(warn.mock.calls).toEqual([['Acme link refused: the Cognito user is disabled or gone', { platform_user_id: 'user-a', request_id: 'REQ-ULID' }]]);
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  test.each([{}, { dry_run: true }])('answers 500, with an error line of its own, and neither reads nor redeems the code when the pool cannot be asked (%j)', async (extra) => {
+    tableWith(pendingRow());
+    cognitoSend.mockRejectedValue(Object.assign(new Error('Rate exceeded'), { name: 'TooManyRequestsException' }));
+
+    const result = await handler(linkEvent({ code: CODE, ...extra }, 'user-a'));
+
+    expect(result.statusCode).toBe(500);
+    expect(sent()).toEqual([]);
+    expect(error.mock.calls).toEqual([['Acme link could not read the Cognito user', {
+      platform_user_id: 'user-a',
+      error: 'Rate exceeded',
+      request_id: 'REQ-ULID',
+    }]]);
+    expect(warn).not.toHaveBeenCalled();
+  });
 
   test('deletes the pending row, on the condition that it is pending and not expired, before it writes the mapping', async () => {
     tableWith(pendingRow());

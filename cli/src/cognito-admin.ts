@@ -20,6 +20,7 @@
 import {
   AdminCreateUserCommand,
   AdminDeleteUserCommand,
+  AdminDisableUserCommand,
   AdminSetUserPasswordCommand,
   CognitoIdentityProviderClient,
   ListUsersCommand,
@@ -140,6 +141,16 @@ export async function adminInviteUser(
     }
     throw err;
   }
+}
+
+/** Disable a user: Cognito then refuses its sign-in and issues it no new token. */
+export async function adminDisableUser(
+  ctx: CognitoAdminContext,
+  emailOrUsername: string,
+): Promise<void> {
+  const client = cognitoClient(ctx.region);
+  const username = await resolveCognitoUsername(client, ctx.userPoolId, emailOrUsername);
+  await client.send(new AdminDisableUserCommand({ UserPoolId: ctx.userPoolId, Username: username }));
 }
 
 export async function adminDeleteUser(

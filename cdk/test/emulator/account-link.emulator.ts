@@ -28,22 +28,31 @@
  * The pending rows are seeded here in the shape the Slack command processor writes
  * them: its writer is not exported and answers through Slack.
  *
+ * The handler asks the user pool for its caller, so every caller is a user of a pool
+ * that this file creates, and a disabled or deleted one is refused by what Cognito
+ * answers for it.
+ *
  * Runs only through `jest.emulator.config.js` (see ./harness).
  */
 
 import { randomBytes, randomUUID } from 'node:crypto';
+import {
+  AdminCreateUserCommand, AdminDeleteUserCommand, AdminDisableUserCommand, CognitoIdentityProviderClient,
+  CreateUserPoolCommand, DeleteUserPoolCommand,
+} from '@aws-sdk/client-cognito-identity-provider';
 import { GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
 import { RemovalPolicy } from 'aws-cdk-lib';
 import type { CfnTable } from 'aws-cdk-lib/aws-dynamodb';
-import type { APIGatewayProxyResult } from 'aws-lambda';
+import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import { integrationTable } from '../../src/constructs/integration-parts';
 
-// The handler reads its configuration at module load, so the environment is set
-// before it is imported. The name is unique to this file's run.
+// The handler reads its table at module load, so the environment is set before it is
+// imported. The name is unique to this file's run. The id of the user pool is the
+// emulator's to give: the handler reads it at each request.
 const TABLE = `emu-${randomUUID().slice(0, 8)}-slack-users`;
 process.env.SLACK_USER_MAPPING_TABLE_NAME = TABLE;
 
-import { makeDocClient } from '../../src/handlers/shared/ua';
+import { makeClient, makeDocClient } from '../../src/handlers/shared/ua';
 import { handler as slackLink } from '../../src/handlers/slack-link';
 import { apiEvent, emulatorTables } from './harness';
 
@@ -53,9 +62,23 @@ const CODE_BYTES = 5;
 const CODE_TTL_S = 600;
 
 const ddb = makeDocClient();
+const cognito = makeClient(CognitoIdentityProviderClient);
 
-/** A user or member no other test has written for, so tests need no cleanup between them. */
+/** A member no other test has written for, so tests need no cleanup between them. */
 const newId = (prefix: string): string => `${prefix}-${randomUUID()}`;
+
+/** A user of the pool, by the two claims of its ID token that the handler reads. */
+interface Caller { readonly sub: string; readonly username: string }
+
+/** A new, enabled user of the pool. */
+async function newUser(): Promise<Caller> {
+  const { User } = await cognito.send(new AdminCreateUserCommand({
+    UserPoolId: process.env.USER_POOL_ID,
+    Username: `${randomUUID()}@example.com`,
+    MessageAction: 'SUPPRESS',
+  }));
+  return { username: User!.Username!, sub: User!.Attributes!.find((attribute) => attribute.Name === 'sub')!.Value! };
+}
 
 /** Write the pending row of a new code for `member`, and return the code. */
 async function issueCode(member: string): Promise<string> {
@@ -75,8 +98,14 @@ async function issueCode(member: string): Promise<string> {
   return code;
 }
 
-const redeem = (user: string, code: string): Promise<APIGatewayProxyResult> =>
-  slackLink(apiEvent(user, { httpMethod: 'POST', path: '/v1/slack/link', body: JSON.stringify({ code }) }));
+const redeem = (user: Caller, code: string): Promise<APIGatewayProxyResult> => slackLink(apiEvent(user.sub, {
+  httpMethod: 'POST',
+  path: '/v1/slack/link',
+  body: JSON.stringify({ code }),
+  requestContext: {
+    authorizer: { claims: { 'sub': user.sub, 'cognito:username': user.username } },
+  } as unknown as APIGatewayProxyEvent['requestContext'],
+}));
 
 async function row(identity: string): Promise<Record<string, unknown> | undefined> {
   return (await ddb.send(new GetCommand({ TableName: TABLE, Key: { slack_identity: identity }, ConsistentRead: true }))).Item;
@@ -90,28 +119,58 @@ describe('redeeming an account-link code against the AWS Emulator', () => {
     });
     (table.node.defaultChild as CfnTable).tableName = TABLE;
   });
-  afterAll(() => ddb.destroy());
+  beforeAll(async () => {
+    // E-mail address as the username, as TaskApi declares its pool.
+    const { UserPool } = await cognito.send(new CreateUserPoolCommand({ PoolName: `emu-${randomUUID().slice(0, 8)}-users`, UsernameAttributes: ['email'] }));
+    process.env.USER_POOL_ID = UserPool!.Id!;
+  });
+  afterAll(async () => {
+    if (process.env.USER_POOL_ID) await cognito.send(new DeleteUserPoolCommand({ UserPoolId: process.env.USER_POOL_ID }));
+    cognito.destroy();
+    ddb.destroy();
+  });
 
   test('a code maps its identity to the caller once, and its row is gone', async () => {
     const member = newId('U');
-    const user = newId('user');
+    const user = await newUser();
     const code = await issueCode(member);
 
     const result = await redeem(user, code);
 
     expect(result.statusCode).toBe(200);
-    expect(await row(`${TEAM}#${member}`)).toMatchObject({ platform_user_id: user, slack_team_id: TEAM, slack_user_id: member, status: 'active' });
+    expect(await row(`${TEAM}#${member}`)).toMatchObject({ platform_user_id: user.sub, slack_team_id: TEAM, slack_user_id: member, status: 'active' });
     expect(await row(`pending#${code}`)).toBeUndefined();
 
-    const again = await redeem(newId('user'), code);
+    const again = await redeem(await newUser(), code);
 
     expect(again.statusCode).toBe(404);
-    expect(await row(`${TEAM}#${member}`)).toMatchObject({ platform_user_id: user });
+    expect(await row(`${TEAM}#${member}`)).toMatchObject({ platform_user_id: user.sub });
+  });
+
+  test('a disabled user and a deleted user redeem nothing, and the code stays for another user', async () => {
+    const member = newId('U');
+    const leaver = await newUser();
+    const code = await issueCode(member);
+
+    await cognito.send(new AdminDisableUserCommand({ UserPoolId: process.env.USER_POOL_ID, Username: leaver.username }));
+    const disabled = await redeem(leaver, code);
+    await cognito.send(new AdminDeleteUserCommand({ UserPoolId: process.env.USER_POOL_ID, Username: leaver.username }));
+    const deleted = await redeem(leaver, code);
+
+    expect([disabled.statusCode, deleted.statusCode]).toEqual([403, 403]);
+    expect(await row(`${TEAM}#${member}`)).toBeUndefined();
+    expect(await row(`pending#${code}`)).toMatchObject({ status: 'pending' });
+
+    const user = await newUser();
+
+    expect((await redeem(user, code)).statusCode).toBe(200);
+    expect(await row(`${TEAM}#${member}`)).toMatchObject({ platform_user_id: user.sub });
   });
 
   test('of several requests with one code at once, one maps', async () => {
     const member = newId('U');
-    const users = Array.from({ length: CONCURRENT_REQUESTS }, () => newId('user'));
+    const users: Caller[] = [];
+    for (let i = 0; i < CONCURRENT_REQUESTS; i += 1) users.push(await newUser());
     const code = await issueCode(member);
 
     // A first round, with a code nobody issued, leaves an open connection for every request. Without
@@ -126,7 +185,7 @@ describe('redeeming an account-link code against the AWS Emulator', () => {
     const linked = users.filter((_, i) => results[i].statusCode === 200);
     expect(linked).toHaveLength(1);
     expect(results.filter((result) => result.statusCode === 404)).toHaveLength(CONCURRENT_REQUESTS - 1);
-    expect(await row(`${TEAM}#${member}`)).toMatchObject({ platform_user_id: linked[0] });
+    expect(await row(`${TEAM}#${member}`)).toMatchObject({ platform_user_id: linked[0].sub });
     expect(await row(`pending#${code}`)).toBeUndefined();
   });
 });

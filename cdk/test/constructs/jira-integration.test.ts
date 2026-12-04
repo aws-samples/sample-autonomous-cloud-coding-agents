@@ -96,6 +96,21 @@ describe('JiraIntegration construct', () => {
     });
   });
 
+  test('the link function gets the id of the user pool and may read a user of that pool, its only Cognito action', () => {
+    const ofLinkFn = (type: string) => Object.entries(template.findResources(type))
+      .filter(([logicalId]) => logicalId.startsWith('JiraIntegrationLinkFn')).map(([, resource]) => resource);
+    const functions = ofLinkFn('AWS::Lambda::Function');
+    expect(functions).toHaveLength(1);
+    expect(functions[0].Properties.Environment.Variables.USER_POOL_ID).toEqual({ Ref: expect.stringMatching(/^TestUserPool/) });
+    const statements = ofLinkFn('AWS::IAM::Policy')
+      .flatMap((policy) => policy.Properties.PolicyDocument.Statement as Array<{ Action: string | string[] }>);
+    expect(statements.filter((statement) => [statement.Action].flat().some((action) => action.startsWith('cognito-idp:')))).toEqual([{
+      Action: 'cognito-idp:AdminGetUser',
+      Effect: 'Allow',
+      Resource: { 'Fn::GetAtt': [expect.stringMatching(/^TestUserPool/), 'Arn'] },
+    }]);
+  });
+
   test('creates one Secrets Manager secret (webhook signing) — OAuth tokens are CLI-created at runtime', () => {
     template.resourceCountIs('AWS::SecretsManager::Secret', 1);
     template.hasResourceProperties('AWS::SecretsManager::Secret', {

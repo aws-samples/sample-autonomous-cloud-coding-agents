@@ -21,9 +21,10 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Command } from 'commander';
-import { revokeAccountLinks } from '../account-links';
+import { linkTablesOfPool, revokeAccountLinks } from '../account-links';
 import {
   adminDeleteUser,
+  adminDisableUser,
   adminInviteUser,
   adminResetPassword,
   assertLikelyEmail,
@@ -195,15 +196,28 @@ export function makeAdminCommand(): Command {
   admin.addCommand(
     addAdminContextOptions(
       new Command('delete-user')
-        .description('Delete a Cognito user from the user pool, after ending the account links of the user as revoke-links does (same DynamoDB permissions)')
+        .description('Delete a Cognito user from the user pool: disables the user, ends the account links of the user as revoke-links does, then deletes the user (operator IAM: that of revoke-links, and cognito-idp:ListUsers, cognito-idp:AdminDisableUser and cognito-idp:AdminDeleteUser on the user pool)')
         .argument('<email>', 'Email / username of the user to delete')
         .action(async (email: string, opts) => {
           assertLikelyEmail(email);
           const ctx = await resolveCognitoAdminContext(opts);
           // The links are found by the user's id, which is read from the Cognito record before it
-          // is deleted. A failure to end them leaves the user in place, so that the command can
-          // be run again.
-          await revokeLinksAndReport(opts, ctx.userPoolId, await resolveCognitoSub(ctx, email));
+          // is deleted, and a stack of another pool is refused before anything is changed. Then
+          // the user is disabled: from then on Cognito issues it no token and the link routes
+          // refuse it. A failure to end the links leaves the user disabled and in place, so that
+          // the command can be run again.
+          const userId = await resolveCognitoSub(ctx, email);
+          const { region, stackName } = resolveOperatorContext(opts);
+          await linkTablesOfPool(region, stackName, ctx.userPoolId);
+          await adminDisableUser(ctx, email);
+          try {
+            await revokeLinksAndReport(opts, ctx.userPoolId, userId);
+          } catch (err) {
+            throw new CliError(
+              `The account links of ${email} could not be ended: ${err instanceof Error ? err.message : String(err)}\n`
+              + 'The Cognito user is disabled and was not deleted. Run the command again to end the links and delete the user.',
+            );
+          }
           await adminDeleteUser(ctx, email);
           console.log(`✓ Deleted Cognito user ${email}`);
         }),

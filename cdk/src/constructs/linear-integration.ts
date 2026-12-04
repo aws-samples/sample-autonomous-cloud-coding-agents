@@ -67,7 +67,7 @@ export interface LinearIntegrationProps {
   /** The existing REST API to add Linear routes to. */
   readonly api: apigw.RestApi;
 
-  /** Cognito user pool in which the budget check looks up the groups of a user. */
+  /** Cognito user pool in which the budget check looks up the groups of a user, and the link function its caller. */
   readonly userPool: cognito.IUserPool;
 
   /** Cognito authorizer of `api`, for the /linear/link and /linear/workspaces/{slug} routes. */
@@ -485,10 +485,13 @@ export class LinearIntegration extends Construct implements FeedbackTracker {
       timeout: Duration.seconds(10),
       environment: {
         LINEAR_USER_MAPPING_TABLE_NAME: this.userMappingTable.tableName,
+        USER_POOL_ID: props.userPool.userPoolId,
       },
       bundling: commonBundling,
     });
     this.userMappingTable.grantReadWriteData(linkFn);
+    // The link handler asks the pool whether the caller is still an enabled user.
+    props.userPool.grant(linkFn, 'cognito-idp:AdminGetUser');
 
     // --- Workspace removal (Cognito-authenticated, admin-only) ---
     // Backs `bgagent linear remove-workspace <slug>`: revokes/purges the

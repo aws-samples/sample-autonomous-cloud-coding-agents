@@ -30,12 +30,32 @@ const SURFACES = [
 ] as const;
 
 /**
+ * The user-mapping tables of a stack, by the stack output that names each: null where the stack
+ * has no such table. The links of a user are in the tables of the stack that deploys the user's
+ * pool, so a stack whose `UserPoolId` output is not `userPoolId` is refused.
+ */
+export async function linkTablesOfPool(
+  region: string,
+  stackName: string,
+  userPoolId: string,
+): Promise<Record<'UserPoolId' | typeof SURFACES[number]['output'], string | null>> {
+  const outputs = await getStackOutputs(region, stackName, ['UserPoolId', ...SURFACES.map((s) => s.output)]);
+  if (outputs.UserPoolId !== userPoolId) {
+    throw new CliError(
+      `Stack '${stackName}' is not the deployment of user pool ${userPoolId} (its UserPoolId output is ${outputs.UserPoolId ?? 'absent'}). `
+      + "Pass the --stack-name of that pool's deployment, or configure the CLI for this stack.",
+    );
+  }
+  return outputs;
+}
+
+/**
  * Ends the Slack, Linear and Jira account links of a platform user. Each of the user's rows in
  * a user-mapping table gets the status `revoked` and stays in the table; linking the identity
  * again writes its row anew.
  *
- * The links of a user are in the tables of the stack that deploys the user's pool. A stack whose
- * `UserPoolId` output is not `userPoolId` is refused, and nothing is written.
+ * The tables are those of {@link linkTablesOfPool}: for a stack of another pool nothing is
+ * written.
  *
  * Returns, for each surface, the number of links this call ended. A link that was ended before
  * is not counted and keeps its time. The number is null where the stack has no such table: the
@@ -47,13 +67,7 @@ export async function revokeAccountLinks(
   userPoolId: string,
   platformUserId: string,
 ): Promise<{ surface: string; revoked: number | null }[]> {
-  const outputs = await getStackOutputs(region, stackName, ['UserPoolId', ...SURFACES.map((s) => s.output)]);
-  if (outputs.UserPoolId !== userPoolId) {
-    throw new CliError(
-      `Stack '${stackName}' is not the deployment of user pool ${userPoolId} (its UserPoolId output is ${outputs.UserPoolId ?? 'absent'}). `
-      + "Pass the --stack-name of that pool's deployment, or configure the CLI for this stack.",
-    );
-  }
+  const outputs = await linkTablesOfPool(region, stackName, userPoolId);
   const ddb = documentClient(region);
   const revokedAt = new Date().toISOString();
   const counts: { surface: string; revoked: number | null }[] = [];
