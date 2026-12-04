@@ -27,6 +27,7 @@ import { Construct, IValidation } from 'constructs';
 // the construct layer stays decoupled from runtime-side types.
 import sharedConstants from '../../../contracts/constants.json';
 import { parseRef } from '../handlers/shared/registry/ref';
+import type { RepoConfig } from '../handlers/shared/repo-config';
 import { MAX_MAX_TURNS, MIN_MAX_TURNS } from '../handlers/shared/validation';
 import {
   BEDROCK_GEO_REGION_CONTEXT_KEY,
@@ -64,6 +65,33 @@ const REPO_CONFIG_CR_TIMEOUT_MINUTES = 5;
 
 /** TTL (days) applied to a RepoConfig row on blueprint delete before cleanup. */
 const REMOVED_REPO_TTL_DAYS = 30;
+
+/** A per-repository setting of a RepoTable row: every attribute of the record but its key, its status and its two timestamps. */
+type SettingColumn = Exclude<keyof RepoConfig, 'repo' | 'status' | 'onboarded_at' | 'updated_at'>;
+
+/**
+ * Every setting column, for the delete, which removes them all. The record's type keys the
+ * list: a column that is added to RepoConfig and not named here fails the compile.
+ */
+const SETTING_COLUMNS = Object.keys({
+  compute_type: true,
+  runtime_arn: true,
+  model_id: true,
+  max_turns: true,
+  max_budget_usd: true,
+  memory_token_budget: true,
+  system_prompt_overrides: true,
+  github_token_secret_arn: true,
+  poll_interval_ms: true,
+  build_command: true,
+  lint_command: true,
+  egress_allowlist: true,
+  cedar_policies: true,
+  approval_gate_cap: true,
+  mcp_servers: true,
+  cedar_policy_modules: true,
+  skills: true,
+} satisfies Record<SettingColumn, true>);
 
 /**
  * Properties for the Blueprint construct.
@@ -258,7 +286,10 @@ export interface BlueprintProps {
  * also removes the MCP servers or the skills when the Blueprint lists none of them, and
  * the policy modules when it declares them as []. Every other attribute stays as it is,
  * because `bgagent repo onboard` writes the same row (ADR-017).
- * Delete: UpdateItem to set status='removed' and TTL for eventual cleanup.
+ * Delete: UpdateItem that sets status='removed' and a TTL for eventual cleanup, and removes
+ * every setting column: a repository that is declared again starts from what the new Blueprint
+ * declares. The row keeps repo, status, ttl, updated_at, onboarded_at and the last_cli_change
+ * of `bgagent repo onboard` and `bgagent repo offboard`.
  *
  * NOTE: Timestamps (onboarded_at, updated_at) are captured at CDK synth time,
  * not CloudFormation deploy time. This is an inherent limitation of AwsCustomResource
@@ -292,7 +323,7 @@ export class Blueprint extends Construct {
     const now = new Date().toISOString();
 
     // What the Blueprint declares, by RepoTable column.
-    const overrides: Record<string, unknown> = {};
+    const overrides: Partial<Record<SettingColumn, unknown>> = {};
 
     if (props.compute?.type) {
       overrides.compute_type = { S: props.compute.type };
@@ -353,7 +384,7 @@ export class Blueprint extends Construct {
       overrides.skills = { L: skillRefs.map(r => ({ S: r })) };
     }
 
-    const declared = Object.keys(overrides);
+    const declared = Object.keys(overrides) as SettingColumn[];
     // ttl, so that a row an offboard left does not expire; the MCP servers or the skills when the Blueprint lists none of them; the policy modules only when declared as [].
     const removed = ['ttl', ...Object.entries({
       mcp_servers: mcpServerRefs,
@@ -390,11 +421,12 @@ export class Blueprint extends Construct {
         parameters: {
           TableName: props.repoTable.tableName,
           Key: { repo: { S: props.repo } },
-          UpdateExpression: 'SET #status = :removed, #updated = :now, #ttl = :ttl',
+          UpdateExpression: `SET #status = :removed, #updated = :now, #ttl = :ttl REMOVE ${SETTING_COLUMNS.map(column => `#${column}`).join(', ')}`,
           ExpressionAttributeNames: {
             '#status': 'status',
             '#updated': 'updated_at',
             '#ttl': 'ttl',
+            ...Object.fromEntries(SETTING_COLUMNS.map(column => [`#${column}`, column])),
           },
           ExpressionAttributeValues: {
             ':removed': { S: 'removed' },

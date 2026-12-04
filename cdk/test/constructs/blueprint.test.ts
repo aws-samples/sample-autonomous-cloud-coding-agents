@@ -58,19 +58,29 @@ function getUpdateJoinParts(template: Template): string[] {
   return [];
 }
 
-/** The Update call, parsed, with 'table-name' where the Fn::Join holds the table's reference. */
-function updateCall(template: Template): {
+/** The call of one event, parsed, with 'table-name' where the Fn::Join holds the table's reference. */
+function parsedCall(template: Template, event: 'Update' | 'Delete'): {
   parameters: {
     UpdateExpression: string;
     ExpressionAttributeNames: Record<string, string>;
     ExpressionAttributeValues: Record<string, unknown>;
   };
 } {
-  const update = Object.values(template.findResources('Custom::AWS'))[0].Properties.Update;
-  const serialized = typeof update === 'string' ? update
-    : update['Fn::Join'][1].map((part: unknown) => typeof part === 'string' ? part : 'table-name').join('');
+  const call = Object.values(template.findResources('Custom::AWS'))[0].Properties[event];
+  const serialized = typeof call === 'string' ? call
+    : call['Fn::Join'][1].map((part: unknown) => typeof part === 'string' ? part : 'table-name').join('');
   return JSON.parse(serialized);
 }
+
+const updateCall = (template: Template) => parsedCall(template, 'Update');
+const deleteCall = (template: Template) => parsedCall(template, 'Delete');
+
+/** The per-repo settings of a RepoTable row: every attribute of RepoConfig but repo, status, onboarded_at and updated_at. */
+const SETTING_COLUMNS = [
+  'compute_type', 'runtime_arn', 'model_id', 'max_turns', 'max_budget_usd', 'memory_token_budget', 'system_prompt_overrides',
+  'github_token_secret_arn', 'poll_interval_ms', 'build_command', 'lint_command', 'egress_allowlist', 'cedar_policies',
+  'approval_gate_cap', 'mcp_servers', 'cedar_policy_modules', 'skills',
+];
 
 function getDeleteJoinParts(template: Template): string[] {
   const resources = template.findResources('Custom::AWS');
@@ -101,6 +111,33 @@ describe('Blueprint construct', () => {
     expect(serialized).toContain('"action":"updateItem"');
     expect(serialized).toContain(':removed');
     expect(serialized).toContain('"S":"removed"');
+  });
+
+  // The call names status, updated_at, ttl and the settings. What it does not name stays: the key, onboarded_at and the CLI's last_cli_change.
+  test.each<[string, Partial<BlueprintProps>]>([
+    ['declares no setting', {}],
+    ['declares settings', {
+      agent: { maxTurns: 50 },
+      credentials: { githubTokenSecretArn: 'arn:aws:secretsmanager:us-east-1:123:secret:token' },
+      security: { cedarPolicies: ['permit (principal, action, resource);'] },
+    }],
+  ])('the delete of a Blueprint that %s sets status, updated_at and ttl and removes the 17 setting columns, and names no other attribute', (_, props) => {
+    expect(deleteCall(createStack(props).template)).toEqual({
+      service: 'DynamoDB',
+      action: 'updateItem',
+      parameters: {
+        TableName: 'table-name',
+        Key: { repo: { S: 'org/my-repo' } },
+        UpdateExpression: `SET #status = :removed, #updated = :now, #ttl = :ttl REMOVE ${SETTING_COLUMNS.map(column => `#${column}`).join(', ')}`,
+        ExpressionAttributeNames: {
+          '#status': 'status',
+          '#updated': 'updated_at',
+          '#ttl': 'ttl',
+          ...Object.fromEntries(SETTING_COLUMNS.map(column => [`#${column}`, column])),
+        },
+        ExpressionAttributeValues: { ':removed': { S: 'removed' }, ':now': { S: expect.any(String) }, ':ttl': { N: expect.stringMatching(/^\d+$/) } },
+      },
+    });
   });
 
   test('maps compute type prop', () => {
