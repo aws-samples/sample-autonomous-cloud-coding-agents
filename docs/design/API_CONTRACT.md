@@ -12,7 +12,7 @@ The REST API is the single entry point for all platform interactions. The CLI, w
 | Production | `https://{api-id}.execute-api.{region}.amazonaws.com/v1` |
 | Custom domain | `https://api.{customer-domain}/v1` |
 
-Versioning uses a path prefix (`/v1`). Breaking changes increment the version. New optional fields and endpoints do not require a version bump.
+Versioning uses a path prefix (`/v1`). Breaking changes increment the version. New optional fields and endpoints do not require a version bump. The rule listing `GET /v1/repos/{repo_id}/policies` was an exception: it was removed inside `/v1`, without a new version. The route answers `410 ENDPOINT_REMOVED` ([Get repo policies](#get-repo-policies)), and [ADR-028](../decisions/ADR-028-one-cedar-engine.md) is the record.
 
 ## Authentication
 
@@ -512,7 +512,21 @@ Returns the caller's pending Cedar HITL approval requests across all their tasks
 
 ### Get repo policies
 
-**Migration from `GET /v1/repos/{repo_id}/policies`:** the route was removed (no alias); see [ADR-028](../decisions/ADR-028-one-cedar-engine.md). The ids of the built-in rules are in the [user guide](../guides/USER_GUIDE.md#rule-ids). The ids of a repository's own rules are the `matching_rule_ids` of the approval requests they raise ([`GET /v1/pending`](#list-pending-approvals)).
+```
+GET /v1/repos/{repo_id}/policies
+```
+
+The listing was removed (no alias); see [ADR-028](../decisions/ADR-028-one-cedar-engine.md). The route stays for now, as a stub with no function behind it, so that a caller is told so. A later change removes the stub. A stage whose deployment still holds the stub keeps answering `410`; after that, API Gateway answers the route like any unknown one, with `403`.
+
+**Response: `410 Gone`**
+
+```json
+{ "error": { "code": "ENDPOINT_REMOVED", "message": "The listing of the Cedar rules of a repository was removed, ...", "request_id": "..." } }
+```
+
+The message says where the rule ids are found, and an older CLI's `bgagent policies` prints it. `request_id` and the `X-Request-Id` header carry API Gateway's id of the request, which is also in the API's access log. Without a valid Cognito token API Gateway answers `401`, as on every Cognito route, and it answers `415` to a request that names a `Content-Type` other than `application/json`.
+
+**Migration from `GET /v1/repos/{repo_id}/policies`:** the ids of the built-in rules are in the [user guide](../guides/USER_GUIDE.md#rule-ids). The ids of a repository's own rules are the `matching_rule_ids` of the approval requests they raise ([`GET /v1/pending`](#list-pending-approvals)).
 
 ### Nudge a running task
 
@@ -710,6 +724,7 @@ There is no per-user request-rate or "tasks-per-hour" limiter on task creation. 
 | `TASK_ALREADY_TERMINAL` | 409 | Cannot cancel a terminal task |
 | `WEBHOOK_ALREADY_REVOKED` | 409 | Webhook is already revoked |
 | `WORKSPACE_SLUG_AMBIGUOUS` | 409 | More than one active Linear workspace registration carries the slug (`DELETE /v1/linear/workspaces/{slug}`). Nothing is removed, and the message names the `linear_workspace_id` of each. The [Linear setup guide](../guides/LINEAR_SETUP_GUIDE.md#manual-fallback) gives the steps |
+| `ENDPOINT_REMOVED` | 410 | The endpoint was removed, and the message says where its data is found now ([`GET /v1/repos/{repo_id}/policies`](#get-repo-policies)) |
 | `REPO_NOT_ONBOARDED` | 422 | Repository not registered (register it with `bgagent repo onboard` or a Blueprint; the REST API has no onboarding endpoint) |
 | `REPO_NOT_FOUND_OR_NO_ACCESS` | 422 | Repo onboarded but credentials cannot reach it |
 | `PR_NOT_FOUND_OR_CLOSED` | 422 | PR does not exist, is closed, or is inaccessible |

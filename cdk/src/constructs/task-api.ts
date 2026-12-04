@@ -80,6 +80,22 @@ const SIGNED_WEBHOOK_XSS_METRIC = 'SignedWebhookXssCounted';
 /** XSS-shaped bodies per hour on the signed webhook routes that raise the alarm. */
 const SIGNED_WEBHOOK_XSS_ALARM_PER_HOUR = 20;
 
+/**
+ * Body of the 410 that the stub of the removed `GET /repos/{repo_id}/policies` answers (ADR-028),
+ * in the shape of `errorResponse()`. It is a response template: API Gateway fills in the request
+ * id, and would read any other `$` or `#` as its own syntax.
+ */
+const POLICIES_ROUTE_REMOVED_BODY = JSON.stringify({
+  error: {
+    code: 'ENDPOINT_REMOVED',
+    message: 'The listing of the Cedar rules of a repository was removed, and bgagent policies with it. '
+      + 'The ids of the built-in rules are in the user guide under Rule ids. '
+      + 'The rules of a repository are named on the approval requests they raise (bgagent pending, or GET /v1/pending). '
+      + 'An operator reads their text with bgagent repo show <owner/repo> --output json.',
+    request_id: '$context.requestId',
+  },
+});
+
 const uriPathMatch = (positionalConstraint: 'STARTS_WITH' | 'EXACTLY', searchString: string) => ({
   byteMatchStatement: {
     fieldToMatch: { uriPath: {} },
@@ -1127,6 +1143,37 @@ export class TaskApi extends Construct {
       );
 
       allFunctions.push(approveTaskFn, denyTaskFn, getPendingFn);
+
+      // Stub of the removed GET /repos/{repo_id}/policies (ADR-028): no function, API Gateway
+      // answers 410 itself. The construct ids are those the route had, so that a stack which
+      // has the route updates its method in place. A later change removes the stub.
+      this.api.root.addResource('repos').addResource('{repo_id}').addResource('policies').addMethod(
+        'GET',
+        new apigw.MockIntegration({
+          // The mock takes its status from the request template. NEVER: a request of a content
+          // type the template does not apply to is refused (415), not passed on without a status.
+          passthroughBehavior: apigw.PassthroughBehavior.NEVER,
+          requestTemplates: { 'application/json': '{"statusCode": 410}' },
+          integrationResponses: [{
+            statusCode: '410',
+            responseTemplates: { 'application/json': POLICIES_ROUTE_REMOVED_BODY },
+            responseParameters: {
+              'method.response.header.Access-Control-Allow-Origin': "'*'",
+              'method.response.header.X-Request-Id': 'context.requestId',
+            },
+          }],
+        }),
+        {
+          ...cognitoAuthOptions,
+          methodResponses: [{
+            statusCode: '410',
+            responseParameters: {
+              'method.response.header.Access-Control-Allow-Origin': true,
+              'method.response.header.X-Request-Id': true,
+            },
+          }],
+        },
+      );
     }
 
     // --- Platform API key infrastructure (only when apiKeyTable is provided) ---

@@ -1083,6 +1083,79 @@ describe('TaskApi construct — pending approvals', () => {
   });
 });
 
+describe('TaskApi construct — stub of the removed GET /repos/{repo_id}/policies', () => {
+  // The logical ids the route had while a function served it. Under them, a stack that has
+  // the route keeps its three resources and updates the method in place.
+  const REPOS = 'TaskApireposF78E1190';
+  const REPO_BY_ID = 'TaskApireposrepoidCEF5F92B';
+  const POLICIES = 'TaskApireposrepoidpoliciesE6ACDB5F';
+  const GET_POLICIES = 'TaskApireposrepoidpoliciesGET57C1D032';
+  let template: Template;
+  const method = () => template.findResources('AWS::ApiGateway::Method')[GET_POLICIES].Properties;
+
+  beforeAll(() => {
+    const stack = new Stack(new App(), 'StubStack');
+    const table = (id: string, sortKey?: string) => new dynamodb.Table(stack, id, {
+      partitionKey: { name: 'task_id', type: dynamodb.AttributeType.STRING },
+      ...(sortKey && { sortKey: { name: sortKey, type: dynamodb.AttributeType.STRING } }),
+    });
+    new TaskApi(stack, 'TaskApi', {
+      ...admissionInputs(stack),
+      taskTable: table('TaskTable'),
+      taskEventsTable: table('TaskEventsTable', 'event_id'),
+      taskApprovalsTable: table('ApprovalsTable', 'request_id'),
+    });
+    template = Template.fromStack(stack);
+  });
+
+  test('the three resources and the method keep their logical ids', () => {
+    const resources = template.findResources('AWS::ApiGateway::Resource');
+    expect(Object.keys(resources)).toEqual(expect.arrayContaining([REPOS, REPO_BY_ID, POLICIES]));
+    expect(Object.keys(template.findResources('AWS::ApiGateway::Method'))).toContain(GET_POLICIES);
+    expect(resources[REPOS].Properties).toMatchObject({
+      PathPart: 'repos',
+      ParentId: { 'Fn::GetAtt': [expect.stringMatching(/^TaskApi/), 'RootResourceId'] },
+    });
+    expect(resources[REPO_BY_ID].Properties).toMatchObject({ PathPart: '{repo_id}', ParentId: { Ref: REPOS } });
+    expect(resources[POLICIES].Properties).toMatchObject({ PathPart: 'policies', ParentId: { Ref: REPO_BY_ID } });
+    expect(method()).toMatchObject({ HttpMethod: 'GET', ResourceId: { Ref: POLICIES } });
+  });
+
+  test('API Gateway answers 410 itself, behind the Cognito authorizer, with no function', () => {
+    const headers = ['Access-Control-Allow-Origin', 'X-Request-Id'].map(name => `method.response.header.${name}`);
+    expect(method()).toMatchObject({
+      AuthorizationType: 'COGNITO_USER_POOLS',
+      AuthorizerId: { Ref: expect.stringMatching(/^TaskApiAuthorizer/) },
+      RequestValidatorId: { Ref: expect.stringMatching(/^TaskApiRequestValidator/) },
+      MethodResponses: [{ StatusCode: '410', ResponseParameters: { [headers[0]]: true, [headers[1]]: true } }],
+    });
+    // toEqual, not toMatchObject: an integration with a function behind it has a Uri.
+    expect(method().Integration).toEqual({
+      Type: 'MOCK',
+      PassthroughBehavior: 'NEVER',
+      RequestTemplates: { 'application/json': '{"statusCode": 410}' },
+      IntegrationResponses: [{
+        StatusCode: '410',
+        ResponseTemplates: { 'application/json': expect.any(String) },
+        ResponseParameters: { [headers[0]]: "'*'", [headers[1]]: 'context.requestId' },
+      }],
+    });
+  });
+
+  test('the 410 has the body of an error response and names what replaces the listing', () => {
+    const body: string = method().Integration.IntegrationResponses[0].ResponseTemplates['application/json'];
+    // API Gateway reads `$` and `#` in the template as its own syntax: the request id is the only use.
+    expect(body.match(/[$#]/g)).toEqual(['$']);
+    expect(JSON.parse(body.replace('$context.requestId', 'request-1'))).toEqual({
+      error: {
+        code: 'ENDPOINT_REMOVED',
+        message: expect.stringMatching(/removed.*user guide.*bgagent pending, or GET \/v1\/pending.*bgagent repo show <owner\/repo> --output json/),
+        request_id: 'request-1',
+      },
+    });
+  });
+});
+
 describe('TaskApi construct — repo table, budget table and guardrail of each function', () => {
   type Statement = { Action: string | string[]; Effect: string; Resource: unknown };
   let template: Template;
