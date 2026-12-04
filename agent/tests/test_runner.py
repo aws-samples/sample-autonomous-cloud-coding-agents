@@ -36,6 +36,7 @@ from runner import (
     _resolve_allowed_tools,
     _resolve_disallowed_tools,
     _resolve_setting_sources,
+    _resolve_tools,
     _setup_agent_env,
     _setup_bedrock_cost_attribution,
 )
@@ -486,6 +487,36 @@ class TestResolveDisallowedTools:
         self, tools, withheld
     ):
         assert _resolve_disallowed_tools(tools) == [*_DISALLOWED_TOOLS, *withheld]
+
+
+class TestResolveTools:
+    """The SDK is told which built-in tools a session has: the tools the task's
+    list names, and no other. It takes names, so an entry with a specifier is
+    passed as the tool it names."""
+
+    @pytest.mark.parametrize(
+        ("allowed", "tools"),
+        [
+            pytest.param(list(_FULL_TOOL_SURFACE), list(_FULL_TOOL_SURFACE), id="full list"),
+            pytest.param(
+                ["Read", "Glob", "Grep", "WebFetch"],
+                ["Read", "Glob", "Grep", "WebFetch"],
+                id="a list without Bash, Write and Edit",
+            ),
+            pytest.param(
+                ["Read", "Bash(git status:*)", "Edit(docs/**)"],
+                ["Read", "Bash", "Edit"],
+                id="an entry with a specifier names its tool",
+            ),
+            pytest.param(
+                ["Bash(git status:*)", "Read", "Bash(git diff:*)", "Bash"],
+                ["Bash", "Read"],
+                id="a tool is named once",
+            ),
+        ],
+    )
+    def test_names_the_tool_of_each_entry_once_in_the_order_of_the_list(self, allowed, tools):
+        assert _resolve_tools(allowed) == tools
 
 
 class TestBedrockCostAttribution:
@@ -991,6 +1022,7 @@ class TestOptionsOfTheSdkClient:
         options = run.options
         # No tool list on the config, so the full one applies: only the tools
         # that leave work running after the session are withheld.
+        assert options.tools == _FULL_TOOL_SURFACE
         assert options.disallowed_tools == _DISALLOWED_TOOLS
         # Cedar policy, output screening, cancellation and nudges all run as hooks.
         assert options.hooks is run.hooks
@@ -1006,9 +1038,21 @@ class TestOptionsOfTheSdkClient:
         options = _run_agent(monkeypatch, _result(), config=config).options
 
         assert options.allowed_tools == ["Bash", "Read"]
+        assert options.tools == ["Bash", "Read"]
         # Bash, which the list names, is not among the withheld tools.
         assert options.disallowed_tools == [*_DISALLOWED_TOOLS, "Write", "Edit", "NotebookEdit"]
         assert options.mcp_servers == {}
+
+    def test_session_has_the_built_in_tools_its_list_names_and_no_other(self, monkeypatch):
+        config = _config(allowed_tools=["Read", "Glob", "Grep(TODO)", "WebFetch"])
+        options = _run_agent(monkeypatch, _result(), config=config).options
+
+        # ``tools`` is the SDK's list of the built-in tools of a session. It takes names.
+        assert options.tools == ["Read", "Glob", "Grep", "WebFetch"]
+        # The list as it is written stays the auto-approve list. The tool of an
+        # MCP server is added there and is no built-in tool.
+        written = ["Read", "Glob", "Grep(TODO)", "WebFetch"]
+        assert options.allowed_tools == [*written, CLARIFICATION_TOOL_NAME]
 
     def test_tool_list_without_bash_write_and_edit_withholds_them_and_notebookedit(
         self, monkeypatch
@@ -1019,11 +1063,11 @@ class TestOptionsOfTheSdkClient:
         withheld = ["Bash", "Write", "Edit", "NotebookEdit"]
         assert options.disallowed_tools == [*_DISALLOWED_TOOLS, *withheld]
 
-    def test_each_shipped_workflow_withholds_the_tools_pinned_here(self, monkeypatch):
-        # Every workflow file of the image, through the config a task of it runs
-        # with: a new file or a changed tool list has to be entered below.
+    @staticmethod
+    def _options_of_each_shipped_workflow(monkeypatch) -> dict[str, Any]:
+        """The options a task of each workflow file of the image runs with, by workflow id."""
         root = Path(__file__).resolve().parents[1] / "workflows"
-        withheld = {}
+        options = {}
         for path in sorted(root.rglob("*.yaml")):
             workflow_id = str(path.relative_to(root).with_suffix(""))
             config = build_config(
@@ -1034,10 +1078,48 @@ class TestOptionsOfTheSdkClient:
                 aws_region="us-east-1",
                 resolved_workflow={"id": workflow_id, "version": "1.0.0"},
             )
-            options = _run_agent(monkeypatch, _result(), config=config).options
-            withheld[workflow_id] = [
+            options[workflow_id] = _run_agent(monkeypatch, _result(), config=config).options
+        return options
+
+    def test_each_shipped_workflow_has_the_built_in_tools_pinned_here(self, monkeypatch):
+        # Every workflow file of the image, through the config a task of it runs
+        # with: a new file or a changed tool list has to be entered below. A
+        # session has no built-in tool that its line does not name. The names
+        # are those of the pinned CLI, which ignores one it does not know.
+        tools = {
+            workflow_id: options.tools
+            for workflow_id, options in self._options_of_each_shipped_workflow(monkeypatch).items()
+        }
+
+        # The tools a task's work is done with. NotebookEdit goes with Edit,
+        # which refuses a notebook.
+        writing = ["Bash", "Read", "Write", "Edit", "NotebookEdit", "Glob", "Grep", "WebFetch"]
+        reviewing = ["Bash", "Read", "Glob", "Grep", "WebFetch"]
+        answering = ["Read", "Glob", "Grep", "WebFetch"]
+        # What a coding workflow names beside them: Skill (the repository's own
+        # skills and commands), TaskStop (it stops a command that runs on in the
+        # background) and the built-in tools that list and read the resources of
+        # an MCP server. The CLI puts those three into a session only when a
+        # connected server declares resources.
+        beside = ["Skill", "TaskStop"]
+        resources = ["ListMcpResourcesTool", "ReadMcpResourceTool", "ReadMcpResourceDirTool"]
+        assert tools == {
+            "coding/new-task-v1": [*writing, *beside, *resources],
+            "coding/pr-iteration-v1": [*writing, *beside, *resources],
+            "coding/pr-review-v1": [*reviewing, *beside, *resources],
+            "coding/restack-v1": [*writing, *beside, *resources],
+            "default/agent-v1": answering,
+            "knowledge/web-research-v1": answering,
+        }
+
+    def test_each_shipped_workflow_withholds_the_tools_pinned_here(self, monkeypatch):
+        # Every workflow file of the image, as above.
+        withheld = {
+            workflow_id: [
                 tool for tool in options.disallowed_tools if tool not in _DISALLOWED_TOOLS
             ]
+            for workflow_id, options in self._options_of_each_shipped_workflow(monkeypatch).items()
+        }
 
         assert withheld == {
             "coding/new-task-v1": [],
@@ -1179,6 +1261,31 @@ class TestErrorResult:
         assert run.result.error.startswith(
             "Agent session error (subtype='error_during_execution'): git push https://"
         )
+        _assert_screened(run.result.error)
+        _assert_screened(capfd.readouterr().out)
+
+    # What the ``result`` of a failed run may quote, as its ``errors`` may.
+    _RESULT_TEXT = (
+        f"git push https://x-access-token:{_GIT_URL_TOKEN}@github.com/o/r failed: "
+        f"denied for {_AWS_KEY_ID} with Authorization: token {_HEADER_TOKEN}"
+    )
+
+    def test_result_text_is_screened_before_it_is_logged_and_recorded(self, monkeypatch, capfd):
+        # The text goes to three places: the log, the copy of the error for the
+        # application log group and the task's error message.
+        mirrored = MagicMock()
+        monkeypatch.setattr(runner, "log_error_cw", mirrored)
+        run = _run_agent(monkeypatch, _result(is_error=True, result=self._RESULT_TEXT))
+
+        assert run.result.error.startswith("git push https://")
+        _assert_screened(run.result.error)
+        _assert_screened(capfd.readouterr().out)
+        _assert_screened(mirrored.call_args.args[0])
+
+    def test_text_of_a_result_of_subtype_error_is_screened_as_well(self, monkeypatch, capfd):
+        run = _run_agent(monkeypatch, _result(subtype="error", result=self._RESULT_TEXT))
+
+        assert run.result.error.startswith("git push https://")
         _assert_screened(run.result.error)
         _assert_screened(capfd.readouterr().out)
 
@@ -1615,8 +1722,15 @@ class TestEventsOfTheRunAreScreened:
         assert _AWS_SECRET_KEY not in capfd.readouterr().out
 
     def test_credentials_in_the_text_of_a_session_error_are_replaced(self, monkeypatch):
+        mirrored = MagicMock()
+        monkeypatch.setattr(runner, "log_error_cw", mirrored)
         run = _run_agent(monkeypatch, RuntimeError(self._TEXT))
 
+        # The error log line, which also goes to the application log group.
+        assert mirrored.call_args.args[0].startswith(
+            "Exception during Claude session: RuntimeError: "
+        )
+        _assert_screened(mirrored.call_args.args[0])
         assert run.result.status == "error"
         recorded = run.progress.write_agent_error.call_args.kwargs
         assert recorded["error_type"] == "RuntimeError"

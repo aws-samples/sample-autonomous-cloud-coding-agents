@@ -98,12 +98,13 @@ def _result_error_text(message: Any) -> str:
     refused ends a run that way, under subtype "success". The error subtypes
     (turn limit, budget, error during execution) send no ``result``. Their
     reason is in ``errors`` and follows the wrapper that the error classifier
-    keys on. A reason is the CLI's own account of what failed and may quote a
-    command or a URL, so it is screened before it reaches the task record.
+    keys on. Either text is the CLI's own account of what failed and may quote a
+    command or a URL, so it is screened before it reaches the log and the task
+    record.
     """
     text = str(getattr(message, "result", None) or "").strip()
     if text:
-        return text
+        return _screened(text)
     subtype = getattr(message, "subtype", "unknown")
     text = f"Agent session error (subtype={subtype!r})"
     # Not for the turn limit: its reason repeats the subtype, and the pipeline
@@ -359,8 +360,9 @@ _NO_CLARIFICATION_WORKFLOW_IDS = frozenset(
 # only an auto-APPROVE list — per the Agent SDK docs it does NOT restrict the
 # surface; unlisted tools fall through to ``permission_mode``, and under
 # ``bypassPermissions`` they are simply allowed. ``disallowed_tools`` is the
-# only hard lock (it removes the tool from the model's context even under
-# bypass), so the block must live there, not in the allow-list.
+# hard lock (it removes the tool from the model's context even under bypass,
+# also when the task's ``tools`` list names it), so the block must live there,
+# not in the allow-list.
 # ``_resolve_disallowed_tools`` extends this list, per task, with those of
 # ``Bash``, ``Write``, ``Edit`` and ``NotebookEdit`` that the task's tool list
 # withholds.
@@ -401,14 +403,16 @@ def _resolve_allowed_tools(config: TaskConfig) -> list[str]:
 
     - The resolved workflow's ``agent_config.allowed_tools`` (threaded onto
       ``config.allowed_tools``) is passed to the SDK verbatim. An empty list —
-      a workflow file whose list is empty, or a config built without a
-      workflow — falls back to the built-in full surface.
+      a config built without a workflow; the list of a workflow file has at
+      least one entry — falls back to the built-in full surface.
     - ``Write``/``Edit`` entries are dropped whenever ``config.read_only`` is true.
 
     IMPORTANT: to the SDK this list only governs auto-approval, NOT the reachable
     surface: a tool omitted here is not blocked — it falls through to
-    ``permission_mode`` (``bypassPermissions`` ⇒ allowed). The actual surface
-    lock is ``disallowed_tools``, built by ``_resolve_disallowed_tools``:
+    ``permission_mode`` (``bypassPermissions`` ⇒ allowed). The surface is
+    locked by the two lists built from this one: ``tools``, built by
+    ``_resolve_tools`` (the built-in tools this list names, and no other), and
+    ``disallowed_tools``, built by ``_resolve_disallowed_tools``:
     ``_DISALLOWED_TOOLS`` for every task, plus each of ``Bash``, ``Write`` and
     ``Edit`` that this list does not name, and ``NotebookEdit`` along with
     ``Edit``. NOTE the Cedar PreToolUse hooks are NOT a backstop for an unknown
@@ -416,13 +420,28 @@ def _resolve_allowed_tools(config: TaskConfig) -> list[str]:
     only denies the specific actions it has ``forbid`` rules for (e.g.
     Write/Edit under read_only) — ``Workflow``/``Task``/``Agent`` match nothing
     and would be allowed. So ``disallowed_tools`` is the ONLY thing keeping them
-    out; do not rely on this allow-list, nor on Cedar, to remove any other tool
-    from the surface.
+    out of a session whose list names them; do not rely on this allow-list, nor
+    on Cedar, to remove a tool from the surface.
     """
     tools = list(config.allowed_tools) if config.allowed_tools else list(_FULL_TOOL_SURFACE)
     if config.read_only:
         tools = [t for t in tools if _tool_of(t) not in _WRITE_TOOLS]
     return tools
+
+
+def _resolve_tools(allowed_tools: list[str]) -> list[str]:
+    """Resolve the SDK ``tools`` list for a task: the built-in tools its session has.
+
+    The tool that each entry of ``allowed_tools`` (the list
+    ``_resolve_allowed_tools`` returned) names, once. The CLI takes names here
+    and ignores one it does not know: an entry with a specifier would name no
+    tool. A session has no built-in tool outside this list. The tools of an MCP
+    server are not built-in tools and are not limited by it; the tools that list
+    and read a server's resources (``ListMcpResourcesTool``,
+    ``ReadMcpResourceTool``, ``ReadMcpResourceDirTool``) are built-in, so a
+    session has them only where the list names them.
+    """
+    return list(dict.fromkeys(_tool_of(entry) for entry in allowed_tools))
 
 
 def _resolve_disallowed_tools(allowed_tools: list[str]) -> list[str]:
@@ -432,6 +451,10 @@ def _resolve_disallowed_tools(allowed_tools: list[str]) -> list[str]:
     ``allowed_tools`` (the list ``_resolve_allowed_tools`` returned) does not
     name, plus ``NotebookEdit`` when ``Edit`` is not named: ``NotebookEdit``
     goes with ``Edit``, and an entry of its own does not keep it.
+
+    The CLI withholds these whatever ``tools`` (``_resolve_tools``) says: from
+    a list that names one of them, and from a list that it reads as its default
+    set and not as names (``default``).
     """
     named = {_tool_of(entry) for entry in allowed_tools}
     withheld = [tool for tool in ("Bash", "Write", "Edit") if tool not in named]
@@ -576,6 +599,7 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
 
     # SDK tool surface — see _resolve_allowed_tools for the policy.
     allowed_tools = _resolve_allowed_tools(config)
+    tools = _resolve_tools(allowed_tools)
 
     # Create trajectory writer and Cedar policy engine with hook matchers.
     # ``trace=config.trace`` is load-bearing: this writer emits the turn /
@@ -638,6 +662,8 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
     options = ClaudeAgentOptions(
         model=config.anthropic_model,
         system_prompt=system_prompt,
+        # The built-in tools of the session: those the task's tool list names.
+        tools=tools,
         allowed_tools=allowed_tools,
         # Hard surface lock (NOT allowed_tools — that is auto-approve only). Keeps
         # off-session/defer vectors out of the model's context even under
@@ -807,7 +833,7 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
                     result.error = err_text
                     result.status = "error"
                 elif subtype == "error" and err_payload:
-                    result.error = str(err_payload)
+                    result.error = _screened(str(err_payload))
                     log("ERROR", result.error)
 
                 # Capture token usage from ResultMessage
@@ -843,7 +869,7 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
                     # so the dashboard + ``bgagent status`` see them
                     # (stdout-only logs route to runtime-DEFAULT, not
                     # the group TaskDashboard reads).
-                    log_error_cw(str(message.result), task_id=config.task_id or None)
+                    log_error_cw(_screened(str(message.result)), task_id=config.task_id or None)
 
                 # Write trajectory result summary (use effective status after is_error remap)
                 trajectory.write_result(
@@ -910,15 +936,15 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
                 )
 
     except Exception as e:
+        # The text of an exception may quote a command or a URL.
+        err_text = _screened(str(e))
         # Mirror the SDK-loop crash to APPLICATION_LOGS so operators
         # see it on the dashboard widget + ``bgagent status`` and not
         # just on the runtime-DEFAULT stream.
         log_error_cw(
-            f"Exception during Claude session: {type(e).__name__}: {e}",
+            f"Exception during Claude session: {type(e).__name__}: {err_text}",
             task_id=config.task_id or None,
         )
-        # The text of an exception may quote a command or a URL.
-        err_text = _screened(str(e))
         progress.write_agent_error(error_type=type(e).__name__, message=err_text)
         if result.status == "unknown":
             result.status = "error"

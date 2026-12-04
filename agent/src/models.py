@@ -201,11 +201,12 @@ class TaskConfig(BaseModel):
     # The SDK tool surface for this task, from the resolved workflow's
     # ``agent_config.allowed_tools``. This is the second enforcement layer
     # alongside ``read_only``: ``run_agent`` passes it to
-    # ``ClaudeAgentOptions.allowed_tools`` verbatim, and drops ``Write``/``Edit``
-    # when ``read_only`` is true. Empty list means "fall back to the built-in
-    # full surface" so legacy/batch callers that never resolved a workflow keep
-    # working unchanged; a workflow that wants to restrict tools MUST declare a
-    # non-empty list (every shipped workflow does).
+    # ``ClaudeAgentOptions.allowed_tools`` verbatim (auto-approve) and, as tool
+    # names, to ``ClaudeAgentOptions.tools``, so the session has no other
+    # built-in tool; it drops ``Write``/``Edit`` when ``read_only`` is true.
+    # Empty list means "fall back to the built-in full surface" for callers
+    # that never resolved a workflow (tests); a workflow file cannot hold an
+    # empty list (the schema's ``minItems: 1``).
     allowed_tools: list[str] = Field(default_factory=list)
     # Whether the resolved workflow requires a repo. False for repo-less
     # knowledge workflows: the pipeline skips clone/build/PR and drives the agent

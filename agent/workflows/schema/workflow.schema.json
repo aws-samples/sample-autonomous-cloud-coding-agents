@@ -100,9 +100,10 @@
         },
         "allowed_tools": {
           "type": "array",
-          "description": "Built-in tools exposed to the agent SDK (Bash, Read, Write, Edit, Glob, Grep, WebFetch). Cedar still gates per-call. read_only workflows must exclude Write/Edit. Replaces the hardcoded list in runner.py.",
+          "description": "Built-in tools exposed to the agent SDK (Bash, Read, Write, Edit, Glob, Grep, WebFetch, ...). The session has no other built-in tool, so the list names at least one. The tools of MCP servers are not limited by the list; the built-in tools that list and read a server's resources (ListMcpResourcesTool, ReadMcpResourceTool, ReadMcpResourceDirTool) are. Cedar still gates per-call. read_only workflows must exclude Write/Edit. Replaces the hardcoded list in runner.py.",
           "items": { "type": "string" },
-          "uniqueItems": true
+          "uniqueItems": true,
+          "minItems": 1
         },
         "mcp_servers": {
           "type": "array",
