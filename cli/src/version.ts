@@ -31,7 +31,7 @@ function readJson(file: string): { version?: unknown; commit?: unknown } | Error
     if (typeof value === 'object' && value !== null && !Array.isArray(value)) return value;
     return new Error('not a JSON object');
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined; // nosemgrep: ts-silent-success-masking -- a missing file is the documented not-recorded case (a CLI never built by the compile script); every other error is returned to the caller
     return err instanceof Error ? err : new Error(String(err));
   }
 }
