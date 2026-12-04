@@ -193,7 +193,7 @@ test.each([
 
 test('the final activity counts turns_completed, not turns_attempted', async () => {
   mockTask({ ...SESSION_TASK, status: 'COMPLETED', pr_url: 'https://github.com/acme/web/pull/7' });
-  await routeEvent(ev('task_completed'), LINEAR_ONLY);
+  await routeEvent(ev('task_completed'));
   expect(mockEmitAgentActivity.mock.calls[0][2].body).toContain('9 / 100');
 });
 
