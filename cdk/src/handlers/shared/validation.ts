@@ -239,6 +239,23 @@ export function validateMaxBudgetUsd(value: unknown): number | null | undefined 
   return value;
 }
 
+/** The most characters of a stored value that a warning carries. */
+const STORED_VALUE_LOG_LENGTH = 32;
+
+/**
+ * What a row holds where a number is expected, for a warning: its type and the start of its text.
+ * A list or a map is written as JSON, with a bigint as its digits.
+ */
+function describeStored(stored: unknown): { original: string; original_type: string } {
+  const text = typeof stored === 'object' && stored !== null
+    ? JSON.stringify(stored, (_key, item: unknown) => (typeof item === 'bigint' ? String(item) : item))
+    : String(stored);
+  return {
+    original: text.slice(0, STORED_VALUE_LOG_LENGTH),
+    original_type: stored === null ? 'null' : Array.isArray(stored) ? 'array' : typeof stored,
+  };
+}
+
 /**
  * Bound a repository's stored max_turns or max_budget_usd to the range the API enforces per task.
  * Zero or less counts as not set. A string or a bigint is bounded as the number it spells;
@@ -246,7 +263,7 @@ export function validateMaxBudgetUsd(value: unknown): number | null | undefined 
  * @param column - the RepoTable attribute the value was read from.
  * @param stored - the stored value.
  * @param log - receives a warning when the value is dropped or clamped.
- * @returns the bounded value, or undefined when the platform default applies.
+ * @returns the bounded value, or undefined when the value counts as not set.
  */
 export function boundRepoLimit(
   column: 'max_turns' | 'max_budget_usd',
@@ -255,7 +272,7 @@ export function boundRepoLimit(
 ): number | undefined {
   if (stored === undefined) return undefined;
   // A string counts as the number it spells, and so does the bigint that the DynamoDB client
-  // returns from 2^53 on. The warnings name that number too: the logger cannot serialize a bigint.
+  // returns from 2^53 on. The clamp warning names that number: the logger cannot serialize a bigint.
   const value = typeof stored === 'number' ? stored
     : typeof stored === 'string' || typeof stored === 'bigint' ? Number(stored) : NaN;
   const [candidate, min, max] = column === 'max_turns'
@@ -263,7 +280,11 @@ export function boundRepoLimit(
     : [value, MAX_BUDGET_USD_MIN, MAX_BUDGET_USD_MAX];
   // Not `candidate <= 0`: NaN belongs here too.
   if (!(candidate > 0)) {
-    log.warn(`${column} is not a positive number; the platform default applies`, { original: value });
+    // The turn limit has a platform default, the budget has none.
+    const outcome = column === 'max_turns'
+      ? 'the platform default applies'
+      : 'no budget cap applies unless the task sets its own max_budget_usd';
+    log.warn(`${column} is not a positive number; ${outcome}`, describeStored(stored));
     return undefined;
   }
   const clamped = Math.min(Math.max(candidate, min), max);

@@ -364,18 +364,43 @@ describe('validateMaxBudgetUsd', () => {
 
 describe('boundRepoLimit', () => {
   const warn = jest.fn();
+  // The turn limit has a platform default, the budget has none.
+  const NOT_SET = {
+    max_turns: 'max_turns is not a positive number; the platform default applies',
+    max_budget_usd: 'max_budget_usd is not a positive number; no budget cap applies unless the task sets its own max_budget_usd',
+  };
 
   test.each([
-    ['max_turns', 0],
-    ['max_turns', -1],
-    ['max_turns', NaN],
-    ['max_turns', 0.5],
-    ['max_budget_usd', 0],
-    ['max_budget_usd', -5],
-  ] as const)('%s %p counts as not set', (column, value) => {
+    ['max_turns', 0, '0'],
+    ['max_turns', -1, '-1'],
+    ['max_turns', NaN, 'NaN'],
+    ['max_turns', 0.5, '0.5'],
+    ['max_budget_usd', 0, '0'],
+    ['max_budget_usd', -5, '-5'],
+  ] as const)('%s %p counts as not set', (column, value, text) => {
     expect(boundRepoLimit(column, value, { warn })).toBeUndefined();
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledWith(`${column} is not a positive number; the platform default applies`, { original: value });
+    expect(warn).toHaveBeenCalledWith(NOT_SET[column], { original: text, original_type: 'number' });
+  });
+
+  // The warning names what the row holds, not the NaN it reads as: the type, and the
+  // text cut to 32 characters. A list or a map is written as JSON.
+  test.each<['max_turns' | 'max_budget_usd', unknown, string, string]>([
+    ['max_turns', '0', 'string', '0'],
+    ['max_turns', 'fifty', 'string', 'fifty'],
+    ['max_turns', true, 'boolean', 'true'],
+    ['max_turns', [7], 'array', '[7]'],
+    ['max_budget_usd', null, 'null', 'null'],
+    ['max_budget_usd', 'five', 'string', 'five'],
+    ['max_budget_usd', { N: '5' }, 'object', '{"N":"5"}'],
+    ['max_budget_usd', -(2n ** 53n), 'bigint', '-9007199254740992'],
+    ['max_budget_usd', [2n ** 53n], 'array', '["9007199254740992"]'],
+    ['max_budget_usd', 'x'.repeat(33), 'string', 'x'.repeat(32)],
+    ['max_budget_usd', { note: 'y'.repeat(40) }, 'object', `{"note":"${'y'.repeat(23)}`],
+  ])('%s %p counts as not set and is logged as the %s %p', (column, stored, type, text) => {
+    expect(boundRepoLimit(column, stored, { warn })).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(NOT_SET[column], { original: text, original_type: type });
   });
 
   test.each([
@@ -399,22 +424,17 @@ describe('boundRepoLimit', () => {
   });
 
   // 2 ** 53 is the first number the DynamoDB client returns as a bigint.
-  test.each<['max_turns' | 'max_budget_usd', unknown, number, number | undefined]>([
+  test.each<['max_turns' | 'max_budget_usd', unknown, number, number]>([
     ['max_turns', '50', 50, 50],
-    ['max_turns', '0', 0, undefined],
     ['max_turns', '100000', 100000, 500],
     ['max_turns', 2n ** 53n, 2 ** 53, 500],
-    ['max_turns', 'fifty', NaN, undefined],
-    ['max_turns', true, NaN, undefined],
-    ['max_turns', [7], NaN, undefined],
     ['max_budget_usd', '5', 5, 5],
     ['max_budget_usd', 2n ** 53n, 2 ** 53, 100],
-    ['max_budget_usd', null, NaN, undefined],
   ])('%s %p is bounded as the number %p: %p', (column, stored, value, bounded) => {
     const forTheNumber = jest.fn();
     expect(boundRepoLimit(column, stored, { warn })).toBe(bounded);
     expect(boundRepoLimit(column, value, { warn: forTheNumber })).toBe(bounded);
-    // The warnings name the number: the logger cannot serialize a bigint.
+    // The clamp warning names the number: the logger cannot serialize a bigint.
     expect(warn.mock.calls).toEqual(forTheNumber.mock.calls);
   });
 });

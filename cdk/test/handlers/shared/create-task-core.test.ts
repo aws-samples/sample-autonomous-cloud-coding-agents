@@ -668,11 +668,12 @@ describe('createTaskCore', () => {
 
   /**
    * The index lists these tasks under the key 'my-key': task id -> its user, each a
-   * complete record, or undefined for an index entry whose task is gone. A read is
+   * complete record, or undefined for an index entry whose task is gone. A task named
+   * in `withoutReplayFields` has a record of its keys and its user only. A read is
    * answered by task id, not by its place in a queue of answers, so a test that
    * fails leaves nothing behind for the next one.
    */
-  function tasksUnderMyKey(userOfTask: Record<string, string | undefined>): void {
+  function tasksUnderMyKey(userOfTask: Record<string, string | undefined>, withoutReplayFields: readonly string[] = []): void {
     mockSend.mockImplementation((command: { _type: string; input: { Key: { task_id: string } } }) => {
       if (command._type === 'Query') {
         return Promise.resolve({ Items: Object.keys(userOfTask).map(task_id => ({ task_id })) });
@@ -683,6 +684,9 @@ describe('createTaskCore', () => {
       const taskId = command.input.Key.task_id;
       if (!userOfTask[taskId]) {
         return Promise.resolve({});
+      }
+      if (withoutReplayFields.includes(taskId)) {
+        return Promise.resolve({ Item: { task_id: taskId, user_id: userOfTask[taskId], idempotency_key: 'my-key' } });
       }
       return Promise.resolve({
         Item: {
@@ -767,6 +771,57 @@ describe('createTaskCore', () => {
       'req-1',
     );
     expect(result.statusCode).toBe(409);
+    expect(mockLambdaSend).not.toHaveBeenCalled();
+  });
+
+  // The record of another user's task is read for its owner only: the replay
+  // fields it lacks do not fail the caller.
+  test('creates a task under a key the platform built when the record of another user\'s task lacks its replay fields', async () => {
+    const errorSpy = jest.spyOn(logger, 'error');
+    tasksUnderMyKey({ theirs: 'other-user' }, ['theirs']);
+
+    const result = await createTaskCore(
+      { repo: 'org/repo', task_description: 'Fix it' },
+      makeContext({ channelSource: 'linear', idempotencyKey: 'my-key' }),
+      'req-1',
+    );
+    expect(result.statusCode).toBe(201);
+    const taskPut = mockSend.mock.calls.find(
+      ([command]) => command._type === 'Put' && command.input.TableName === 'Tasks',
+    );
+    expect(taskPut![0].input.Item).toMatchObject({ user_id: 'user-123', idempotency_key: 'my-key' });
+    expect(mockLambdaSend).toHaveBeenCalledTimes(1);
+    expect(errorSpy).not.toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+
+  test.each([
+    ['the platform built', {}],
+    ['the client chose', { idempotencyKeyFromClient: true }],
+  ])('replays the caller\'s own task under a key %s when the record of another user\'s task lacks its replay fields', async (_whose, whose) => {
+    tasksUnderMyKey({ theirs: 'other-user', mine: 'user-123' }, ['theirs']);
+
+    const result = await createTaskCore(
+      { repo: 'org/repo', task_description: 'Fix it' },
+      makeContext({ idempotencyKey: 'my-key', ...whose }),
+      'req-1',
+    );
+    expect(result.statusCode).toBe(200);
+    expect(result.headers?.['Idempotent-Replay']).toBe('true');
+    expect(JSON.parse(result.body).data.task_id).toBe('mine');
+    expect(mockLambdaSend).not.toHaveBeenCalled();
+  });
+
+  test('returns 409 for a key the client chose when the record of another user\'s task lacks its replay fields', async () => {
+    tasksUnderMyKey({ theirs: 'other-user' }, ['theirs']);
+
+    const result = await createTaskCore(
+      { repo: 'org/repo', task_description: 'Fix it' },
+      makeContext({ idempotencyKey: 'my-key', idempotencyKeyFromClient: true }),
+      'req-1',
+    );
+    expect(result.statusCode).toBe(409);
+    expect(JSON.parse(result.body).error.code).toBe('DUPLICATE_TASK');
     expect(mockLambdaSend).not.toHaveBeenCalled();
   });
 

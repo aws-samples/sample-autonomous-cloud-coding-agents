@@ -338,12 +338,11 @@ const durableHandler: DurableExecutionHandler<OrchestrateTaskEvent, void> = asyn
       // even a surprise (a non-microvm strategy, a synchronous throw) cannot
       // replace the ORIGINAL failure — which is the one the user needs to see.
       //
-      // Scoped to `lambda-microvm` deliberately. ECS and AgentCore have the same
-      // structural window, but generalising here would issue `StopTask` /
-      // `StopRuntimeSession` calls the ORCHESTRATOR role may not be granted (those
-      // grants live on the cancel Lambda), turning a clean failure into a clean
-      // failure plus a misleading AccessDenied. Widening it is a follow-up that
-      // needs the IAM change reviewed alongside.
+      // Only a MicroVM is reaped here. ECS and AgentCore have the same structural
+      // window. The role would allow a stop there too: it holds `ecs:StopTask` and
+      // `bedrock-agentcore:StopRuntimeSession` for the backends it starts, and the
+      // finalize step stops the session of a cancelled task with them. Reaping here
+      // on every start failure is a separate change.
       if (startedHandle?.strategyType === 'lambda-microvm' && strategy) {
         try {
           log.warn('Session start failed after the MicroVM was created — terminating the orphan', {

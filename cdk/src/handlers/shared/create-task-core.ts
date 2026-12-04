@@ -150,6 +150,14 @@ async function taskIdsWithIdempotencyKey(idempotencyKey: string): Promise<string
   return (matches.Items ?? []).map(match => match.task_id as string);
 }
 
+/**
+ * True when a task record names a user other than the caller. A record that names
+ * no user is not another user's: it is incomplete, whoever asks.
+ */
+function isTaskOfAnotherUser(record: TaskRecord, callerId: string): boolean {
+  return Boolean(record.user_id) && record.user_id !== callerId;
+}
+
 /** What admission reads from the environment: the repository table, the guardrail and the budget table. */
 const ADMISSION_VARIABLES = ['REPO_TABLE_NAME', 'GUARDRAIL_ID', 'GUARDRAIL_VERSION', 'BUDGET_TABLE_NAME'] as const;
 
@@ -458,6 +466,20 @@ async function validateAndCreateTask(
 
       if (existingTask.Item) {
         const existingRecord = existingTask.Item as TaskRecord;
+        // The owner is read first: a task of another user is not replayed, so it is
+        // passed over whatever else its record lacks. A record that names no user
+        // stays with the incomplete ones below (`user_id` is a replay field).
+        if (isTaskOfAnotherUser(existingRecord, context.userId)) {
+          clientKeyOfAnotherUser = context.idempotencyKeyFromClient === true;
+          logger.warn('Idempotency key is carried by a task of another user', {
+            idempotency_key: context.idempotencyKey,
+            other_task_id: existingRecord.task_id,
+            user_id: context.userId,
+            key_from_client: clientKeyOfAnotherUser,
+            request_id: requestId,
+          });
+          continue;
+        }
         // ``repo`` and ``branch_name`` are intentionally NOT required here: a
         // repo-less workflow persists no repo and an empty
         // ``branch_name`` (it never branches). Both are legitimately falsy on a
@@ -474,17 +496,6 @@ async function validateAndCreateTask(
             request_id: requestId,
           });
           return errorResponse(500, ErrorCode.INTERNAL_ERROR, 'Failed to retrieve existing task for idempotent replay.', requestId);
-        }
-        if (existingRecord.user_id !== context.userId) {
-          clientKeyOfAnotherUser = context.idempotencyKeyFromClient === true;
-          logger.warn('Idempotency key is carried by a task of another user', {
-            idempotency_key: context.idempotencyKey,
-            other_task_id: existingRecord.task_id,
-            user_id: context.userId,
-            key_from_client: clientKeyOfAnotherUser,
-            request_id: requestId,
-          });
-          continue;
         }
         logger.info('Idempotent task submit replay', {
           task_id: existingRecord.task_id,
