@@ -1030,6 +1030,24 @@ describe('EcsAgentCluster artifacts bucket (#299 ECS-parity)', () => {
     });
   });
 
+  test('both task definitions name the bucket for artifacts and --trace', () => {
+    const template = createWithArtifactsBucket();
+    const bucket = Object.keys(template.findResources('AWS::S3::Bucket'))
+      .find(id => id.startsWith('ArtifactsBucket'))!;
+    const definitions = Object.values(template.findResources('AWS::ECS::TaskDefinition'));
+    expect(definitions).toHaveLength(2);
+    for (const definition of definitions) {
+      const env = definition.Properties.ContainerDefinitions[0].Environment;
+      expect(env).toContainEqual({ Name: 'ARTIFACTS_BUCKET_NAME', Value: { Ref: bucket } });
+      expect(env).toContainEqual({ Name: 'TRACE_ARTIFACTS_BUCKET_NAME', Value: { Ref: bucket } });
+    }
+  });
+
+  test('a build-tool override cannot unset the trace bucket', () => {
+    const node = new Stack(new App({ context: { ecsExtraBuildEnv: { TRACE_ARTIFACTS_BUCKET_NAME: '' } } }), 'S').node;
+    expect(() => resolveEcsTaskSizing(node)).toThrow(/cannot set 'TRACE_ARTIFACTS_BUCKET_NAME'/);
+  });
+
   test('does NOT grant the task role write on the artifacts bucket (the scoped SessionRole owns delivery)', () => {
     // An artifact workflow delivers via the assumed SessionRole
     // (scoped to artifacts/${task_id}/*), exactly like the AgentCore runtime —
@@ -1053,12 +1071,13 @@ describe('EcsAgentCluster artifacts bucket (#299 ECS-parity)', () => {
     expect([...s3WriteActions]).toEqual([]);
   });
 
-  test('omits ARTIFACTS_BUCKET_NAME when no artifacts bucket is provided', () => {
+  test('omits both bucket names when no artifacts bucket is provided', () => {
     const { template } = createStack();
     const taskDefs = template.findResources('AWS::ECS::TaskDefinition');
     for (const def of Object.values(taskDefs)) {
-      const env = def.Properties.ContainerDefinitions[0].Environment ?? [];
-      expect(env.some((e: { Name: string }) => e.Name === 'ARTIFACTS_BUCKET_NAME')).toBe(false);
+      const names = (def.Properties.ContainerDefinitions[0].Environment ?? []).map((e: { Name: string }) => e.Name);
+      expect(names).not.toContain('ARTIFACTS_BUCKET_NAME');
+      expect(names).not.toContain('TRACE_ARTIFACTS_BUCKET_NAME');
     }
   });
 });

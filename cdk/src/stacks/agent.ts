@@ -1321,9 +1321,10 @@ export class AgentStack extends Stack {
         payloadBucket: ecsPayloadBucket!.bucket,
         // ECS parity: the same bucket the runtime uses for ARTIFACTS_BUCKET_NAME —
         // a repo-bound artifact workflow delivers here. Wires the
-        // ARTIFACTS_BUCKET_NAME env only; delivery writes go through the per-task
-        // SessionRole (no direct task-role grant — see construct). Without the
-        // env, an ecs-repo artifact task fails at delivery.
+        // ARTIFACTS_BUCKET_NAME and TRACE_ARTIFACTS_BUCKET_NAME env only;
+        // delivery writes go through the per-task SessionRole (no direct
+        // task-role grant — see construct). Without the env, an ecs-repo
+        // artifact task fails at delivery.
         artifactsBucket: traceArtifactsBucket.bucket,
         // Per-session IAM scoping: the ECS task role assumes the same
         // SessionRole as the AgentCore runtime for tenant-data access. The

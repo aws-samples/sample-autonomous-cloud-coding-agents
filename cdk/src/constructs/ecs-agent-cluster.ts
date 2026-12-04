@@ -85,18 +85,15 @@ export interface EcsAgentClusterProps {
   /**
    * Artifacts bucket for repo-bound artifact workflows (a planning
    * workflow emits its plan JSON here via ``deliver_artifact``). The AgentCore
-   * runtime gets ``ARTIFACTS_BUCKET_NAME`` in its env; the ECS task needs the
-   * SAME env (but NO bucket grant) or an artifact workflow fails at delivery with
-   * "ARTIFACTS_BUCKET_NAME is not configured". The delivery WRITE goes through
+   * runtime gets ``ARTIFACTS_BUCKET_NAME`` and ``TRACE_ARTIFACTS_BUCKET_NAME``
+   * in its env; the ECS task needs the SAME env (but NO bucket grant) or an
+   * artifact workflow fails at delivery with "ARTIFACTS_BUCKET_NAME is not
+   * configured" and ``--trace`` skips its upload. The delivery WRITE goes through
    * the assumed per-task SessionRole (scoped to
-   * ``artifacts/${aws:PrincipalTag/task_id}/*``), so the task role gets only the
-   * env var — parity with the AgentCore runtime role, which likewise has no
+   * ``artifacts/${aws:PrincipalTag/task_id}/*``), as does the trace upload
+   * (``traces/${aws:PrincipalTag/user_id}/*``), so the task role gets only the
+   * env vars — parity with the AgentCore runtime role, which likewise has no
    * direct artifacts grant (see the grant block below for the rationale).
-   *
-   * NOTE: this wires only ``ARTIFACTS_BUCKET_NAME`` (artifact delivery). It does
-   * NOT set ``TRACE_ARTIFACTS_BUCKET_NAME`` (telemetry.py reads that for the
-   * ``--trace`` upload), so ``--trace`` silently skips on ECS today — a separate
-   * ECS-vs-AgentCore parity gap, not wired here.
    * Omitted in isolated construct tests → no env/grant.
    */
   readonly artifactsBucket?: s3.IBucket;
@@ -276,6 +273,7 @@ const RESERVED_BUILD_ENV_KEYS = new Set([
   'MEMORY_ID',
   'ECS_PAYLOAD_BUCKET',
   'ARTIFACTS_BUCKET_NAME',
+  'TRACE_ARTIFACTS_BUCKET_NAME',
   'AGENT_SESSION_ROLE_ARN',
   'CLAUDE_CODE_USE_BEDROCK',
   'AWS_REGION',
@@ -446,7 +444,10 @@ export class EcsAgentCluster extends Construct {
       // this bucket. The AgentCore runtime has ARTIFACTS_BUCKET_NAME; the ECS task
       // needs it too or deliver_artifact raises "ARTIFACTS_BUCKET_NAME is not
       // configured".
-      ...(props.artifactsBucket && { ARTIFACTS_BUCKET_NAME: props.artifactsBucket.bucketName }),
+      ...(props.artifactsBucket && {
+        ARTIFACTS_BUCKET_NAME: props.artifactsBucket.bucketName,
+        TRACE_ARTIFACTS_BUCKET_NAME: props.artifactsBucket.bucketName,
+      }),
       // Per-session IAM scoping: when a SessionRole is wired, the agent assumes
       // it for tenant-data access (see aws_session.py).
       ...(props.agentSessionRole && {
