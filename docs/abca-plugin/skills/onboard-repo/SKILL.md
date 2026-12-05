@@ -54,6 +54,8 @@ If the repo needs custom egress domains, use **Path B** instead.
 
 ## Path A — CLI operator onboarding (default)
 
+> **Running the CLI:** commands below call `bgagent …`, the command `mise run bgagent:install` writes. If `bgagent` is not found, the shell may not have `~/.local/bin` on `PATH`: try `~/.local/bin/bgagent …`, or `node cli/lib/bin/bgagent.js …` from the repo root (prefixed with `mise exec --` in a non-interactive or mise-managed shell). If it says the CLI is not built, run `mise //cli:compile` in the checkout the message names. Never pass `--force` to `mise run bgagent:install` without asking the user: it changes which checkout their `bgagent` runs.
+
 `bgagent repo onboard` writes (or re-activates) the repository's `RepoConfig` row in
 the deployed RepoTable directly. Run again for an onboarded repo, it changes the
 settings it names and keeps the others. It takes effect immediately — **no source

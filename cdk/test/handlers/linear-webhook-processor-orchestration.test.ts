@@ -1391,8 +1391,8 @@ describe('linear-webhook-processor — @bgagent comment trigger', () => {
         const base = ddbSend.getMockImplementation()!;
         ddbSend.mockImplementation(async (cmd: { _type: string; input: Record<string, unknown> }) =>
           (cmd.input.ProjectionExpression === 'agent_sessions_seen_at'
-            // An hour ago: the stamp counts for 14 days from the time of the run.
-            ? { Item: seen ? { agent_sessions_seen_at: new Date(Date.now() - 60 * 60 * 1000).toISOString() } : {} }
+            // A day ago: inside the 14-day evidence window whatever today is (a fixed date expired on 2026-12-04).
+            ? { Item: seen ? { agent_sessions_seen_at: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString() } : {} }
             : base(cmd)));
       }
       function unlinkCommenter(): void {

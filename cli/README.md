@@ -4,13 +4,34 @@ Command-line interface for the ABCA platform. Submit coding tasks, monitor their
 
 ## Installation
 
-The CLI is not published to npm: its package (`@abca/cli`) is private. Build it in the monorepo (`mise run install`, then `mise //cli:build`) and run it from there:
+The CLI is not published to npm: its package (`@abca/cli`) is private, and it belongs to the checkout you deploy the stack from (it checks the bootstrap version, reads the stack's `DeploymentFeatures` output, and shares API shapes with the handlers). From the repository root:
 
 ```bash
-node cli/lib/bin/bgagent.js
+mise run install       # dependencies; also writes the bgagent command when there is none
+mise run bgagent:install   # compiles the CLI and writes the bgagent command
 ```
 
-The examples below write `bgagent` for that command.
+`mise run bgagent:install`, run from the repository root, compiles the CLI and writes `~/.local/bin/bgagent` (`BGAGENT_BIN_DIR` sets another directory). It prints the line to add to your shell profile when that directory is not on your `PATH`, and warns when another `bgagent` comes first on it; remove any `alias bgagent=…` an older guide had you add. `mise run install` writes the command too, but only from a main checkout (a submodule or a `--separate-git-dir` clone counts as one), never a linked worktree (a throwaway issue worktree or a fork's pull request under review must not become what `bgagent` runs), only when there is none or to update this checkout's own, and never in CI. It does not compile: run `mise run build` or `mise //cli:compile` before the first `bgagent`.
+
+**Which checkout runs.** `bgagent` always runs the CLI of the checkout that installed it, from whatever directory you run it in, and keeps that directory, so relative paths such as `--attachment` resolve where you typed them. It never runs CLI code from the directory you are in: typing `bgagent` inside a fork's pull request checked out for review in another directory does not run that fork's CLI with your credentials. It pins a directory, not a commit: check a fork's branch out in the pinned checkout and compile it, and `bgagent` runs that code. To use another checkout or worktree, run `mise run bgagent:install --force` from its repository root; without `--force` the task never replaces a `bgagent` it did not write or one that another checkout installed, even when that checkout has since been deleted (`bgagent` then says so).
+
+**`bgagent setup` is the exception: it deploys the checkout you run it in.** Setup finds the repository from the working directory (or `--repo-root`) and runs that checkout's `mise //cdk:*` tasks there, so in a second checkout the CLI of the installing checkout deploys the second checkout's CDK app, with your AWS credentials. Run `bgagent setup` only from a checkout you mean to deploy, never from one under review.
+
+**What the installer does not guard against.**
+
+- `mise run install` itself runs the checkout's code (its `mise.toml`, yarn lifecycle scripts and this installer): only run it in a checkout you trust. The linked-worktree rule keeps an honest throwaway worktree from becoming what `bgagent` runs; it is no defence against a hostile checkout.
+- A full clone (not a linked worktree) of a fork, or of any other repository with this layout, becomes what `bgagent` runs when `mise run install` runs in it and no `bgagent` exists yet. Check `head -3 ~/.local/bin/bgagent` (the `INSTALLED=` line) after a first install.
+- A `bgagent` pinned to a checkout that was deleted runs what is later created at that path, as long as you own it. When you owned the checkout at install time, `bgagent` refuses (exit 126) a checkout or CLI entry point that is not yours, so another user who creates the path under a shared directory such as `/tmp` gets nothing run. When you did not own it (a root container on a bind mount, say), there is no such check. Either way, install from a checkout under your home directory, and after deleting a checkout run `mise run bgagent:install --force` from the one you keep.
+
+**Configuration is per user, not per checkout.** `~/.bgagent/` (stack, API URL, tokens) is shared by every checkout. Use `bgagent configure --stack-name …` to switch stacks (operator commands also take `--stack-name`), or set `BGAGENT_CONFIG_DIR` per worktree.
+
+Without the command, run the entrypoint from the repository root once it is compiled:
+
+```bash
+node cli/lib/bin/bgagent.js <command>
+```
+
+The examples below write `bgagent` for that command. `bgagent --version` prints the package version and the commit the CLI was compiled from (`-dirty` when `cli/src`, `cli/package.json` or `cli/tsconfig.json` had uncommitted changes or new files). A CLI that is not the `cli/` of a git checkout prints the version alone.
 
 ## Quick start
 
@@ -323,7 +344,7 @@ bgagent repo onboard owner/repo \
 - **Refs and rule text.** The command checks a registry ref for its `registry://<kind>/` prefix, and refuses one on a stack deployed without the Agent Registry. It refuses a rule file that holds no `permit` or `forbid` statement. It does not parse the rest of the ref or the Cedar text: a ref is resolved and rules are parsed when a task of the repository starts, so a wrong one fails the repository's tasks at start (the command notes this when rule files or policy modules are given). Check a ref with `bgagent registry resolve <ref>` first, and test rule files as the [Cedar policy guide](../docs/guides/CEDAR_POLICY_GUIDE.md#testing-policies-before-shipping) describes.
 - **`--token-secret-arn <arn>`** names the Secrets Manager secret that holds the GitHub token of the platform's own reads, checks and status comments for the repository. The agent clones and pushes with the platform's token, the one in the secret of the `GitHubTokenSecretArn` stack output: store that token in every case (`bgagent github set-token`).
 - **`--unset <column>`** takes the name of a setting in `RepoTable`: `compute_type`, `runtime_arn`, `model_id`, `github_token_secret_arn`, `max_turns`, `poll_interval_ms`, `max_budget_usd`, `memory_token_budget`, `approval_gate_cap`, `build_command`, `lint_command`, `system_prompt_overrides`, `cedar_policies`, `mcp_servers`, `cedar_policy_modules` or `skills`. It is refused for a repository that has no row, and for a setting the same command sets. Over stored entries of `cedar_policies` or `cedar_policy_modules` it also needs `--allow-drop`.
-- **Build.** Rebuild the CLI from the checkout that is deployed (`mise //cli:build`). A build from before `repo onboard` merged its write into the record (its `--help` lists no `--unset`) replaces the whole record with the settings that build knows, so the others are dropped: the build and lint commands and the registry pins among them. `bgagent repo show <owner/repo>` lists what a record holds.
+- **Build.** Rebuild the CLI from the checkout that is deployed (`mise //cli:build`), and check that `bgagent` runs that checkout: it runs the one that installed it (see [Installation](#installation)), and `bgagent --version` prints the commit it was compiled from. A build from before `repo onboard` merged its write into the record (its `--help` lists no `--unset`) replaces the whole record with the settings that build knows, so the others are dropped: the build and lint commands and the registry pins among them. `bgagent repo show <owner/repo>` lists what a record holds.
 
 ### `bgagent repo offboard <owner/repo>`
 
