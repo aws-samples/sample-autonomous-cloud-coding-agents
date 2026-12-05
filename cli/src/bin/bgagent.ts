@@ -56,7 +56,6 @@ import { CliError } from '../errors';
 import { applyDefaultAppId } from '../ua';
 import { cliVersion } from '../version';
 
-/** The CLI's command tree; exported so tests can inspect it without running it. */
 export const program = new Command();
 
 program

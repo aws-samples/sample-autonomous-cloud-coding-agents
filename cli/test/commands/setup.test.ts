@@ -790,8 +790,6 @@ describe('cliInvocation', () => {
   });
 
   test('uses the name the bgagent command sets, though it runs node with the script (#913)', () => {
-    // `mise run bgagent:install` writes a bgagent that runs node <checkout>/cli/lib/bin/bgagent.js
-    // and sets BGAGENT_INVOKED_AS, so next steps print `bgagent`, not the long node form.
     expect(cliInvocation('/repo/cli/lib/bin/bgagent.js', '/elsewhere', 'bgagent')).toBe('bgagent');
     expect(cliInvocation('/repo/cli/lib/bin/bgagent.js', '/repo/cli', '')).toBe('node lib/bin/bgagent.js');
   });
