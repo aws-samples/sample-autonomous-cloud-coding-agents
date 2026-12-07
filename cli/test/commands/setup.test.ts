@@ -77,6 +77,7 @@ function deps(overrides: FakeOptions = {}): SetupDeps {
   const answers = [...(overrides.answers ?? [])];
   return {
     cwd: root,
+    cliCheckout: root,
     interactive: true,
     describeStack: stacks({}),
     hasToolGateway: async () => false,
@@ -581,6 +582,69 @@ describe('failures and cancellation', () => {
     const describeStack = jest.fn();
     await expect(setup({ stackName: 'bad name', yes: true }, deps({ describeStack }))).rejects.toThrow(/Invalid stack name/);
     expect(describeStack).not.toHaveBeenCalled();
+  });
+});
+
+describe('checkout the CLI runs from', () => {
+  let cliCheckout: string;
+  const notice = () => `This bgagent runs from ${fs.realpathSync(cliCheckout)}, but setup deploys ${fs.realpathSync(root)}.`;
+  const CHECKOUT_PROMPT = /Deploy that checkout with these AWS credentials\? \[y\/N\]/;
+  beforeEach(() => {
+    cliCheckout = fs.mkdtempSync(path.join(os.tmpdir(), 'abca-setup-cli-'));
+  });
+  afterEach(() => {
+    fs.rmSync(cliCheckout, { recursive: true, force: true });
+  });
+
+  test('names both checkouts and asks before any CDK task runs', async () => {
+    const base = deps({ cliCheckout, answers: [ACCOUNT_OK, 'y', COMPUTE_DEFAULT, ...ENTER_ALL, 'y'] });
+    const shownBeforeRun: boolean[] = [];
+    const run: SetupDeps['run'] = async (args, options) => {
+      shownBeforeRun.push(text().includes(notice()));
+      return base.run(args, options);
+    };
+    const ask = jest.fn(base.ask);
+    await setup({}, { ...base, run, ask });
+    expect(ask.mock.calls.map(([question]) => question)).toEqual(expect.arrayContaining([expect.stringMatching(CHECKOUT_PROMPT)]));
+    expect(shownBeforeRun).toEqual([true, true]);
+  });
+
+  test('declining, or accepting the default, cancels before anything is written or run', async () => {
+    for (const answer of ['n', '']) {
+      await expect(setup({}, deps({ cliCheckout, answers: [ACCOUNT_OK, answer] }))).rejects.toThrow(/Setup cancelled/);
+    }
+    expect(text()).toContain(`Run bgagent setup from ${fs.realpathSync(cliCheckout)}`);
+    expect(runs).toEqual([]);
+    expect(profileOnDisk()).toBeUndefined();
+  });
+
+  test('--yes continues with the notice printed', async () => {
+    await setup({ features: 'none', yes: true }, deps({ cliCheckout, interactive: false }));
+    expect(text()).toContain(notice());
+    expect(runs.map(r => r.args[0])).toEqual(['//cdk:diff', '//cdk:deploy']);
+  });
+
+  test('an explicit --repo-root prints the notice without asking', async () => {
+    const d = deps({ cliCheckout, cwd: cliCheckout, answers: [ACCOUNT_OK, COMPUTE_DEFAULT, ...ENTER_ALL, 'y'] });
+    const ask = jest.fn(d.ask);
+    await setup({ repoRoot: root }, { ...d, ask });
+    expect(text()).toContain(notice());
+    expect(ask.mock.calls.map(([question]) => question)).not.toEqual(expect.arrayContaining([expect.stringMatching(CHECKOUT_PROMPT)]));
+  });
+
+  test('says nothing for the same checkout reached through a symlink or a trailing separator', async () => {
+    const link = path.join(cliCheckout, 'link');
+    fs.symlinkSync(root, link, 'dir');
+    await setup({ features: 'none', yes: true }, deps({ cwd: `${link}${path.sep}`, cliCheckout: `${root}${path.sep}`, interactive: false }));
+    await setup({ features: 'none', yes: true }, deps({ cwd: root, cliCheckout: link, interactive: false }));
+    expect(text()).not.toContain('This bgagent runs from');
+    expect(runs.map(r => r.args[0])).toEqual(['//cdk:diff', '//cdk:deploy', '//cdk:diff', '//cdk:deploy']);
+  });
+
+  test('a CLI checkout path that no longer exists is compared as written', async () => {
+    const gone = path.join(cliCheckout, 'gone') + path.sep;
+    await setup({ features: 'none', yes: true }, deps({ cliCheckout: gone, interactive: false }));
+    expect(text()).toContain(`This bgagent runs from ${path.join(cliCheckout, 'gone')}, but setup deploys ${fs.realpathSync(root)}.`);
   });
 });
 
