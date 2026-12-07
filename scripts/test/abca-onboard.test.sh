@@ -167,6 +167,11 @@ aws() { printf 'None'; }; github_token_stored >/dev/null 2>&1; expect_eq "a non-
 STUB_OUT_RC=1; github_token_stored >/dev/null 2>&1; expect_eq "unreadable ARN is can't-tell" "$?" 2; STUB_OUT_RC=0
 unset -f aws stack_output; unset STUB_OUT STUB_OUT_RC
 
+# --- the Bedrock check reads the checkout's default model IDs (exported or not) ---
+main_model="$(cd "$ROOT" && model_constant PLATFORM_DEFAULT_MODEL_ID)"; aux_model="$(cd "$ROOT" && model_constant DEFAULT_HAIKU_MODEL_ID)"
+case "$main_model" in anthropic.*) pass ;; *) failt "PLATFORM_DEFAULT_MODEL_ID not read: '$main_model'" ;; esac
+case "$aux_model" in anthropic.*) pass ;; *) failt "DEFAULT_HAIKU_MODEL_ID not read: '$aux_model'" ;; esac
+
 # --- bgagent setup arguments: never --yes or --accept-data-loss; console context only with the console ---
 DIR=/x/abca REGION=us-west-2 STACK_NAME=backgroundagent-dev-t AUTO_YES=1
 CONSOLE=1 LOCAL_DEV=0; setup_args

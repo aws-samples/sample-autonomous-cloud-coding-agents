@@ -739,7 +739,8 @@ EOF
 }
 
 model_constant() {  # read a default model ID from the checkout so this check tracks upstream bumps
-  sed -n "s/^export const $1 = '\(.*\)';/\1/p" cdk/src/handlers/shared/bedrock-model-constants.ts 2>/dev/null
+  # Exported or not: the file declares some constants without `export` and re-exports them.
+  sed -n "s/^\(export \)\{0,1\}const $1 = '\(.*\)';/\2/p" cdk/src/handlers/shared/bedrock-model-constants.ts 2>/dev/null
 }
 
 check_bedrock() {
