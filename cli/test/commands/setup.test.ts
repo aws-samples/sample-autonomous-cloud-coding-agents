@@ -51,7 +51,7 @@ const DELETES_SLACK_TABLE = [
 let root: string;
 let configDir: string;
 let out: string[];
-let runs: { args: readonly string[]; env: NodeJS.ProcessEnv; logFile: string; profileAtRun?: string }[];
+let runs: { args: readonly string[]; cwd: string; env: NodeJS.ProcessEnv; logFile: string; profileAtRun?: string }[];
 /** Everything the wizard printed, as plain text. */
 const text = () => out.join('');
 /** Deploy event lines in `cdk deploy --progress events` format. */
@@ -123,7 +123,7 @@ const COMPUTE_DEFAULT = '';
 const profileFile = () => JSON.parse(fs.readFileSync(path.join(root, DEPLOYMENT_PROFILE_FILE), 'utf-8'));
 
 beforeEach(() => {
-  root = fs.mkdtempSync(path.join(os.tmpdir(), 'abca-setup-test-'));
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'abca-setup-test-')));
   fs.mkdirSync(path.join(root, 'cdk'));
   fs.writeFileSync(path.join(root, 'cdk', 'cdk.json'), JSON.stringify({ context: { bedrockGeoRegion: 'global' } }));
   fs.writeFileSync(path.join(root, 'mise.toml'), '');
@@ -587,8 +587,8 @@ describe('failures and cancellation', () => {
 
 describe('checkout the CLI runs from', () => {
   let cliCheckout: string;
-  const notice = () => `This bgagent runs from ${fs.realpathSync(cliCheckout)}, but setup deploys ${fs.realpathSync(root)}.`;
-  const CHECKOUT_PROMPT = /Deploy that checkout with these AWS credentials\? \[y\/N\]/;
+  const notice = () => `This bgagent runs from ${fs.realpathSync(cliCheckout)}, but setup saves ${DEPLOYMENT_PROFILE_FILE} in ${root} and deploys that checkout.`;
+  const CHECKOUT_PROMPT = /Save the profile in .+ and deploy it with these AWS credentials\? \[y\/N\]/;
   beforeEach(() => {
     cliCheckout = fs.mkdtempSync(path.join(os.tmpdir(), 'abca-setup-cli-'));
   });
@@ -642,9 +642,34 @@ describe('checkout the CLI runs from', () => {
   });
 
   test('a CLI checkout path that no longer exists is compared as written', async () => {
-    const gone = path.join(cliCheckout, 'gone') + path.sep;
+    const gone = path.join(cliCheckout, 'gone');
     await setup({ features: 'none', yes: true }, deps({ cliCheckout: gone, interactive: false }));
-    expect(text()).toContain(`This bgagent runs from ${path.join(cliCheckout, 'gone')}, but setup deploys ${fs.realpathSync(root)}.`);
+    expect(text()).toContain(`This bgagent runs from ${gone}, but setup saves ${DEPLOYMENT_PROFILE_FILE} in ${root}`);
+  });
+
+  test('a symlinked checkout is resolved once, and both CDK calls run in the directory the notice names', async () => {
+    const link = path.join(cliCheckout, 'link');
+    fs.symlinkSync(root, link, 'dir');
+    await setup({ features: 'none', yes: true }, deps({ cliCheckout, cwd: link, interactive: false }));
+    expect(text()).toContain(notice());
+    expect(runs.map(r => [r.args[0], r.cwd])).toEqual([['//cdk:diff', root], ['//cdk:deploy', root]]);
+    expect(runs[1].args).toContain(`deploymentProfile=${path.join(root, DEPLOYMENT_PROFILE_FILE)}`);
+  });
+
+  test('--no-deploy asks about saving the profile in the target checkout, saves it, and runs no CDK task', async () => {
+    const base = deps({ cliCheckout, answers: [ACCOUNT_OK, 'y', COMPUTE_DEFAULT, ...ENTER_ALL] });
+    const ask = jest.fn(base.ask);
+    await setup({ deploy: false }, { ...base, ask });
+    expect(text()).toContain(`This bgagent runs from ${fs.realpathSync(cliCheckout)}, but setup saves ${DEPLOYMENT_PROFILE_FILE} in ${root}.`);
+    expect(ask.mock.calls.map(([question]) => question)).toContainEqual(`  Save the profile in ${root}? Nothing is deployed. [y/N] `);
+    expect(profileOnDisk()).toBeDefined();
+    expect(runs).toEqual([]);
+  });
+
+  test('--no-deploy declined leaves the target checkout untouched', async () => {
+    await expect(setup({ deploy: false }, deps({ cliCheckout, answers: [ACCOUNT_OK, 'n'] }))).rejects.toThrow(/Setup cancelled/);
+    expect(profileOnDisk()).toBeUndefined();
+    expect(runs).toEqual([]);
   });
 });
 
