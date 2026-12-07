@@ -144,20 +144,26 @@ AUTO_YES=1; expect_fail "confirm_no under --yes is no" eval 'confirm_no "Install
 # --- fail closed when the stack can't be read ---
 stack_output() { [ "${STUB_OUT_RC:-0}" = 0 ] || return 1; printf '%s' "${STUB_OUT:-}"; }
 STUB_OUT_RC=1
-expect_fail "API check stops when ApiUrl can't be read" eval '(verify_api_gate >/dev/null 2>&1)'
+out="$( (confirm_warning() { return 0; }; verify_api_gate) 2>&1)"
+case "$out" in *"could not read the stack's ApiUrl"*) pass ;; *) failt "API check stops when ApiUrl can't be read: $out" ;; esac
 STUB_OUT_RC=0
 # --- teardown: names outside the bootstrap scope need ABCA's outputs ---
 STACK_NAME=old-name
 STUB_OUT=""; expect_fail "a stack without ABCA outputs is not deleted" eval 'not_abca_stack_problem CREATE_COMPLETE >/dev/null'
 STUB_OUT="x"; expect_ok "a stack with ABCA outputs can be deleted" eval 'not_abca_stack_problem CREATE_COMPLETE >/dev/null'
 STUB_OUT=""; expect_ok "a failed first create (no outputs) can be deleted" eval 'not_abca_stack_problem ROLLBACK_COMPLETE >/dev/null'
-STUB_OUT_RC=1; expect_fail "unreadable outputs stop the teardown" eval 'not_abca_stack_problem UPDATE_COMPLETE >/dev/null'; STUB_OUT_RC=0
+STUB_OUT_RC=1; out="$(not_abca_stack_problem UPDATE_COMPLETE)"; rc=$?; STUB_OUT_RC=0
+case "$rc:$out" in 1:*"could not read the outputs"*) pass ;; *) failt "unreadable outputs stop the teardown: $rc $out" ;; esac
+for st in UPDATE_ROLLBACK_FAILED IMPORT_ROLLBACK_FAILED DELETE_FAILED; do
+  STUB_OUT=""; expect_fail "$st without ABCA outputs is not deleted" eval "not_abca_stack_problem $st >/dev/null"
+done
 STACK_NAME=backgroundagent-dev-x; expect_ok "names in the bootstrap scope skip the check" eval 'not_abca_stack_problem CREATE_COMPLETE >/dev/null'
 STACK_NAME=backgroundagent-dev
 # --- token check: an AWS error is "can't tell" (2), not "no token" (1) ---
 STUB_OUT=arn:secret
 aws() { printf 'An error occurred (AccessDeniedException)'; return 255; }
 github_token_stored >/dev/null 2>&1; expect_eq "Secrets Manager error is can't-tell" "$?" 2
+aws() { printf 'None'; }; github_token_stored >/dev/null 2>&1; expect_eq "a non-numeric version count is can't-tell" "$?" 2
 STUB_OUT_RC=1; github_token_stored >/dev/null 2>&1; expect_eq "unreadable ARN is can't-tell" "$?" 2; STUB_OUT_RC=0
 unset -f aws stack_output; unset STUB_OUT STUB_OUT_RC
 

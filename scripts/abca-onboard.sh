@@ -1053,7 +1053,8 @@ github_token_stored() {
     warn "could not check whether a GitHub token is already stored: $(printf '%s' "$versions" | tail -n 1)"
     return 2
   fi
-  [ "${versions:-0}" -gt 1 ] 2>/dev/null || return 1
+  case "$versions" in ''|*[!0-9]*) warn "unexpected answer about the token's versions: $versions"; return 2 ;; esac
+  [ "$versions" -gt 1 ] || return 1
   changed="$(aws secretsmanager describe-secret --secret-id "$arn" --region "$REGION" \
     --query 'LastChangedDate' --output text 2>/dev/null || true)"
   confirm_yes "A GitHub token is already stored (last changed ${changed:-earlier}). Keep it?"
@@ -1067,7 +1068,7 @@ set_github_token() {
     2) # Never answered by --yes: storing replaces a token that may be fine.
        if confirm_warning "A GitHub token may already be stored. Skip this step and keep whatever is there?"; then
          todo "Check the GitHub token is stored (store it only if it is missing):  cd $DIR/cli && node lib/bin/bgagent.js github set-token --region $REGION --stack-name $STACK_NAME"
-         warn "skipped; the smoke test below shows whether the token works"
+         warn "skipped; a task fails at its start if the token is missing or can't push"
          return 0
        fi ;;
   esac
@@ -1261,16 +1262,16 @@ EOF
 # ---------- teardown ----------
 # Teardown also accepts names outside the bootstrap's backgroundagent-dev* scope, so older
 # deployments can be removed. Delete such a stack only when it carries ABCA's outputs: a typo
-# must not destroy an unrelated stack. A stack whose first create failed has no outputs, and the
-# typed stack name is still required, so those are allowed.
+# must not destroy an unrelated stack. Only the states a failed first create leaves (ROLLBACK_COMPLETE,
+# ROLLBACK_FAILED) have no outputs to check; every other state still needs them.
 not_abca_stack_problem() {  # not_abca_stack_problem STATUS → fails, printing why, if STACK_NAME must not be deleted
   case "$STACK_NAME" in backgroundagent-dev|backgroundagent-dev-*) return 0 ;; esac
-  case "$1" in NONE|ROLLBACK_COMPLETE|DELETE_FAILED|*ROLLBACK_FAILED) return 0 ;; esac
+  case "$1" in NONE|ROLLBACK_COMPLETE|ROLLBACK_FAILED) return 0 ;; esac
   local pool api
   pool="$(stack_output UserPoolId)" && api="$(stack_output ApiUrl)" \
     || { printf 'could not read the outputs of %s (see above); nothing was deleted' "$STACK_NAME"; return 1; }
   if [ -z "$pool" ] || [ "$pool" = None ] || [ -z "$api" ] || [ "$api" = None ]; then
-    printf '%s has no UserPoolId and ApiUrl outputs, so it does not look like an ABCA stack; nothing was deleted' "$STACK_NAME"
+    printf '%s (%s) has no UserPoolId and ApiUrl outputs, so it does not look like an ABCA stack; nothing was deleted. If it is yours: aws cloudformation delete-stack --stack-name %s --region %s' "$STACK_NAME" "$1" "$STACK_NAME" "$REGION"
     return 1
   fi
 }
