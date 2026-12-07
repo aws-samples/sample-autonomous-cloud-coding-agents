@@ -8,11 +8,12 @@ Go from zero to your first agent-created pull request in about 30 minutes. This 
 
 :::tip[Fastest path on macOS: the guided installer]
 
-On a Mac, `mise run onboard` (from the repository root) does Steps 1–6 for you: it checks and installs the prerequisites, builds, bootstraps with the least-privilege policies, shows the IAM changes for approval, deploys, creates your user, stores the GitHub token and runs a smoke test. Run `./scripts/abca-onboard.sh` instead if mise is not installed yet; the script installs it. Add `-- --dry-run` to see every change first.
+On a Mac, `mise run onboard` (from the repository root) does Steps 1–6 for you: it checks and installs the prerequisites, builds, deploys through `bgagent setup` (Step 3), creates your user, stores the GitHub token and runs a smoke test. Run `./scripts/abca-onboard.sh` instead if mise is not installed yet; the script installs it (Homebrew must already be installed). Add `-- --dry-run` to see every change first.
 
 - **Use the installer** to go from a fresh Mac to a first pull request.
+- **Use `bgagent setup`** on its own to choose or change the optional features of an existing checkout and stack.
 - **Use the steps below** on Linux, in CI, or to control each step yourself.
-- **Stack names:** the installer only accepts `backgroundagent-dev` or `backgroundagent-dev-*`, the names the least-privilege bootstrap allows.
+- **Stack names:** only `backgroundagent-dev` or `backgroundagent-dev-*`, the names the least-privilege bootstrap allows.
 - **To remove everything:** `mise run onboard -- --teardown --stack-name <name>` (the stack name is not remembered). Deleting can stall for 20-40 minutes while AWS releases AgentCore network interfaces; run it again if it fails, or delete the stacks from the CloudFormation console.
 
 :::

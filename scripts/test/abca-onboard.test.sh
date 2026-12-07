@@ -122,26 +122,19 @@ AWS_STUB_OUT="An error occurred (AccessDeniedException) when calling the AdminGe
 expect_fail "access denied is not 'no user'" eval '(user_status a@b.c >/dev/null 2>&1)'
 unset -f aws stack_output
 
-# --- security summary covers every stack ---
-cat >"$TMP/diff.log" <<'EOF'
-Stack backgroundagent-dev
-IAM Statement Changes
-│ + │ arn:a │ Allow │ s3:GetObject │
-│ + │ arn:b │ Allow │ s3:PutObject │
-│ - │ arn:c │ Allow │ sqs:Send │
-(NOTE: There may be security-related changes not in this list. See https://github.com/aws/aws-cdk/issues/1299)
-Resources
-│ + │ not a security row │
-Stack backgroundagent-dev-console
-IAM Statement Changes
-│ + │ arn:d │ Allow │ s3:GetObject │
-Security Group Changes
-│ - │ sg-1 │ Egress │
-(NOTE: There may be security-related changes not in this list. See https://github.com/aws/aws-cdk/issues/1299)
-EOF
-summary="$(summarize_security_diff "$TMP/diff.log")"
-case "$summary" in *"IAM policy statements"*"3 added, 1 removed"*) pass ;; *) failt "IAM rows across both stacks: $summary" ;; esac
-case "$summary" in *"security-group rules"*"0 added, 1 removed"*) pass ;; *) failt "removal-only kind is listed: $summary" ;; esac
+# --- bgagent setup arguments: never --yes or --accept-data-loss; console context only with the console ---
+DIR=/x/abca REGION=us-west-2 STACK_NAME=backgroundagent-dev-t AUTO_YES=1
+CONSOLE=1 LOCAL_DEV=0; setup_args
+expect_eq "setup args with the console" "${SETUP_ARGS[*]}" \
+  "setup --repo-root /x/abca --region us-west-2 --stack-name backgroundagent-dev-t --context operatorConsole=true"
+CONSOLE=1 LOCAL_DEV=1; setup_args
+expect_eq "setup args with local dev sign-in" "${SETUP_ARGS[*]}" \
+  "setup --repo-root /x/abca --region us-west-2 --stack-name backgroundagent-dev-t --context operatorConsole=true --context operatorConsoleDevOrigins=http://localhost:5173"
+CONSOLE=0 LOCAL_DEV=1; setup_args
+expect_eq "setup args without the console" "${SETUP_ARGS[*]}" \
+  "setup --repo-root /x/abca --region us-west-2 --stack-name backgroundagent-dev-t"
+case " ${SETUP_ARGS[*]} " in *" --yes "*|*"--accept-data-loss"*) failt "--yes must never reach bgagent setup" ;; *) pass ;; esac
+AUTO_YES=0
 
 printf '%d passed, %d failed\n' "$PASS" "$FAILS"
 [ "$FAILS" = 0 ]

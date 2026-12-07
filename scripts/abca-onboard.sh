@@ -2,7 +2,7 @@
 # abca-onboard.sh — guided onboarding for ABCA (aws-samples/sample-autonomous-cloud-coding-agents) on macOS.
 #
 # Usage, from the checkout root (`mise run onboard -- <flags>` does the same once mise is installed):
-#   ./scripts/abca-onboard.sh               # full guided install (deps → build → AWS deploy → smoke test)
+#   ./scripts/abca-onboard.sh               # full guided install (deps → build → deploy via bgagent setup → smoke test)
 #   ./scripts/abca-onboard.sh --no-aws      # dependency checks + install + compile only; never touches AWS
 #   ./scripts/abca-onboard.sh --dry-run     # read-only checks; prints every changing command instead of running it
 #   ./scripts/abca-onboard.sh --teardown    # destroy a deployed stack (with confirmation)
@@ -24,10 +24,11 @@
 #   --full-build        run the full CI build (lint + every test + synth) instead of compile-only;
 #                       the deploy itself is the same either way
 #   --yes               answer routine questions with their default so a re-run needs no typing (also
-#                       ABCA_AUTO_YES=1). Still asks: warnings that something is wrong, IAM/security-group
-#                       changes, bootstrap updates, a target (account/Region/stack) other than the last
-#                       successful deploy, and anything with no remembered answer. Never pulls new commits.
-#                       Skips the smoke test. Every automatic answer is printed.
+#                       ABCA_AUTO_YES=1). Still asks: warnings that something is wrong, a target
+#                       (account/Region/stack) other than the last successful deploy, and anything with
+#                       no remembered answer. Never pulls new commits. The deploy itself is never
+#                       automatic: bgagent setup always asks (features, changes, data loss). Skips the
+#                       smoke test. Every automatic answer is printed.
 #   --local-dev         also allow console sign-in from a local dev server (http://localhost:5173,
 #                       for `mise //web:dev:live`); remembered until --no-local-dev
 #   --verbose           stream every step's full output live (and answer any prompt yourself)
@@ -370,14 +371,15 @@ check_platform() {
 
 ensure_brew() {
   if have brew; then ok "Homebrew $(brew --version | head -1 | awk '{print $2}')"; return; fi
-  warn "Homebrew not found (needed to install missing tools)"
-  confirm "Install Homebrew from https://brew.sh ?" || die "Homebrew is required to install missing tools"
-  run /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+  # Installed but not on PATH yet (a new terminal would pick it up).
   # `if`, not `&&`: under set -e a failed test on the last line would end the script silently.
   if [ -x /opt/homebrew/bin/brew ]; then eval "$(/opt/homebrew/bin/brew shellenv)"
   elif [ -x /usr/local/bin/brew ]; then eval "$(/usr/local/bin/brew shellenv)"
   fi
-  [ "$DRY_RUN" = 1 ] || have brew || die "Homebrew was installed but is not on PATH; open a new terminal and re-run"
+  if have brew; then ok "Homebrew $(brew --version | head -1 | awk '{print $2}')"; return; fi
+  # This script never downloads and runs an installer itself. Homebrew's own installer asks for
+  # your password and shows what it will do, so it is yours to run.
+  die "Homebrew is needed to install the missing tools. Install it from https://brew.sh (one command), open a new terminal, and re-run this script."
 }
 
 ensure_tool() {  # ensure_tool command brew-formula [--cask]
@@ -800,7 +802,7 @@ choose_repo() {
   fi
 }
 
-# ---------- 5. build, bootstrap, diff, deploy ----------
+# ---------- 5. build and deploy ----------
 build_all() {
   if [ "$FULL_BUILD" = 1 ]; then
     step "Full build (compile, lint, all tests, synth)"
@@ -828,55 +830,20 @@ compile_only() {
   ok "compiled. Re-run without --no-aws when you have a sandbox account."
 }
 
-bootstrap() {
-  step "CDK bootstrap"
-  ensure_aws_session
-  if aws cloudformation describe-stacks --stack-name CDKToolkit --region "$REGION" >/dev/null 2>&1; then
-    ok "account already bootstrapped in $REGION (CDKToolkit exists)"
-    # An existing bootstrap can be older than this checkout needs; deploying would then fail with an
-    # IAM AccessDenied only after every asset is uploaded. Checkouts that ship the check can tell us now.
-    if [ -f cdk/scripts/preflight-bootstrap.ts ]; then
-      local out verdict status=0 log="$LOG_DIR/$RUN_ID-preflight.log"
-      if [ "$DRY_RUN" = 1 ] && [ ! -d cdk/node_modules ]; then
-        # Install was skipped, so the check can't run (npx would stop to ask about installing tsx).
-        printf '  %s[dry-run]%s would check the bootstrap policies (dependencies are not installed yet)\n' "$Y" "$N"
-        return 0
-      fi
-      # </dev/null and NPM_CONFIG_YES=false: nothing in the check may wait for an answer nobody can see.
-      if grep -q '^\[tasks.preflight\]' cdk/mise.toml 2>/dev/null; then
-        out="$(NPM_CONFIG_YES=false mise //cdk:preflight 2>&1 </dev/null)" || status=$?
-      else
-        out="$(cd cdk && NPM_CONFIG_YES=false mise exec -- npx tsx scripts/preflight-bootstrap.ts 2>&1 </dev/null)" || status=$?
-      fi
-      printf '%s\n' "$out" >"$log"
-      verdict="$(printf '%s' "$out" | sed -n 's/^bootstrap preflight: //p' | head -n 1)"
-      if [ -z "$verdict" ] || printf '%s' "$verdict" | grep -q 'could not be determined'; then
-        # The check itself did not run or could not read the account: that says nothing about the
-        # bootstrap, so don't offer to change it. The deploy reports a real mismatch.
-        warn "could not run the bootstrap check; continuing (details: $log)"
-      elif [ "$status" = 0 ]; then
-        case "$verdict" in WARN:*) warn "$verdict" ;; *) ok "$verdict" ;; esac
-      elif printf '%s' "$verdict" | grep -q 'default CDK bootstrap'; then
-        # A standard bootstrap may be shared with other CDK apps in this account. Replacing it with
-        # ABCA's least-privilege one re-scopes CloudFormation to backgroundagent-dev-* for all of them.
-        warn "$verdict"
-        warn "CDKToolkit in $ACCOUNT_ID/$REGION is a standard CDK bootstrap. Other CDK apps in this account may use it;"
-        warn "replacing it with ABCA's least-privilege bootstrap limits what CloudFormation can manage for ALL of them."
-        confirm_warning "Replace the standard bootstrap with ABCA's least-privilege one? (only if nothing else uses it)" \
-          || die "kept the standard bootstrap. Use an account where ABCA can own the bootstrap, or see docs/guides/DEPLOYMENT_GUIDE.md."
-        run_logged bootstrap mise //cdk:bootstrap
-      else
-        warn "$verdict"
-        confirm_warning "Update the CDKToolkit stack's bootstrap policies in $ACCOUNT_ID/$REGION now?" \
-          || die "the existing bootstrap is out of date; deploying would fail. Re-run and accept the update."
-        run_logged bootstrap mise //cdk:bootstrap
-      fi
-    fi
-  else
-    confirm "Bootstrap CDK in $ACCOUNT_ID/$REGION (creates the CDKToolkit stack: S3 bucket, ECR repo, IAM roles)?" \
-      || die "bootstrap is required before deploying"
-    run_logged bootstrap mise //cdk:bootstrap
+# Deploys go through `bgagent setup`, the repository's one deploy path (docs/guides/DEPLOYMENT_GUIDE.md,
+# "Deployment profiles"). It prepares or updates the CDK bootstrap (and keeps a standard one other apps
+# may share), asks which optional features to deploy (a new installation starts from the minimal
+# profile), shows what will change, makes you type the stack name before anything holding data is
+# deleted, deploys, and points the CLI at the stack. This script adds the checks around it: the stack's
+# current state, the cost warning, the typed account ID and the CLI that points somewhere else.
+setup_args() {  # the one place SETUP_ARGS (bgagent setup's arguments) is built, from STACK_NAME, CONSOLE and LOCAL_DEV
+  # Never --yes or --accept-data-loss: the deploy and any data loss are always answered by a person.
+  SETUP_ARGS=(setup --repo-root "$DIR" --region "$REGION" --stack-name "$STACK_NAME")
+  if [ "$CONSOLE" = 1 ]; then
+    SETUP_ARGS+=(--context operatorConsole=true)
+    [ "$LOCAL_DEV" = 1 ] && SETUP_ARGS+=(--context operatorConsoleDevOrigins=http://localhost:5173)
   fi
+  return 0
 }
 
 # The operator console stack only exists in checkouts that include it (cdk/src/stacks/console.ts);
@@ -913,24 +880,21 @@ confirm_deploy_source() {
   fi
 }
 
+cli_api_url() {  # the API URL the bgagent CLI on this Mac points at, or nothing
+  node -e 'try{process.stdout.write(require(process.argv[1]).api_url||"")}catch{}' \
+    "${BGAGENT_CONFIG_DIR:-$HOME/.bgagent}/config.json" 2>/dev/null || true
+}
+
 deploy() {
-  step "Review changes"
+  step "Deploy"
   confirm_deploy_source
   ensure_aws_session
   local status; status="$(known_stack_status)"
   case "$status" in
-    ROLLBACK_COMPLETE) die "stack $STACK_NAME is ROLLBACK_COMPLETE and cannot be updated. Run $(teardown_cmd), then retry." ;;
-    *_FAILED) die "stack $STACK_NAME is $status and needs attention in the CloudFormation console before it can be deployed again (see docs/guides/DEPLOYMENT_GUIDE.md)." ;;
-    REVIEW_IN_PROGRESS)
-      # Left behind when a deploy's change set fails before anything is created. It never "finishes";
-      # CDK treats it as not-yet-created and deploys over it, so an empty one is safe to continue from.
-      if [ "$(aws cloudformation list-stack-resources --stack-name "$STACK_NAME" --region "$REGION" \
-            --query 'length(StackResourceSummaries)' --output text 2>/dev/null || true)" = "0" ]; then
-        ok "a previous deploy stopped before creating anything (REVIEW_IN_PROGRESS, no resources); deploying over it"
-      else
-        die "stack $STACK_NAME is REVIEW_IN_PROGRESS but has resources; inspect it in the CloudFormation console first."
-      fi ;;
-    *IN_PROGRESS*)     die "stack $STACK_NAME is $status. Wait for it to finish, then re-run." ;;
+    ROLLBACK_COMPLETE)  die "stack $STACK_NAME is ROLLBACK_COMPLETE and cannot be updated. Run $(teardown_cmd), then retry." ;;
+    *_FAILED)           die "stack $STACK_NAME is $status and needs attention in the CloudFormation console before it can be deployed again (see docs/guides/DEPLOYMENT_GUIDE.md)." ;;
+    REVIEW_IN_PROGRESS) die "stack $STACK_NAME is REVIEW_IN_PROGRESS: an earlier deploy stopped before creating it. Run $(teardown_cmd), then retry." ;;
+    *IN_PROGRESS*)      die "stack $STACK_NAME is $status. Wait for it to finish, then re-run." ;;
   esac
   if [ "$CONSOLE" = 1 ]; then
     local console_status; console_status="$(known_stack_status "$CONSOLE_STACK")"
@@ -941,19 +905,12 @@ deploy() {
     esac
   fi
   printf '  Current stack status: %s\n' "$status"
-  # Synthesize ONCE: the diff, the security review and the deploy all use this assembly, so
-  # what you review is exactly what gets deployed (and the app is not built three times).
-  ASSEMBLY="$STATE_DIR/assembly"
-  rm -rf "$ASSEMBLY"
-  local synth_args=() a
-  for a in "${CDK_ARGS[@]}"; do [ "$a" = --all ] || synth_args+=("$a"); done
-  # ${a[@]+...}: bash 3.2 (macOS) treats an empty array as unbound under set -u.
-  run_logged synth mise //cdk:synth -- --quiet -o "$ASSEMBLY" ${synth_args[@]+"${synth_args[@]}"}
-  run_logged diff mise //cdk:diff -- --app "$ASSEMBLY" "${CDK_ARGS[@]}"
-  [ "$DRY_RUN" = 1 ] || printf '  Review the full diff: %s\n' "$LOG_DIR/$RUN_ID-diff.log"
-
+  setup_args
   cost_and_exposure_warning
-  [ "$DRY_RUN" = 1 ] && { printf '  %s[dry-run]%s would ask you to type the account ID, then deploy\n' "$Y" "$N"; return; }
+  if [ "$DRY_RUN" = 1 ]; then
+    printf '  %s[dry-run]%s would ask you to type the account ID, then run: bgagent %s\n' "$Y" "$N" "${SETUP_ARGS[*]}"
+    return
+  fi
   local typed
   if [ "$AUTO_YES" = 1 ] && same_target_as_last_deploy; then
     # Only the account/Region/stack this machine last deployed to successfully; anything new is typed.
@@ -963,74 +920,50 @@ deploy() {
   fi
   [ "$typed" = "$ACCOUNT_ID" ] || die "deploy cancelled; nothing was created by this step"
 
-  step "Security changes in this deploy (IAM and security groups)"
-  # CDK's own approval prompt needs a terminal, and the deploy below runs with its output captured
-  # (logged), so CDK cannot ask. Show the same tables CDK would and ask here instead; the deploy only
-  # runs with --require-approval never after you approve exactly these changes.
-  # The diff above already printed these tables; read them from its log instead of diffing again.
-  local seclog="$LOG_DIR/$RUN_ID-security-diff.log"
-  [ -s "$LOG_DIR/$RUN_ID-diff.log" ] || die "the diff log is missing; cannot show the security changes"
-  sed $'s/\033\[[0-9;]*m//g' "$LOG_DIR/$RUN_ID-diff.log" >"$seclog"
-  if grep -q -E 'IAM Statement Changes|IAM Policy Changes|Security Group Changes' "$seclog"; then
-    # A first deploy adds hundreds of rows; summarise, and show the full tables only on request.
-    # Each stack (app, console) has its own tables, each ending at CDK's NOTE line.
-    summarize_security_diff "$seclog"
-    printf '  Full tables: %s\n' "$seclog"
-    if confirm_no "Show the full tables here?"; then
-      awk '/IAM Statement Changes|IAM Policy Changes|Security Group Changes/{show=1} show{print} /^\(NOTE: There may be security-related changes/{show=0}' "$seclog"
-    fi
-    confirm_warning "Approve these IAM and security-group changes?" \
-      || die "deploy cancelled at the security review; nothing was changed by this step"
-  else
-    ok "no IAM or security-group changes in this deploy"
+  # bgagent setup points the CLI at the stack it deploys, and drops a login that belongs to another
+  # user pool. Ask before that happens to a CLI that is in use for another deployment.
+  local current here=""
+  current="$(cli_api_url)"
+  [ "$status" = NONE ] || here="$(stack_output ApiUrl 2>/dev/null || true)"
+  if [ -n "$current" ] && [ "${current%/}" != "${here%/}" ]; then
+    warn "the bgagent CLI on this Mac points at another deployment: $current"
+    warn "the deploy points it at $STACK_NAME and signs it out of that one (its login belongs to another user pool)"
+    confirm_warning "Point the CLI at $STACK_NAME when the deploy finishes?" \
+      || die "deploy cancelled; nothing was changed. Re-run when the CLI may move to $STACK_NAME."
   fi
 
-  step "Deploy (~10-20 min)"
+  printf '\n  Handing over to %sbgagent setup%s. It asks which optional features to deploy, shows what\n' "$B" "$N"
+  printf '  will change, and asks once more before it deploys (~10-20 min).\n'
+  printf '    $ bgagent %s\n\n' "${SETUP_ARGS[*]}"
   # The repo's clean:disk task (run before deploy) empties $TMPDIR. Give it a private scratch dir
   # so it cannot delete your other temporary files.
   local scratch; scratch="$(mktemp -d "${TMPDIR:-/tmp}/abca-deploy.XXXXXX")"
-  local log="$LOG_DIR/$RUN_ID-deploy.log"
-  printf '  log: %s\n' "$log"
-  local before_console; before_console="$(stack_status "$CONSOLE_STACK" 2>/dev/null)"
-  if ! TMPDIR="$scratch" mise //cdk:deploy -- --app "$ASSEMBLY" "${CDK_ARGS[@]}" --require-approval never 2>&1 | tee "$log"; then
-    deploy_failure_message "$status" "$before_console" "$log"
+  # Not through tee or run_logged: setup asks its questions in this terminal. It keeps its own logs.
+  if ! TMPDIR="$scratch" bgagent "${SETUP_ARGS[@]}"; then
+    rmdir "$scratch" 2>/dev/null || true
+    deploy_failure_message
   fi
   rmdir "$scratch" 2>/dev/null || true
+  CLI_POINTED=1
   SAVED_DEPLOY_DIR="$DIR"; SAVED_ACCOUNT_ID="$ACCOUNT_ID"; SAVED_TARGET="$(deploy_target)"; save_settings
   ok "stack $STACK_NAME deployed$([ "$CONSOLE" = 1 ] && printf ' (+ %s)' "$CONSOLE_STACK")"
 }
 
-summarize_security_diff() {  # summarize_security_diff LOG → one line per kind of security change, across every stack
-  awk '/IAM Statement Changes/{s="IAM policy statements"} /IAM Policy Changes/{s="managed-policy attachments"}
-       /Security Group Changes/{s="security-group rules"} /^\(NOTE: There may be security-related changes/{s=""}
-       s && /^│ [+-] │/{ if ($2 == "+") add[s]++; else rem[s]++; seen[s]=1 }
-       END{ for (k in seen) printf "    %-28s %4d added, %d removed\n", k, add[k] + 0, rem[k] + 0 }' "$1"
-}
-
-# Explain a failed deploy from what changed in each stack, not just its state afterwards: an
-# UPDATE_ROLLBACK_COMPLETE left by an earlier run is not this run's rollback.
-deploy_failure_message() {  # deploy_failure_message STATUS_BEFORE CONSOLE_STATUS_BEFORE LOG
-  local after after_console which="$STACK_NAME"
-  after="$(stack_status)"; after_console="$(stack_status "$CONSOLE_STACK" 2>/dev/null)"
-  # Blame the console only when it is the one that failed in this run: the platform stack is
-  # healthy (or unchanged) and the console's status changed into a rollback or failure.
-  local platform_bad=0
-  case "$after" in *ROLLBACK*|*FAILED*) platform_bad=1 ;; esac
-  if [ "$CONSOLE" = 1 ] && [ "$after_console" != "$2" ] \
-      && { [ "$platform_bad" = 0 ] || [ "$after" = "$1" ]; }; then
-    case "$after_console" in *ROLLBACK*|*FAILED*) which="$CONSOLE_STACK"; after="$after_console" ;; esac
-  fi
+# bgagent setup has already printed why it stopped; say what state the stack is in now.
+deploy_failure_message() {
+  local after logs="${BGAGENT_CONFIG_DIR:-$HOME/.bgagent}/logs/$STACK_NAME"
+  after="$(stack_status)"
   case "$after" in
-    UPDATE_ROLLBACK_COMPLETE)
-      die "deploy of $which failed and CloudFormation rolled it back — see $3. The stack is still running its previous version. Fix the error shown above and re-run." ;;
+    NONE)
+      die "bgagent setup stopped before creating $STACK_NAME; nothing was deployed. Fix what it reported above and re-run (logs: $logs)." ;;
     ROLLBACK_COMPLETE)
-      die "the first deploy of $which failed and left an empty stack — see $3. Run $(teardown_cmd), then retry." ;;
+      die "the first deploy of $STACK_NAME failed and left an empty stack (logs: $logs). Run $(teardown_cmd), then retry." ;;
     UPDATE_ROLLBACK_FAILED)
-      die "deploy of $which failed and its rollback also failed, so the stack is stuck — see $3. In the CloudFormation console choose 'Continue update rollback' (aws cloudformation continue-update-rollback --stack-name $which), then re-run." ;;
+      die "the deploy of $STACK_NAME failed and its rollback also failed, so the stack is stuck (logs: $logs). In the CloudFormation console choose 'Continue update rollback' (aws cloudformation continue-update-rollback --stack-name $STACK_NAME), then re-run." ;;
     *_FAILED)
-      die "deploy of $which failed and left it $after — see $3. Inspect it in the CloudFormation console before re-running." ;;
+      die "the deploy of $STACK_NAME failed and left it $after (logs: $logs). Inspect it in the CloudFormation console before re-running." ;;
     *)
-      die "deploy of $which failed (now $after) — see $3." ;;
+      die "bgagent setup did not finish; $STACK_NAME is $after (logs: $logs). Fix what it reported above and re-run." ;;
   esac
 }
 
@@ -1064,8 +997,7 @@ configure_cli() {
   step "Point the CLI at this deployment"
   # Every bgagent command below needs the API URL, Cognito pool/client and Region; read them from the stack.
   local current here
-  current="$(node -e 'try{process.stdout.write(require(process.argv[1]).api_url||"")}catch{}' \
-    "${BGAGENT_CONFIG_DIR:-$HOME/.bgagent}/config.json" 2>/dev/null || true)"
+  current="$(cli_api_url)"
   here="$(stack_output ApiUrl 2>/dev/null || true)"
   if [ -n "$current" ] && [ "${current%/}" != "${here%/}" ]; then
     warn "the bgagent CLI on this Mac points at another deployment: $current"
@@ -1189,7 +1121,9 @@ create_user_and_login() {
     action "sign in with your new password" \
       "${paste_step/one-time password/new password}" \
       "\$ grep 'password:' $invite" \
-      "This password was generated for you and is permanent: keep it in your password manager, then delete the file."
+      "This password was generated for you and is permanent. After signing in, choose your own:" \
+      "\$ cd $DIR/cli && node lib/bin/bgagent.js change-password" \
+      "Then delete the file."
   else
     action "sign in for the first time and choose your password" \
       "$paste_step" \
@@ -1300,7 +1234,8 @@ teardown() {
   the VPC, the Cognito user pool (all users), the stack's secrets and the operator console
   ($CONSOLE_STACK, if deployed). Running tasks are lost.
   It does NOT delete: the CDKToolkit bootstrap stack, branches/PRs already pushed to GitHub,
-  your GitHub token on github.com (revoke it there), or ~/.bgagent on this Mac.
+  your GitHub token on github.com (revoke it there), ~/.bgagent on this Mac, or the deployment
+  profile bgagent setup wrote in this checkout (abca.deployment*.json).
   Deleting can stall 20-40 min while AWS releases AgentCore network interfaces; just re-run if it fails.
 
 EOF
@@ -1360,7 +1295,6 @@ main() {
   check_bedrock
   choose_repo
   save_settings
-  bootstrap  # before the build: a bootstrap problem should surface in seconds, not after it
   # Keyed on the build kind too: a compile-only success must not skip a requested --full-build.
   if resume_step build "full=$FULL_BUILD"; then ok "skipped build (unchanged since it last succeeded)"; else build_all; mark_done build "full=$FULL_BUILD"; fi
   detect_console
@@ -1378,7 +1312,8 @@ main() {
   [ "$DRY_RUN" = 1 ] && { next_steps; exit 0; }
   verify_api_gate
   SETUP_OK=1
-  configure_cli || SETUP_OK=0
+  # A deploy through bgagent setup has already pointed the CLI here; a skipped deploy has not.
+  [ "$CLI_POINTED" = 1 ] || configure_cli || SETUP_OK=0
   # Not a code-fingerprint resume step: the token outlives code changes; set_github_token asks AWS.
   set_github_token || SETUP_OK=0
   # The user doesn't depend on the token: create it either way, so the console sign-in works.
