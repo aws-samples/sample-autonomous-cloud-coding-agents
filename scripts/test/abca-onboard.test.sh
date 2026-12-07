@@ -122,6 +122,18 @@ AWS_STUB_OUT="An error occurred (AccessDeniedException) when calling the AdminGe
 expect_fail "access denied is not 'no user'" eval '(user_status a@b.c >/dev/null 2>&1)'
 unset -f aws stack_output
 
+# --- code fingerprint: the deployment profile doesn't count; unreadable untracked entries don't stop it ---
+repo="$TMP/fp-repo"; mkdir -p "$repo"
+( cd "$repo" && git init -q && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m init )
+fp0="$(cd "$repo" && code_fingerprint)"
+printf '{}' >"$repo/abca.deployment.json"; printf '{}' >"$repo/abca.deployment.backgroundagent-dev-x.json"
+expect_eq "deployment profiles are not part of the fingerprint" "$(cd "$repo" && code_fingerprint)" "$fp0"
+expect_eq "deployment profiles don't block a pull" "$(git -C "$repo" status --porcelain -- . ':(exclude)cdk/cdk.json' ':(exclude)abca.deployment*.json')" ""
+ln -s "$repo/missing" "$repo/dangling"
+expect_ok "a dangling symlink doesn't stop the fingerprint" eval '(set -e -o pipefail; cd "$repo" && [ -n "$(code_fingerprint)" ])'
+printf 'x' >"$repo/new-file"
+expect_fail "an untracked file changes the fingerprint" test "$(cd "$repo" && code_fingerprint)" = "$fp0"
+
 # --- bgagent setup arguments: never --yes or --accept-data-loss; console context only with the console ---
 DIR=/x/abca REGION=us-west-2 STACK_NAME=backgroundagent-dev-t AUTO_YES=1
 CONSOLE=1 LOCAL_DEV=0; setup_args

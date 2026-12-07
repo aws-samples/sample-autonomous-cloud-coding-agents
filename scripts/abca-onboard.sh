@@ -236,12 +236,12 @@ stack_name_problem() {  # stack_name_problem NAME TEARDOWN → prints why NAME c
   fi
 }
 _problem="$(stack_name_problem "$STACK_NAME" "$TEARDOWN")"; [ -z "$_problem" ] || die "$_problem"; unset _problem
-# Private: the logs, settings and assembly describe your account. Only this directory: a global
+# Private: the logs and settings describe your account. Only this directory: a global
 # umask would also tighten files the build writes into the checkout (and the agent image copies).
 (umask 077; mkdir -p "$LOG_DIR")
 chmod 700 "$STATE_DIR" "$LOG_DIR" 2>/dev/null || true  # also tightens a directory an older version left 0755
 
-# One run at a time: two runs would share the assembly, the progress file and the stack.
+# One run at a time: two runs would share the progress file, the checkout and the stack.
 # The lock is a symlink whose target is the holder's pid: `ln -s` creates it and records the
 # pid in one atomic step, so there is no moment where the lock exists without an owner.
 LOCK_FILE="$STATE_DIR/lock"
@@ -276,9 +276,9 @@ cleanup() {  # the single EXIT handler: release our lock, and clear a password w
 }
 [ -d "$STATE_DIR/lock" ] && rm -rf "$STATE_DIR/lock"  # the directory lock of earlier versions of this script
 
-# Every cdk command selects all stacks (app + console) with the same context, so they always agree.
-# The app reads its stack name only from context, so --stack-name must be passed on, or CDK would
-# work on backgroundagent-dev while this script checks and tears down another stack.
+# The CDK arguments for teardown (and the deploy step's resume key): all stacks (app + console) with
+# the same context. The app reads its stack name only from context, so --stack-name must be passed
+# on, or CDK would work on backgroundagent-dev while this script checks and tears down another stack.
 set_cdk_args() {  # the one place CDK_ARGS is built, from STACK_NAME, CONSOLE and LOCAL_DEV
   CDK_ARGS=(--all -c "stackName=$STACK_NAME")
   if [ "$CONSOLE" = 1 ]; then
@@ -337,8 +337,12 @@ same_target_as_last_deploy() { [ -n "$SAVED_TARGET" ] && [ "$SAVED_TARGET" = "$(
 
 # ---------- resume: skip slow steps that already succeeded for exactly this code ----------
 code_fingerprint() {  # commit + every local change (tracked and untracked); run inside the checkout
-  { git rev-parse HEAD; git diff HEAD; git ls-files --others --exclude-standard -z | xargs -0 shasum 2>/dev/null; } \
-    | shasum -a 256 | cut -c1-16
+  # Not the deployment profile: it changes what gets deployed, not what gets installed or built,
+  # and bgagent setup decides about it itself. `|| true`: an untracked entry shasum can't read (a
+  # nested repository, a dangling symlink) must not end the script under set -e and pipefail.
+  { git rev-parse HEAD; git diff HEAD
+    git ls-files --others --exclude-standard -z -- . ':(exclude)abca.deployment*.json' | xargs -0 shasum 2>/dev/null || true
+  } | shasum -a 256 | cut -c1-16
 }
 
 step_fingerprint() {  # step_fingerprint [EXTRA] → code fingerprint, plus settings that change the step's result
@@ -386,7 +390,7 @@ ensure_tool() {  # ensure_tool command brew-formula [--cask]
   local cmd="$1" formula="$2" cask="${3:-}"
   if have "$cmd"; then ok "$cmd found"; return; fi
   warn "$cmd not found"
-  if confirm "Install $formula with Homebrew?"; then
+  if confirm_no "Install $formula with Homebrew?"; then  # --yes installs nothing new
     run brew install $cask "$formula"
   else
     die "$cmd is required"
@@ -426,7 +430,7 @@ start_finch() {
 start_docker() {
   if ! have docker && [ ! -d /Applications/Docker.app ]; then
     warn "Docker Desktop is not installed"
-    confirm "Install Docker Desktop with Homebrew (brew install --cask docker)? Larger companies need a paid Docker subscription; Finch is a free alternative." \
+    confirm_warning "Install Docker Desktop with Homebrew (brew install --cask docker)? Larger companies need a paid Docker subscription; Finch is a free alternative." \
       || die "a container engine is required. Install Finch instead with: brew install --cask finch"
     run brew install --cask docker
   fi
@@ -464,7 +468,7 @@ check_container_engine() {
     elif have docker || [ -d /Applications/Docker.app ]; then engine=docker
     else
       warn "no container engine found (Finch or Docker)"
-      confirm "Install Finch (free and open source, from AWS) with Homebrew (brew install --cask finch)?" \
+      confirm_no "Install Finch (free and open source, from AWS) with Homebrew (brew install --cask finch)?" \
         || die "a container engine is required to build the agent image"
       run brew install --cask finch
       finch="$(finch_bin)"; engine=finch
@@ -532,7 +536,8 @@ checkout() {
     ok "existing checkout: $DIR ($(git -C "$DIR" rev-parse --abbrev-ref HEAD) @ $(git -C "$DIR" rev-parse --short HEAD))"
     # cdk/cdk.json carries this script's own blueprintRepo setting; it alone does not block a pull.
     # --autostash sets it aside for the pull and re-applies it, even when upstream changed cdk.json.
-    if [ -n "$(git -C "$DIR" status --porcelain -- . ':(exclude)cdk/cdk.json')" ]; then
+    # The deployment profile bgagent setup writes (abca.deployment*.json, untracked) doesn't either.
+    if [ -n "$(git -C "$DIR" status --porcelain -- . ':(exclude)cdk/cdk.json' ':(exclude)abca.deployment*.json')" ]; then
       warn "checkout has local changes; not pulling updates"
     elif ! git -C "$DIR" rev-parse --abbrev-ref '@{upstream}' >/dev/null 2>&1; then
       ok "branch has no upstream to pull from; deploying it as it is"
@@ -783,7 +788,7 @@ choose_repo() {
 
   if have gh && gh repo view "$TARGET_REPO" >/dev/null 2>&1; then
     ok "$TARGET_REPO exists"
-  elif have gh && [ "${TARGET_REPO##*/}" = "agent-plugins" ] && confirm "$TARGET_REPO not found. Fork $SAMPLE_REPO to your GitHub account now?"; then
+  elif have gh && [ "${TARGET_REPO##*/}" = "agent-plugins" ] && confirm_no "$TARGET_REPO not found. Fork $SAMPLE_REPO to your GitHub account now?"; then
     run gh repo fork "$SAMPLE_REPO" --clone=false
   else
     warn "could not verify $TARGET_REPO; make sure it exists and that you can push to it"
@@ -817,7 +822,7 @@ build_all() {
 }
 
 # The console stack uploads web/dist and refuses to synthesize without it. Deploys get it from
-# //cdk:synth, which depends on //web:bundle; //cdk:destroy does not, so teardown calls this.
+# //cdk:diff and //cdk:deploy, which depend on //web:bundle; //cdk:destroy does not, so teardown calls this.
 bundle_console() {
   [ "$CONSOLE" = 1 ] || return 0
   run_logged web-bundle mise //web:bundle
@@ -924,7 +929,9 @@ deploy() {
   # user pool. Ask before that happens to a CLI that is in use for another deployment.
   local current here=""
   current="$(cli_api_url)"
-  [ "$status" = NONE ] || here="$(stack_output ApiUrl 2>/dev/null || true)"
+  if [ "$status" != NONE ]; then
+    here="$(stack_output ApiUrl)" || die "could not read the stack's ApiUrl (see above); fix your AWS session and re-run"
+  fi
   if [ -n "$current" ] && [ "${current%/}" != "${here%/}" ]; then
     warn "the bgagent CLI on this Mac points at another deployment: $current"
     warn "the deploy points it at $STACK_NAME and signs it out of that one (its login belongs to another user pool)"
@@ -939,19 +946,28 @@ deploy() {
   # so it cannot delete your other temporary files.
   local scratch; scratch="$(mktemp -d "${TMPDIR:-/tmp}/abca-deploy.XXXXXX")"
   # Not through tee or run_logged: setup asks its questions in this terminal. It keeps its own logs.
-  if ! TMPDIR="$scratch" bgagent "${SETUP_ARGS[@]}"; then
-    rmdir "$scratch" 2>/dev/null || true
-    deploy_failure_message
-  fi
+  local rc=0
+  TMPDIR="$scratch" bgagent "${SETUP_ARGS[@]}" || rc=$?
+  rmdir "$scratch" 2>/dev/null || true
+  # 130: you answered no to one of setup's questions (or pressed Ctrl-C); setup deployed nothing.
+  [ "$rc" != 130 ] || die "deploy cancelled in bgagent setup; nothing was deployed. Re-run when you are ready."
+  [ "$rc" = 0 ] || deploy_failure_message
   rmdir "$scratch" 2>/dev/null || true
   CLI_POINTED=1
   SAVED_DEPLOY_DIR="$DIR"; SAVED_ACCOUNT_ID="$ACCOUNT_ID"; SAVED_TARGET="$(deploy_target)"; save_settings
   ok "stack $STACK_NAME deployed$([ "$CONSOLE" = 1 ] && printf ' (+ %s)' "$CONSOLE_STACK")"
 }
 
-# bgagent setup has already printed why it stopped; say what state the stack is in now.
+# bgagent setup has already printed why it stopped; say what state the stacks are in now.
 deploy_failure_message() {
   local after logs="${BGAGENT_CONFIG_DIR:-$HOME/.bgagent}/logs/$STACK_NAME"
+  if [ "$CONSOLE" = 1 ]; then
+    local console_after; console_after="$(stack_status "$CONSOLE_STACK")"
+    case "$console_after" in
+      *ROLLBACK_FAILED|*_FAILED) warn "the console stack $CONSOLE_STACK is $console_after; inspect it in the CloudFormation console" ;;
+      *ROLLBACK*) warn "the console stack $CONSOLE_STACK is $console_after (its deploy failed and was rolled back)" ;;
+    esac
+  fi
   after="$(stack_status)"
   case "$after" in
     NONE)
@@ -970,8 +986,14 @@ deploy_failure_message() {
 verify_api_gate() {
   step "Check that the API rejects anonymous requests"
   local api code
-  api="$(stack_output ApiUrl 2>/dev/null || true)"
-  [ -n "$api" ] && [ "$api" != "None" ] || { warn "ApiUrl output not found; skipping"; return; }
+  # This is the one check after deploy that the API is not open: it must not be skipped quietly.
+  api="$(stack_output ApiUrl)" \
+    || die "could not read the stack's ApiUrl (see above), so the check that the API rejects anonymous requests did not run. Fix your AWS session and re-run."
+  if [ -z "$api" ] || [ "$api" = "None" ]; then
+    warn "the stack has no ApiUrl output, so the check that the API rejects anonymous requests cannot run"
+    confirm_warning "Continue without that check?" || die "stopped after deploy; the stack is still running (teardown: $(teardown_cmd))"
+    return 0
+  fi
   # Require the authorizer's own denial (401 "Unauthorized"). A bare 403 can also be WAF or
   # API Gateway's "Missing Authentication Token" for an unknown route, which proves nothing.
   local body; body="$(mktemp)"
@@ -998,7 +1020,7 @@ configure_cli() {
   # Every bgagent command below needs the API URL, Cognito pool/client and Region; read them from the stack.
   local current here
   current="$(cli_api_url)"
-  here="$(stack_output ApiUrl 2>/dev/null || true)"
+  here="$(stack_output ApiUrl)" || { fail "could not read the stack's ApiUrl (see above)"; return 1; }
   if [ -n "$current" ] && [ "${current%/}" != "${here%/}" ]; then
     warn "the bgagent CLI on this Mac points at another deployment: $current"
     warn "re-pointing it signs the CLI out of that one (its login belongs to another user pool)"
@@ -1016,8 +1038,12 @@ github_token_stored() {
   local arn versions changed
   arn="$(stack_output GitHubTokenSecretArn 2>/dev/null || true)"
   [ -n "$arn" ] && [ "$arn" != "None" ] || return 1
-  versions="$(aws secretsmanager list-secret-version-ids --secret-id "$arn" --region "$REGION" \
-    --query 'length(Versions)' --output text 2>/dev/null || echo 0)"
+  if ! versions="$(aws secretsmanager list-secret-version-ids --secret-id "$arn" --region "$REGION" \
+      --query 'length(Versions)' --output text 2>&1)"; then
+    warn "could not check whether a GitHub token is already stored: $(printf '%s' "$versions" | tail -n 1)"
+    warn "if you stored one before, answering n below keeps it"
+    return 1
+  fi
   [ "${versions:-0}" -gt 1 ] 2>/dev/null || return 1
   changed="$(aws secretsmanager describe-secret --secret-id "$arn" --region "$REGION" \
     --query 'LastChangedDate' --output text 2>/dev/null || true)"
@@ -1084,7 +1110,7 @@ create_user_and_login() {
         # Invited before (another Mac, or the file was deleted) but never signed in: the one-time
         # password is lost, so set a new one. It lands in the same file, so the steps below apply.
         warn "$EMAIL was invited but never signed in, and its one-time password file is gone"
-        confirm "Set a new password for $EMAIL (written to $invite, never printed)?" \
+        confirm_warning "Set a new password for $EMAIL (written to $invite, never printed)?" \
           || { todo "Set a password:  cd $DIR/cli && node lib/bin/bgagent.js admin reset-password $EMAIL --region $REGION --stack-name $STACK_NAME"; return 1; }
         run bgagent admin reset-password "$EMAIL" --region "$REGION" --stack-name "$STACK_NAME" || return 1
         reset=1
@@ -1167,14 +1193,17 @@ smoke_test() {
   local task="Add a CODEOWNERS file to the repository root" out pr
   if [ "$DRY_RUN" = 1 ]; then run bgagent submit --repo "$TARGET_REPO" --task "$task" --wait --output json; return; fi
   # Progress goes to stderr (visible); the final task JSON on stdout is parsed for the PR URL.
-  out="$(bgagent submit --repo "$TARGET_REPO" --task "$task" --wait --output json)" || warn "the task did not finish successfully"
+  local rc=0
+  out="$(bgagent submit --repo "$TARGET_REPO" --task "$task" --wait --output json)" || rc=$?
   pr="$(printf '%s' "$out" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).pr_url||"")}catch(e){}})')"
-  if [ -n "$pr" ]; then
+  if [ "$rc" = 0 ] && [ -n "$pr" ]; then
     ok "pull request opened: ${B}$pr${N}"
-  else
-    warn "no PR URL in the result. Task details:"
-    printf '%s\n' "$out" | sed 's/^/    /'
+    return 0
   fi
+  fail "the smoke test did not open a pull request$([ "$rc" = 0 ] || printf ' (bgagent exited %s)' "$rc"). Task details:"
+  printf '%s\n' "$out" | sed 's/^/    /'
+  todo "Find out why the smoke task failed:  cd $DIR/cli && node lib/bin/bgagent.js list   (then: bgagent status <task-id>)"
+  return 1
 }
 
 next_steps() {
@@ -1227,6 +1256,20 @@ teardown() {
     warn "deployed under another name? Run the teardown again with --stack-name NAME"
     exit 0
   fi
+  # Teardown also accepts names outside the bootstrap's backgroundagent-dev* scope, so older
+  # deployments can be removed. Delete such a stack only when it carries ABCA's outputs: a typo
+  # must not destroy an unrelated stack.
+  case "$STACK_NAME" in
+    backgroundagent-dev|backgroundagent-dev-*) ;;
+    *)
+      if [ "$status" != NONE ]; then
+        local pool api
+        pool="$(stack_output UserPoolId)" && api="$(stack_output ApiUrl)" \
+          || die "could not read the outputs of $STACK_NAME (see above); nothing was deleted"
+        { [ -n "$pool" ] && [ "$pool" != None ] && [ -n "$api" ] && [ "$api" != None ]; } \
+          || die "$STACK_NAME has no UserPoolId and ApiUrl outputs, so it does not look like an ABCA stack; nothing was deleted"
+      fi ;;
+  esac
   cat <<EOF
 
   ${B}${R}TEARDOWN${N} — stack ${B}$STACK_NAME${N} (status $status) in ${B}$ACCOUNT_ID${N} / $REGION
@@ -1320,12 +1363,12 @@ main() {
   # (Each step checks its own commands: called with ||, a function runs without set -e.)
   create_user_and_login || SETUP_OK=0
   if [ "$SETUP_OK" = 1 ]; then
-    smoke_test
+    smoke_test || SMOKE_FAILED=1
   else
     warn "Setup is not finished: do the steps listed below, or fix the step above and re-run this script."
   fi
   next_steps
-  [ "$SETUP_OK" = 1 ] || exit 1
+  [ "$SETUP_OK" = 1 ] && [ "${SMOKE_FAILED:-0}" = 0 ] || exit 1
 }
 
 # Sourcing the script (tests) defines the functions without running anything.
