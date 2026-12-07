@@ -31,7 +31,8 @@ hydration:
   sources: [pull_request, memory, task_description]
 agent_config:
   tier: standard
-  allowed_tools: [Bash, Read, Write, Edit, Glob, Grep, WebFetch]
+  allowed_tools: [Bash, Read, Write, Edit, NotebookEdit, Glob, Grep, WebFetch, Skill, TaskStop,
+                  ListMcpResourcesTool, ReadMcpResourceTool, ReadMcpResourceDirTool]
   cedar_policy_modules: [builtin/hard_deny, builtin/soft_deny]
 repo_config:
   provider: github

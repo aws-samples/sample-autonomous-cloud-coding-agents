@@ -25,7 +25,7 @@ There are four lifecycle roles. They are often the same person early on, but the
 |------|--------------|-----------|
 | **Stack admin** | `cdk deploy` the stack; rotates platform-level secrets; runs `bgagent admin invite-user` to onboard teammates | Once + occasional |
 | **Integration admin** | Installs Linear/Slack OAuth apps or the Jira 3LO + Forge apps once per workspace/site | One-time per workspace/site |
-| **Repo onboarder** | Runs `bgagent linear onboard-project` (or registers a Blueprint via CDK) to wire a repo into the platform | As needed; any authenticated user |
+| **Repo onboarder** | Runs `bgagent repo onboard <owner/repo>` with AWS credentials, or registers a Blueprint in the CDK app and deploys, to register a repository with the platform | As needed; an operator with AWS credentials |
 | **Teammate** | Runs `bgagent configure` once + `bgagent submit` / Linear or Jira label / Slack mention from then on | Daily user |
 
 If you're a teammate joining an existing deployment, jump to [Joining an existing deployment](#joining-an-existing-deployment) below.
@@ -206,7 +206,7 @@ Use this token in the `Authorization` header for all API requests.
 
 ## Repository onboarding
 
-Before submitting tasks against a repository, the repository must be **onboarded** to the platform. Onboarding is managed by the platform administrator through CDK  - each repository is registered as a `Blueprint` construct in the CDK stack, which writes a configuration record to the `RepoTable` DynamoDB table.
+Before submitting tasks against a repository, the repository must be **onboarded** to the platform. A platform administrator onboards it with `bgagent repo onboard <owner/repo>`, which needs no deploy, or with a `Blueprint` in the CDK app, which is checked in and applied by a deploy. Both write the repository's configuration record to the `RepoTable` DynamoDB table.
 
 If you submit a task against a repository that has not been onboarded, the API returns a `422` error with code `REPO_NOT_ONBOARDED`:
 
@@ -214,60 +214,65 @@ If you submit a task against a repository that has not been onboarded, the API r
 {
   "error": {
     "code": "REPO_NOT_ONBOARDED",
-    "message": "Repository 'owner/repo' is not onboarded. Register it with a Blueprint before submitting tasks."
+    "message": "Repository 'owner/repo' is not onboarded. Register it with 'bgagent repo onboard' or a Blueprint before submitting tasks."
   }
 }
 ```
 
 Contact your platform administrator to onboard a new repository. For details on how administrators register repositories, see the [Developer guide](./DEVELOPER_GUIDE.md#repository-preparation).
 
+`bgagent repo offboard <owner/repo>` marks a repository's record removed, and so does deleting its Blueprint and deploying. Both also remove the per-repo settings from the record. A task submitted for a removed repository is answered `REPO_NOT_ONBOARDED`. A record that the command removed expires about 30 days later. A record that a deleted Blueprint removed expires 30 days after the synthesis of the last deploy that still declared the repository: less than 30 days after the removal, and at once when that deploy is more than 30 days old. If a Blueprint declares a repository that the command offboarded, the next deploy activates it again, and it then stays active: to stop it for good, remove its Blueprint.
+
+A repository that is registered again starts from the settings of the new registration. A record that an earlier version removed is the exception: the earlier CLI, and the delete of a Blueprint that an earlier version last deployed, left the settings in the record. Such a record keeps them until it expires, and a repository registered again in that time has them, except those the new registration changes. `bgagent repo show <owner/repo>` lists what a record holds. To remove the settings of such a record, run `bgagent repo offboard <owner/repo>` on it again before the repository is registered again (its 30 days then start again), or `bgagent repo onboard <owner/repo> --unset <column>` for each setting afterwards.
+
 ## Per-repo overrides
 
-Blueprints can configure per-repository settings that override platform defaults. For how `model_id` is layered against the platform default, per-task overrides, and the IAM invoke allowlist — plus the cost tradeoffs of picking a different model — see [Model configuration](./DEVELOPER_GUIDE.md#model-configuration).
+A repository's record can hold settings that override the platform defaults. Set them with the flags of `bgagent repo onboard <owner/repo>`, which changes only the settings it names and needs no deploy, or declare them in the repository's Blueprint, which every deploy writes again. For how `model_id` is layered against the platform default, per-task overrides, and the IAM invoke allowlist — plus the cost tradeoffs of picking a different model — see [Model configuration](./DEVELOPER_GUIDE.md#model-configuration).
 
-| Setting | Description | Default |
-|---|---|---|
-| `compute_type` | Compute strategy (`agentcore`, `ecs`, or `lambda-microvm`) | `agentcore` |
-| `runtime_arn` | AgentCore runtime ARN override | Platform default |
-| `model_id` | Bedrock inference-profile ID (geo-prefixed, matching the deployment's `bedrockGeoRegion`) | `global.anthropic.claude-opus-5-5` |
-| `max_turns` | Default turn limit for tasks | 100 |
-| `max_budget_usd` | Default cost budget in USD per task, `0.01`–`100` (Blueprint `agent.maxBudgetUsd`) | None (unlimited) |
-| `memory_token_budget` | Token budget for the memory context (repository knowledge and past task episodes) loaded into the agent's prompt; a positive integer (Blueprint `agent.memoryTokenBudget`) | 2000 |
-| `system_prompt_overrides` | Additional system prompt instructions | None |
-| `github_token_secret_arn` | Per-repo GitHub token (Secrets Manager ARN) | Platform default |
-| `poll_interval_ms` | Poll interval for awaiting completion (5000–300000) | 30000 |
+| Setting | Description | Set with (`repo onboard` flag, Blueprint property) | Default |
+|---|---|---|---|
+| `compute_type` | Compute strategy (`agentcore`, `ecs`, or `lambda-microvm`) | `--compute-type`, `compute.type` (`agentcore` or `ecs`) | `agentcore` |
+| `runtime_arn` | AgentCore runtime ARN override | `--runtime-arn`, `compute.runtimeArn` | Platform default |
+| `model_id` | Bedrock inference-profile ID (geo-prefixed, matching the deployment's `bedrockGeoRegion`) | `--model`, `agent.modelId` | `global.anthropic.claude-opus-5-5` |
+| `max_turns` | Default turn limit for tasks, 1–500 | `--max-turns`, `agent.maxTurns` | 100 |
+| `max_budget_usd` | Default cost budget in USD per task, `0.01`–`100` | `--max-budget`, `agent.maxBudgetUsd` | None (unlimited) |
+| `memory_token_budget` | Token budget for the memory context (repository knowledge and past task episodes) loaded into the agent's prompt; a positive integer | `--memory-token-budget`, `agent.memoryTokenBudget` | 2000 |
+| `system_prompt_overrides` | Additional system prompt instructions | `--system-prompt-file`, `agent.systemPromptOverrides` | None |
+| `github_token_secret_arn` | Secrets Manager ARN of the GitHub token for the platform's own reads, checks and status comments of this repository. On the compute backends the stack deploys, the agent clones and pushes with the platform's token, and pre-flight checks access to the repository with that token; for a repository on an AgentCore runtime of its own (`runtime_arn`), pre-flight checks access with this one | `--token-secret-arn`, `credentials.githubTokenSecretArn` | Platform default |
+| `poll_interval_ms` | Poll interval for awaiting completion (5000–300000) | `--poll-interval`, `pipeline.pollIntervalMs` | 30000 |
+| `build_command` | Command the agent runs to build and verify the repository | `--build-command`, `pipeline.buildCommand` | `mise run build` |
+| `lint_command` | Command the agent runs to lint the repository | `--lint-command`, `pipeline.lintCommand` | `mise run lint` |
+| `approval_gate_cap` | Cap on the approval gates of one task, 1–500 | `--approval-gate-cap`, `security.approvalGateCap` | 50 |
+| `cedar_policies` | The repository's own Cedar rules, added to the built-in ones (see the [Cedar policy guide](./CEDAR_POLICY_GUIDE.md)) | `--cedar-policy-file`, `security.cedarPolicies` | None |
+| `mcp_servers` | MCP servers pinned from the registry | `--mcp-server`, `assets.mcpServers` | None |
+| `cedar_policy_modules` | Cedar policy modules pinned from the registry | `--cedar-policy-module`, `assets.cedarPolicyModules` | None |
+| `skills` | Skills pinned from the registry | `--skill`, `assets.skills` | None |
+
+`--system-prompt-file` and `--cedar-policy-file` name UTF-8 text files of at most 64 KB (the rule files together). Keep these files in version control: the repository's record is the only other copy. A rule file must hold a `permit` or `forbid` statement. The command does not parse the rules: they are parsed when a task of the repository starts. The four list flags (`--cedar-policy-file`, `--mcp-server`, `--cedar-policy-module`, `--skill`) take one entry each and can be repeated; the entries given replace the stored list, so pass every entry that should remain. For rule files and policy modules the command stops when a stored entry is not among those given (a rule by its text, a module by its ref without the version constraint): it writes nothing and lists the entries it would drop, and `--allow-drop` lets it drop them. `--unset cedar_policies` and `--unset cedar_policy_modules` stop the same way over stored entries. For MCP servers and skills there is no such check, and a deploy of a Blueprint that declares the repository replaces the list with the Blueprint's, or removes it when the Blueprint lists none.
+
+A repository's settings are configuration, not secrets. Commands, prompt files and rule files are stored in the record, printed by `bgagent repo show` (rule text with `--output json`), passed to every task of the repository and, when set in a Blueprint, part of the stack's template and of the log of each deploy. A credential belongs in Secrets Manager.
+
+Some things still take a deploy: extra egress domains, which only a Blueprint can add (`networking.egressAllowlist`); IAM for a custom runtime or token secret; and what the stack does not have yet. `bgagent repo onboard` refuses a model outside the stack's grant list, a compute backend the stack does not deploy and a registry pin on a stack without the Agent Registry, and its message says what to deploy.
 
 > `lambda-microvm` is **experimental** and requires operator setup (a re-bootstrap to policy bundle ≥ 1.9.0 and a supported Region) before a repo can select it. Keep production repos on `agentcore` or `ecs` — see the [Deployment guide](./DEPLOYMENT_GUIDE.md#lambda-microvms-backend-experimental).
 
-When you specify `--max-turns` (CLI) or `max_turns` (API) on a task, your value takes precedence over the Blueprint default. If neither is specified, the platform default (100) is used. The same override pattern applies to `--max-budget` / `max_budget_usd`, except there is no platform default  - if neither the task nor the Blueprint specifies a budget, no cost limit is applied.
+When you specify `--max-turns` (CLI) or `max_turns` (API) on a task, your value takes precedence over the repository's default. If neither is specified, the platform default (100) is used. The same override pattern applies to `--max-budget` / `max_budget_usd`, except there is no platform default  - if neither the task nor the repository's record specifies a budget, no cost limit is applied. A stored `max_turns` or `max_budget_usd` outside the range that the API accepts for a task is held to that range when a task starts, and a stored value of zero or less counts as not set.
 
-`memory_token_budget` has no per-task override: the value in the repository's record applies to every task on it, and the platform default (2000) applies to a repository whose record has none. The budget trims what context hydration retrieves from memory (at most five knowledge records and three episodes); it does not retrieve more. A value that is not a positive integer fails at CDK synth. `bgagent repo show <owner/repo>` prints the value in effect.
+`memory_token_budget` has no per-task override: the value in the repository's record applies to every task on it, and the platform default (2000) applies to a repository whose record has none. The budget trims what context hydration retrieves from memory (at most five knowledge records and three episodes); it does not retrieve more. A value that is not a positive integer is refused by `bgagent repo onboard` and fails at CDK synth. `bgagent repo show <owner/repo>` prints the value in effect.
 
 ### Removing a per-repo override
 
-Deleting an override from the Blueprint and redeploying does not remove it. A redeploy writes the settings the Blueprint declares and leaves the rest of the repository's record in `RepoTable` as it is, so the repository keeps the last value: a deleted `agent.maxBudgetUsd` is still the default budget of its tasks, and a deleted `agent.modelId` still selects the old model. An empty string or an empty list does not clear a setting either. Only the registry asset lists (`assets.mcpServers`, `assets.cedarPolicyModules`, `assets.skills`) are removed from the record when the Blueprint stops declaring them.
+`bgagent repo onboard <owner/repo> --unset <column>` removes a setting from the repository's record, so that the platform default applies again. The column is the setting's name in the table above, and the flag can be repeated:
 
-`bgagent repo onboard` has no option that removes a setting. When you run it again for an onboarded repository, it keeps the stored value of every option you leave out, and a stored `max_budget_usd` or `memory_token_budget`.
+```bash
+bgagent repo onboard owner/repo --unset max_budget_usd --unset model_id
+```
 
-To change an override, set the new value in the Blueprint and redeploy. To remove one, so that the platform default applies again:
+The command refuses a repository that has no record, and a setting that the same command also sets. For a `cedar_policies` or `cedar_policy_modules` list that holds entries, it stops and lists them unless `--allow-drop` is given. Like every `repo onboard`, it leaves the settings it does not name as they are, and it activates the repository, also one that was offboarded. Afterwards `bgagent repo show <owner/repo>` no longer marks the setting `(per-blueprint override)`, the label of every stored value, whichever way it was stored.
 
-1. Delete the setting from the Blueprint. Otherwise the next deploy writes it back.
-2. Remove the attribute from the repository's record. The table is the `RepoTableName` stack output (`bgagent platform outputs` prints it), and the attribute has the name of the setting in the table above; the design document linked below names the attributes that are not in that table. The condition makes a mistyped repository name fail instead of writing a new, empty record:
+If a Blueprint declares the setting, delete it there too: otherwise the next deploy writes it back. Deleting it from the Blueprint alone does not remove it. A deploy writes the settings the Blueprint declares and leaves the rest of the record as it is, so the repository keeps the last value: a deleted `agent.maxBudgetUsd` is still the default budget of its tasks, and a deleted `agent.modelId` still selects the old model. An empty string or an empty `security.cedarPolicies` does not clear a setting either. The registry asset lists are the exception. On a repository that a Blueprint declares, a deploy removes a list of MCP servers or of skills when the Blueprint lists none (left out, or declared as `[]`), also a list that was set with `--mcp-server` or `--skill`. A list of policy modules stays unless the Blueprint declares it as `[]` (`assets: { cedarPolicyModules: [] }`) or `bgagent repo onboard <owner/repo> --unset cedar_policy_modules --allow-drop` is run.
 
-   ```bash
-   aws dynamodb update-item \
-     --table-name <RepoTableName> \
-     --key '{"repo": {"S": "owner/repo"}}' \
-     --update-expression "REMOVE max_budget_usd" \
-     --condition-expression "attribute_exists(repo)" \
-     --return-values UPDATED_OLD
-   ```
-
-   The command prints the value it removed. No output means that the record had no attribute of that name.
-
-3. Run `bgagent repo show <owner/repo>`: the setting is no longer marked `(per-blueprint override)`. `bgagent repo show` does not list `build_command` or `lint_command`: for these two, the output of step 2 is the check.
-
-The change applies to tasks submitted after it. A task that is already running keeps the values it started with. [Repository onboarding](../design/REPO_ONBOARDING.md#blueprint-construct) lists every attribute that behaves this way and explains why a redeploy leaves them alone.
+To change a setting, run `bgagent repo onboard` with the new value. If a Blueprint declares the setting, change it there and redeploy instead: every deploy writes the Blueprint's value again, so a value set with the command lasts only until the next deploy. The change applies to tasks that start after it, one that is waiting in the queue included. A task that is already running keeps the values it started with. [Repository onboarding](../design/REPO_ONBOARDING.md#blueprint-construct) explains why a deploy leaves the settings a Blueprint does not declare alone.
 
 ### Where can I set `max_budget_usd`?
 
@@ -277,31 +282,29 @@ Every place a per-task runtime budget can come from:
 |---|---|---|---|
 | Per task, CLI | `bgagent submit --max-budget <dollars>` | One task | Range `0.01`–`100`; rejected client-side before the request is sent |
 | Per task, REST | `max_budget_usd` in the `POST /v1/tasks` body | One task | Same `0.01`–`100` range, validated server-side |
+| Per repo, CLI | `bgagent repo onboard <owner/repo> --max-budget <dollars>` | Every task on that repo | Persisted to `RepoTable.max_budget_usd` without a deploy; same `0.01`–`100` range, refused before any AWS call |
 | Per repo, Blueprint | `agent.maxBudgetUsd` on the repo's `Blueprint` construct | Every task on that repo | Persisted to `RepoTable.max_budget_usd`; same `0.01`–`100` range, enforced at CDK synth so an out-of-range value cannot deploy |
 | Local batch runs | `MAX_BUDGET_USD` shell env | One local run | **Local `entrypoint.py` batch mode only.** The deployed AgentCore **server** mode ignores this variable — it reads the budget from the `/invocations` request body, so setting it on the runtime has no effect |
 | Platform-wide per-task default | — | — | **None exists.** Unset means unlimited (see below) |
 
-The two that apply to a deployed task resolve in this order: **per-task value wins, then the repo's Blueprint default, then no budget at all.** A mid-task Blueprint edit does not move a running task's budget.
+The two levels that apply to a deployed task resolve in this order: **per-task value wins, then the repository's default, then no budget at all.** A change of the repository's default does not move a running task's budget.
 
-Administrators set the Blueprint default in the CDK stack:
+Administrators set the repository's default with the CLI, or with `agent.maxBudgetUsd` in its Blueprint:
 
-```typescript
-new Blueprint(this, 'MyRepo', {
-  repo: 'my-org/my-repo',
-  repoTable,
-  agent: { maxBudgetUsd: 5.0 },  // every task on this repo caps at $5 unless overridden
-});
+```bash
+# every task on this repo caps at $5 unless overridden
+bgagent repo onboard my-org/my-repo --max-budget 5
 ```
 
 Run `bgagent repo show <owner/repo>` to see which value is in effect; the `max_budget_usd` line reads `(per-blueprint override)` when the repo pins one and `(platform default) unlimited` when it does not. Deleting `agent.maxBudgetUsd` from the Blueprint does not lift the budget: see [Removing a per-repo override](#removing-a-per-repo-override).
 
 ### Per-task budgets are unlimited by default
 
-There is intentionally no platform-wide **per-task runtime** ceiling. A hard runtime cap kills a long-running task mid-change — the failure mode is a half-finished branch and no PR. The intended runtime controls are the per-repo Blueprint default above, the per-task flag, and `max_turns`. Administrators can separately configure monthly user/team admission budgets below; those reject new work instead of interrupting work already in progress.
+There is intentionally no platform-wide **per-task runtime** ceiling. A hard runtime cap kills a long-running task mid-change — the failure mode is a half-finished branch and no PR. The intended runtime controls are the per-repo default above, the per-task flag, and `max_turns`. Administrators can separately configure monthly user/team admission budgets below; those reject new work instead of interrupting work already in progress.
 
 The documented escape hatch for cost is **choosing a lighter-token model** rather than relying on a cap:
 
-- **Per repo:** Blueprint `agent.modelId` — no code change and no agent redeploy
+- **Per repo:** `bgagent repo onboard <owner/repo> --model <model-id>`, or `agent.modelId` in its Blueprint — no agent code change and no agent redeploy
 - **Per task:** `model_id` in the task payload
 
 The model you pick must be in the platform's Bedrock IAM grant list, or the task fails at turn 0 with `AccessDenied` — the grant is the gate, so a lighter model is only reachable if it has been granted. For how the model layers resolve, the grant list, and the measured cost comparison, see [Model configuration](./DEVELOPER_GUIDE.md#model-configuration).
@@ -359,6 +362,10 @@ The shipped workflows that cover the full lifecycle of a code change:
 | `coding/pr-review-v1` | Check out an existing PR's branch, analyze the changes read-only, and post a structured review. | Review comments on the PR |
 | `knowledge/web-research-v1` | Research a question from the task description and attachments (no repo required), delivering a written result. | Research artifact |
 | `default/agent-v1` | The conservative fallback when nothing else is selected: run the request through a read-leaning agent and deliver the result. No repo, build, or PR assumptions. | Artifact |
+
+A task of `default/agent-v1` or `knowledge/web-research-v1` has the built-in tools Read, Glob, Grep and WebFetch and no other, so none of Bash, Write, Edit and NotebookEdit. When its request names a repository, the repository is cloned for the agent to read: the platform runs no install and no build in it and commits and pushes nothing, the answer is delivered as the task's artifact, and the task ends `COMPLETED` without a pull request. Such a task has no `Skill` tool: the agent is not shown the skills and commands in the repository's `.claude/` directory and cannot invoke them.
+
+An artifact is an object in the artifacts bucket (the `TraceArtifactsBucketName` stack output), under `artifacts/<task_id>/`; the bucket keeps an object for 7 days. The task carries the object's `s3://` URI (`artifact_uri`, the `Artifact:` line of `bgagent status`), not its text: reading the object needs AWS credentials that can read that key. The task's events carry the first 200 characters of the answer (4 KB for a task submitted with `--trace`). In the object and in the events, text that the agent's secret scanner takes for a credential is shown as a marker such as `[REDACTED-AWS_KEY]` or `***`. Some text that only looks like a credential is replaced too, for example the token of an `Authorization` header in an example, or the end of an identifier such as `daily_highs_and_lows`.
 
 ### When to use each coding workflow
 
@@ -482,7 +489,7 @@ curl -X POST "$API_URL/tasks" \
 | `issue_number` | number | One of these | GitHub issue number |
 | `task_description` | string | is required | Free-text task description |
 | `pr_number` | number | | PR number to iterate on or review (required for `coding/pr-iteration-v1` and `coding/pr-review-v1`) |
-| `workflow_ref` | string | No | Workflow selector `<id>[@<constraint>]` (e.g. `coding/new-task-v1`). Replaces the retired `task_type`. Omitted ⇒ `default/agent-v1`, which requires `task_description` (an `issue_number` alone is answered `400`). For a task that changes the repository and opens a pull request, send `coding/new-task-v1`. |
+| `workflow_ref` | string | No | Workflow selector `<id>[@<constraint>]` (e.g. `coding/new-task-v1`). Replaces the retired `task_type`. Omitted ⇒ `default/agent-v1`, which requires `task_description` (an `issue_number` alone is answered `400`). With a repository, `default/agent-v1` reads it and delivers an answer as the task's artifact (see [Workflows](#workflows)). For a task that changes the repository and opens a pull request, send `coding/new-task-v1`. |
 | `max_turns` | number | No | Maximum agent turns (1–500). Overrides the per-repo Blueprint default. Platform default: 100. |
 | `max_budget_usd` | number | No | Maximum cost budget in USD (0.01–100). When reached, the agent stops regardless of remaining turns. Overrides the per-repo Blueprint default. If omitted, no budget limit is applied. |
 
@@ -578,7 +585,7 @@ bgagent login --username user@example.com
 
 ### Operator commands (stack admin)
 
-Stack admins can introspect deployment state and run smoke checks **without Cognito login** — these commands use operator AWS credentials (IAM profile / `AWS_REGION`):
+Stack admins can introspect deployment state, onboard repositories and run smoke checks **without Cognito login** — these commands use operator AWS credentials (IAM profile / `AWS_REGION`):
 
 ```bash
 # Print stack outputs (ApiUrl, UserPoolId, AppClientId, GitHubTokenSecretArn, …)
@@ -593,12 +600,35 @@ bgagent repo list
 # Show RepoConfig for one repo (secret ARNs redacted)
 bgagent repo show owner/repo
 
-# Store the platform GitHub PAT (or a per-blueprint secret via --repo)
+# Onboard a repository, or change its per-repo settings (no deploy)
+bgagent repo onboard owner/repo
+bgagent repo onboard owner/repo --max-budget 5 --build-command 'npm run build && npm test'
+
+# Remove a per-repo setting, so that the platform default applies again
+bgagent repo onboard owner/repo --unset max_budget_usd
+
+# Remove a repository: its record is marked removed, loses its per-repo settings
+# and expires about 30 days later.
+# A Blueprint that still declares it activates it again at the next deploy.
+bgagent repo offboard owner/repo
+
+# Store the platform's GitHub token, with which the agent clones and pushes
 bgagent github set-token
+# For a repository whose record names a token secret of its own: store, in addition
+# and not instead, the token of the platform's own reads and checks of that repository
 bgagent github set-token --repo owner/repo
+
+# End a user's Slack, Linear and Jira account links
+bgagent admin revoke-links teammate@example.com
 ```
 
-The read-only operator commands (`platform`, `repo`, `runtime`, `ops`, `webhook test`, `admin list-users`) accept `--output json`; the credential-writing `github` and `admin invite-user`/`delete-user`/`reset-password` commands do not. Region defaults to `bgagent configure --region` or `AWS_REGION`.
+`repo onboard` prints whether it `onboarded`, `updated` or `re-activated` the repository. It needs `dynamodb:GetItem` and `dynamodb:UpdateItem` on the table of the `RepoTableName` stack output, in addition to `cloudformation:DescribeStacks` for the stack outputs, and `lambda:ListManagedMicrovmImages` when the repository's compute type is `lambda-microvm`. When the record changed between the command's read and its write (another `status` or `updated_at`, or a record that appeared or is gone), the command writes nothing: it prints an error that names `bgagent repo show` and says to run the command again, and exits with code 1. [Per-repo overrides](#per-repo-overrides) lists the settings and their flags.
+
+`repo onboard` and `repo offboard` record their change on the repository's record, and `repo show` prints it as `last_cli_change`: when the record was last changed with the CLI, by whom, and which settings that command set and removed. An offboard removes every setting and names none: its line ends in `(repo offboard)`. The name is the ARN that the command's AWS credentials resolve to; for a role of IAM Identity Center it ends with the session name, which is often an e-mail address. Every function that reads the table can read the value. The line names the last change made with the CLI only: a deploy of a Blueprint records none, and an earlier change is not kept. A full history needs CloudTrail data events for the table, which the operator switches on: the stack switches none on.
+
+`admin revoke-links <email-or-user-id>` ends a user's account links: it marks the user's rows in the Slack, Linear and Jira user-mapping tables `revoked` and keeps them, and a revoked row resolves no user on any of the three surfaces. `admin delete-user <email>` disables the Cognito user, ends the links the same way and then deletes the user; when the links cannot be ended the user stays disabled and the command can be run again. It needs `cognito-idp:AdminDisableUser` and `cognito-idp:AdminDeleteUser` on the user pool. For the links both commands need `cloudformation:DescribeStacks` on the stack, `dynamodb:Query` on the `PlatformUserIndex` of the user-mapping tables and `dynamodb:UpdateItem` on those tables; finding a user by e-mail needs `cognito-idp:ListUsers`. `revoked` ends a link and is no ban: linking the identity again writes the row anew.
+
+The operator commands `platform`, `repo`, `runtime`, `ops`, `webhook test` and `admin list-users` accept `--output json`; the credential-writing `github` and `admin invite-user`/`delete-user`/`reset-password` commands and `admin revoke-links` do not. Region defaults to `bgagent configure --region` or `AWS_REGION`.
 
 ### Submitting a task
 
@@ -669,7 +699,7 @@ Created:     2026-04-01T00:39:51.271Z
 | `--trace` | Enable detailed tracing: raises progress preview cap to 4 KB and uploads full NDJSON trajectory to S3 on completion. Download with `bgagent trace download`. |
 | `--approval-timeout` | Cedar HITL per-task approval timeout in seconds (default 300). A matching rule with its own `@approval_timeout_s` annotation still takes the minimum. See [Approval gates](#approval-gates-cedar-hitl). |
 | `--microvm-sleep-after` | Seconds to wait for approval before putting a Lambda MicroVM to sleep (default 60; 0–3600 accepted). Use `off` to keep it awake. Requires the deployment's automatic-sleep feature to be enabled; does not change approval deadlines or affect other compute backends. |
-| `--pre-approve` | Cedar HITL scope to approve up-front (repeatable). Scope forms: `all_session`, `tool_type:<name>`, `tool_group:<name>`, `bash_pattern:<glob>`, `write_path:<glob>`, `rule:<rule_id>`. Hard-deny rules are always enforced. |
+| `--pre-approve` | Cedar HITL scope to approve up-front (repeatable). Scope forms: `all_session`, `tool_type:<name>`, `tool_group:<name>`, `bash_pattern:<glob>`, `write_path:<glob>`, `rule:<rule_id>`. Every repository accepts every scope, and `submit` asks for no confirmation. `tool_type:<name>` and `tool_group:<name>` approve every later gate of the tools they name. Hard-deny rules are always enforced. |
 | `--wait` | Poll until the task reaches a terminal status. |
 | `--output` | Output format: `text` (default) or `json`. |
 
@@ -915,6 +945,8 @@ bgagent pending
 
 Lists every approval across your tasks that is currently awaiting your decision. The default text output gives you the `request_id`, tool, severity, the reason the rule matched, the tool-input preview, the expiry time, and ready-to-run `approve` / `deny` command lines. Pipe through `--output json` for scripting.
 
+The preview is the first 256 characters of the tool input. Text that the agent's secret scanner takes for a credential is shown as a marker such as `[REDACTED-AWS_KEY]` or `***`. Your decision applies to the call as the agent made it, including what the preview does not show. If the rules named and what is shown are not enough to decide, deny: the agent is told, and tries another way.
+
 ```text
 1 pending approval(s):
 
@@ -948,8 +980,8 @@ The `--scope` flag controls how long the approval carries forward within the run
 | `tool_type:<name>` | Same as `tool_type_session`, but pinned to a specific tool (`tool_type:Bash`). |
 | `tool_group_session` / `tool_group:<name>` | Same pattern by tool group (`tool_group:file_write` covers `Edit` and `Write`). For a tool that is in no group, `tool_group_session` covers that call only. |
 | `bash_pattern:<glob>` | Approves Bash commands matching a glob (e.g. `bash_pattern:pytest*`). |
-| `write_path:<glob>` | Approves Write/Edit calls whose target path matches the glob (e.g. `write_path:tests/**`). |
-| `rule:<rule_id>` | Approves every future gate fired by a specific rule. |
+| `write_path:<glob>` | Approves Write, Edit and NotebookEdit calls whose target path matches the glob (e.g. `write_path:tests/**`). |
+| `rule:<rule_id>` | Approves that rule for the rest of the task. A call that several soft rules gate passes only when each of them is approved (see [Rule ids](#rule-ids)). |
 | `all_session` | Nuclear option — approves every subsequent gate in the task. Requires `--yes`. |
 
 Approvals only affect the current task; they do not persist across tasks.
@@ -970,19 +1002,31 @@ Put what matters most first. With the refused call the agent sees only about the
 
 For the next 60 seconds, any other call of the same tool that the same rule gates is refused at once, without a new approval request. `bgagent watch` shows each such refusal as a `policy_decision` milestone. After that window a new attempt opens a new request. A gate that times out does less. The agent then gets no such instruction, and only the identical call is refused for 60 seconds.
 
-If you want the action to go through this time and be asked again the next time, approve it with the default scope `this_call` instead of denying. To stop being asked about a rule for the rest of the task, approve with `--scope rule:<rule_id>`.
+If you want the action to go through this time and be asked again the next time, approve it with the default scope `this_call` instead of denying. To stop being asked about a rule for the rest of the task, approve with `--scope rule:<rule_id>`. A call that several soft rules gate passes only when each of them is approved: when a request names two rules and is approved with the scope of one, the next such call raises a request that names the other.
 
-### Discovering repo policies
+### Rule ids
 
-Before submitting a task you can list the rules that apply to the target repository:
+Each approval request names every rule that gates the call and is not approved yet (the `rules:` line of `bgagent pending`), and `--scope rule:<rule_id>` and `--pre-approve rule:<rule_id>` take those ids. A `rule:` scope approves its own rule only, and a call that several soft rules gate passes only when each of them is approved. `git push --force origin main` matches `force_push_any` and `force_push_main`: a task that pre-approves `rule:force_push_any` still asks before that push, in a request that names `force_push_main`, unless it also pre-approves `rule:force_push_main`.
 
-```bash
-bgagent policies list --repo owner/repo
-bgagent policies list --repo owner/repo --tier soft
-bgagent policies show --repo owner/repo --rule force_push_any
-```
+The built-in rules are listed below. A **hard** rule is absolute: the call is refused, and neither an approval scope nor `--pre-approve` bypasses it. A **soft** rule pauses the task for your approval.
 
-`policies list` prints both tiers: **hard-deny** rules are absolute (even `--pre-approve` cannot bypass them), **soft-deny** rules are the approvable ones. `policies show` prints the full detail for a specific rule (severity, timeout, category, summary).
+| Rule id | Tier | What it stops |
+|---|---|---|
+| `read_only_forbid_write` | hard | the Write tool in a read-only workflow, for example a pull-request review |
+| `read_only_forbid_edit` | hard | the Edit and NotebookEdit tools in a read-only workflow |
+| `rm_slash` | hard | the usual forms of a forced recursive `rm` on a path that starts with `/`, the filesystem root included |
+| `write_git_internals` | hard | a write with the Write, Edit or NotebookEdit tool into the repository's `.git/` directory |
+| `write_git_internals_nested` | hard | a write with the Write, Edit or NotebookEdit tool into a nested `.git/` directory |
+| `drop_table` | hard | a shell command that contains SQL `DROP TABLE` |
+| `force_push_any` | soft | the usual forms of a forced `git push` |
+| `force_push_main` | soft | the usual forms of a forced push to `main` or `prod` |
+| `push_to_protected_branch` | soft | the usual forms of a direct push to `main`, `master`, `prod` or a `release/` branch |
+| `write_env_files` | soft | a write with the Write, Edit or NotebookEdit tool to a path that ends in `.env` |
+| `write_credentials` | soft | a write with the Write, Edit or NotebookEdit tool to a path that contains `credentials` |
+
+A file rule judges a write made with the Write, Edit or NotebookEdit tool, by the path the call names. A command rule judges a Bash call by the text of its command and matches the usual forms of the command: the patterns in [`hard_deny.cedar`](../../agent/policies/hard_deny.cedar) and [`soft_deny.cedar`](../../agent/policies/soft_deny.cedar) are the reference. The rules are a safety net for an agent that follows its instructions. Protect the default branch on GitHub, and review the pull request.
+
+A repository's own rules are named on the approval requests they raise (`bgagent pending`). Reading their text needs operator access with AWS credentials: `bgagent repo show <owner/repo> --output json` prints the repository's inline rules and names the registry modules attached to it.
 
 ### Pre-approving scopes at submit time
 
@@ -998,6 +1042,8 @@ bgagent submit --repo owner/repo --issue 42 --approval-timeout 600
 ```
 
 `--pre-approve` can be repeated up to 20 times. Valid scope forms are `all_session` and those of the `approve --scope` table above that name their target: `tool_type:<name>`, `tool_group:<name>`, `bash_pattern:<glob>`, `write_path:<glob>` and `rule:<rule_id>`. `this_call`, `tool_type_session` and `tool_group_session` stand for a call that is waiting for approval and are rejected. Hard-deny rules are still enforced — `--pre-approve` only short-circuits soft-deny rules.
+
+Every repository accepts every scope: no setting of a repository limits what a task may pre-approve (a per-repository cap is designed and not built: see the [Cedar policy guide](./CEDAR_POLICY_GUIDE.md#capacity-and-ux-budgets)). `bgagent submit` asks for no confirmation, also for `all_session`, for which `bgagent approve` needs `--yes`. `tool_type:<name>` and `tool_group:<name>` approve every later gate of the tools they name, whichever rule raises it: `tool_type:Bash` approves every later gate of a Bash call.
 
 `--approval-timeout` sets the task-wide default; a rule with its own `@approval_timeout_s` annotation still takes the minimum of the two.
 
@@ -1104,7 +1150,23 @@ curl -X POST "$API_URL/webhooks/tasks" \
   -d "$BODY"
 ```
 
-The request body is identical to `POST /v1/tasks` (same `repo`, `issue_number`, `task_description`, `workflow_ref`, `pr_number`, `max_turns`, `max_budget_usd` fields). The `Idempotency-Key` header is also supported. You can submit `coding/pr-iteration-v1` tasks via webhook to automate PR feedback loops, or `coding/pr-review-v1` tasks to trigger automated code reviews.
+The request body is that of `POST /v1/tasks` (same `repo`, `issue_number`, `task_description`, `workflow_ref`, `pr_number`, `max_turns`, `max_budget_usd` fields), except for presigned attachments. The `Idempotency-Key` header is also supported. You can submit `coding/pr-iteration-v1` tasks via webhook to automate PR feedback loops, or `coding/pr-review-v1` tasks to trigger automated code reviews.
+
+An attachment on the webhook is inline data (up to 500 KB per attachment and 3 MB per request) or a URL attachment. A presigned attachment, one without data and without a URL, is answered `400 VALIDATION_ERROR`: an upload is confirmed on `POST /v1/tasks/{task_id}/confirm-uploads`, which takes a signed-in user, so presigned upload is available on `POST /v1/tasks` only. The [API contract](../design/API_CONTRACT.md#create-task) lists the fields of an attachment.
+
+For example, a request body with an inline file and a URL attachment (`data` is the file's content in base64):
+
+```json
+{
+  "repo": "owner/repo",
+  "workflow_ref": "coding/new-task-v1",
+  "task_description": "Fix the error in the attached log",
+  "attachments": [
+    {"type": "file", "filename": "error.log", "content_type": "text/x-log", "data": "RXJyb3I6IGNvbm5lY3Rpb24gcmVmdXNlZAo="},
+    {"type": "url", "url": "https://example.com/mockup.png"}
+  ]
+}
+```
 
 **Example response** (same shape as a successful `POST /tasks`  - `status` is `SUBMITTED`; session, PR, and cost fields are `null` until the run progresses):
 
@@ -1170,7 +1232,7 @@ The orchestrator uses Lambda Durable Functions to manage the lifecycle durably -
 | `CANCELLED` | Task was cancelled by the user |
 | `TIMED_OUT` | Task exceeded the maximum allowed duration (~8 hours, the AgentCore max session duration; the orchestrator safety-net timer is slightly longer) |
 
-A task that is expected to open a new pull request ends as `FAILED`, not `COMPLETED`, when its agent reports success but leaves no commit on the task's branch, no pull request and no question. The platform expects a new pull request from every `coding/new-task-v1` task, and from a `default/agent-v1` or `knowledge/web-research-v1` task whose request names a repository. The agent of the last two is told to answer in its final message, so such a task ends this way each time the agent changes no file.
+A task that is expected to open a new pull request ends as `FAILED`, not `COMPLETED`, when its agent reports success but leaves no commit on the task's branch, no pull request and no question. The platform expects a new pull request from every `coding/new-task-v1` task.
 
 The error is "No change was delivered" (`deliverable=lost` in the `error_message`). Either the agent made no change, for example because the repository already had what you asked for, or its changes were lost before they reached the branch. The platform cannot tell which. Check the repository before you retry. If it has what you asked for, a retry ends the same way. [#751](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/751) tracks a way for the agent to report that no change was needed.
 
@@ -1222,6 +1284,8 @@ If a task fails with a `preflight_failed` event, the platform rejected the run b
 - `PR_NOT_FOUND_OR_CLOSED` - The specified PR does not exist or is already closed.
 - `PR_FROM_FORK` - The specified PR comes from a fork. The agent works on branches of the onboarded repository, and the branch of this PR is in the fork. Push the branch to the repository itself, open the PR from there, and submit the task for that PR.
 
+On the compute backends the stack deploys, pre-flight checks access to the repository with the platform's token, with which the agent clones and pushes. For a repository whose record names a token secret of its own, `REPO_NOT_FOUND_OR_NO_ACCESS` and `INSUFFICIENT_GITHUB_REPO_PERMISSIONS` are therefore about the platform's token: the `detail` then starts with `The platform's GitHub token, which the agent uses, cannot reach or push to <repo>:`, and the secret to update is the platform's (`bgagent github set-token` without `--repo`).
+
 To fix permission issues, update the GitHub PAT in AWS Secrets Manager and submit a new task. See [Developer guide - Repository preparation](./DEVELOPER_GUIDE.md#repository-preparation) for the full permissions table.
 
 ### Viewing logs
@@ -1244,7 +1308,7 @@ The status comment shows the task ID, the repository, the status, the last event
 
 ### Preview-deploy screenshots (optional)
 
-If your repo is wired to a deploy provider that publishes GitHub `deployment_status` events (Vercel, Amplify Hosting, Netlify, GitHub Actions custom CD, etc.), ABCA can capture a full-page screenshot of each preview URL and post it as an image comment on the open PR — and on the linked Linear issue if Linear is configured.
+If your repo is wired to a deploy provider that publishes GitHub `deployment_status` events (Vercel, Amplify Hosting, Netlify, GitHub Actions custom CD, etc.), ABCA can capture a full-page screenshot of each preview URL and post it as an image comment on the open PR — and, when a task started from Linear opened the PR, on that task's Linear issue.
 
 This runs independently of the agent: there's no LLM involved, just a Lambda that drives a headless browser via AgentCore Browser. End-to-end latency is typically 10–15 seconds after the deploy provider reports success.
 
@@ -1256,7 +1320,7 @@ The agent is the part of the platform that actually writes code. When the orches
 
 Inside the compute environment, the agent has access to the repository, a foundation model (Claude), and a set of developer tools (file editing, terminal, GitHub CLI). It works autonomously - reading code, making changes, running builds, and interacting with GitHub - until the task is done or a limit is reached.
 
-Every agent session starts the same way: clone the repo, install dependencies, load project configuration (`CLAUDE.md`, `.claude/` settings, agents, rules), and understand the codebase. What happens next depends on the task type.
+Every session of a coding workflow starts the same way: clone the repo, install dependencies, load project configuration (`CLAUDE.md`, `.claude/` settings, agents, rules), and understand the codebase. What happens next depends on the task type.
 
 ### New task
 
@@ -1278,9 +1342,9 @@ The platform is a shared resource - compute, model tokens, and GitHub API calls 
 
 The agent is only as good as the context it receives. A well-prepared repository leads to faster, higher-quality results.
 
-- **Onboard first** - Repositories must be registered via a Blueprint construct before tasks can target them. If you get a `REPO_NOT_ONBOARDED` error, contact your platform administrator.
+- **Onboard first** - Repositories must be registered with `bgagent repo onboard` or a Blueprint before tasks can target them. If you get a `REPO_NOT_ONBOARDED` error, contact your platform administrator.
 - **Add a CLAUDE.md** - This is the single most impactful thing you can do. The agent loads project configuration from `CLAUDE.md`, `.claude/rules/*.md`, `.claude/settings.json`, and `.mcp.json` in your repository. Use these to document build commands, coding conventions, architecture decisions, and constraints. A good `CLAUDE.md` prevents the agent from guessing and reduces wasted turns. See the [Prompt guide](./PROMPT_GUIDE.md#repo-level-instructions) for examples.
-- **Keep your PAT aligned** - If tasks fail with `preflight_failed`, the GitHub PAT likely lacks the permissions the task type needs. Check the event's `reason` field and update the secret in Secrets Manager. A task whose error starts `PushCapabilityError:` (not `Pre-flight check failed:`) passed that check, but GitHub refused the token a push when the agent tested it right after cloning, before any work was done: the error names the cause and the fix, such as the token type and the permission to add. See [Repository preparation](./DEVELOPER_GUIDE.md#repository-preparation) for the full permissions table.
+- **Keep your PAT aligned** - If tasks fail with `preflight_failed`, the GitHub PAT likely lacks the permissions the task type needs. Check the event's `reason` and `detail` fields and update the secret in Secrets Manager: the platform's when the detail names the platform's token (see [Troubleshooting preflight failures](#troubleshooting-preflight-failures)). A task whose error starts `PushCapabilityError:` (not `Pre-flight check failed:`) passed that check, but GitHub refused the token a push when the agent tested it right after cloning, before any work was done: the error names the cause and the fix, such as the token type and the permission to add. See [Repository preparation](./DEVELOPER_GUIDE.md#repository-preparation) for the full permissions table.
 
 ### Write effective task descriptions
 
@@ -1295,7 +1359,7 @@ The quality of your task description directly affects the quality of the output.
 Every task consumes model tokens, compute time, and GitHub API calls. Setting limits upfront prevents runaway costs and keeps the platform available for your teammates.
 
 - **Set turn limits** - Use `--max-turns` (CLI) or `max_turns` (API) to cap the number of agent iterations (1-500). If not specified, the per-repo Blueprint default applies, falling back to the platform default of 100. Start low for simple tasks and increase if needed.
-- **Set cost budgets** - Use `--max-budget` (CLI) or `max_budget_usd` (API) to set a hard cost limit in USD ($0.01-$100). When the budget is reached, the agent stops regardless of remaining turns. If neither the task nor the Blueprint specifies a budget, no cost limit is applied - be intentional about this.
+- **Set cost budgets** - Use `--max-budget` (CLI) or `max_budget_usd` (API) to set a hard cost limit in USD ($0.01-$100). When the budget is reached, the agent stops regardless of remaining turns. If neither the task nor the repository's record specifies a budget, no cost limit is applied - be intentional about this.
 - **Check cost after completion** - The task status includes reported cost. Use this to calibrate your limits for future similar tasks.
 - **Don't waste compute on doomed tasks** - If your PAT is wrong, the repo isn't onboarded, or the PR is closed, the task will fail at pre-flight. Fix the setup before retrying.
 

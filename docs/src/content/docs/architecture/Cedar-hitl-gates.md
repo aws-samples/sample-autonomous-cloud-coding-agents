@@ -6,7 +6,7 @@ title: "Cedar HITL Approval Gates"
 > **Companion:** [`INTERACTIVE_AGENTS.md`](/sample-autonomous-cloud-coding-agents/architecture/interactive-agents) §9.3 (pointing here), §7 (state machine).
 > **Design locked:** 2026-04-23 (Sam ↔ assistant discussion).
 > **Rev:** 5 (2026-05-06 — fold in parallel adversarial + advocate review of the timeout design: late-approval re-read on TIMED_OUT ConditionCheckFailed; user-visible timeout-cap milestones; ceiling-shrink milestone; Runtime JWT bound verified as auto-refreshed IAM; three new tuning metrics; explicit off-hours trade-off section; notification-delivery-failure boundary. IMPL-24 through IMPL-28 added.).
-> **Implementation:** Core shipped. The 3-outcome engine (`agent/src/policy.py`), default policy sets (`agent/policies/hard_deny.cedar`, `agent/policies/soft_deny.cedar`), approval Lambdas (`cdk/src/handlers/{approve-task,deny-task,get-pending,get-policies}.ts`) wired into `cdk/src/constructs/task-api.ts` (routes `/tasks/{id}/approve`, `/deny`, `/pending`, `/repos/{repo_id}/policies`), the cross-engine parity fixtures (`contracts/cedar-parity/`), and the exact engine pins are all on `main`. §15's task list is preserved as a historical implementation record; see the note at the top of §15 for what (if anything) remains unbuilt.
+> **Implementation:** Core shipped. The 3-outcome engine (`agent/src/policy.py`), default policy sets (`agent/policies/hard_deny.cedar`, `agent/policies/soft_deny.cedar`) and approval Lambdas (`cdk/src/handlers/{approve-task,deny-task,get-pending}.ts`) wired into `cdk/src/constructs/task-api.ts` (routes `/tasks/{id}/approve`, `/deny`, `/pending`) are on `main`. The rule listing (`GET /v1/repos/{repo_id}/policies`, `bgagent policies`), the Lambda-side Cedar engine with its layer and the cross-engine parity contract were removed, and the route answers `410` from a stub for now: see [ADR-028](/sample-autonomous-cloud-coding-agents/decisions/adr-028-one-cedar-engine). §15's task list is preserved as a historical implementation record; see the note at the top of §15 for controls of this design that are not built.
 
 ---
 
@@ -113,7 +113,7 @@ The winning property: **policy authors can put on their "security-review-approve
 
 ## 3. Design decisions (locked)
 
-Settled during the 2026-04-23 design discussion and extended after the 2026-04-24 and 2026-05-06 reviews. Each has detailed rationale in those conversations; summary here for implementers. **23 decisions**, all locked unless an adversarial review finding explicitly reopened a concern.
+Settled during the 2026-04-23 design discussion and extended after the 2026-04-24 and 2026-05-06 reviews. Each has detailed rationale in those conversations; summary here for implementers. **23 decisions**, all locked unless an adversarial review finding explicitly reopened a concern. Two were withdrawn later, #19 and #23, and #5 lost its listing command ([ADR-028](/sample-autonomous-cloud-coding-agents/decisions/adr-028-one-cedar-engine)).
 
 | # | Decision | Summary |
 |---|---|---|
@@ -121,10 +121,10 @@ Settled during the 2026-04-23 design discussion and extended after the 2026-04-2
 | 2 | **Hook point: extend `PreToolUse`, not `can_use_tool`** | PreToolUse is already async-compatible, already wired to Cedar, and already owns the tool-governance boundary. |
 | 3 | **Wait mechanism: DDB strongly-consistent polling, 2s → 5s backoff** | Initial 2s cadence for the first 30s, then 5s. `ConsistentRead=True` so the agent never misses an approval that already landed. |
 | 4 | **Scope allowlist: in-process, seeded from persisted `initial_approvals`** | Runtime escalation lives in the `PolicyEngine` instance. Submit-time `--pre-approve` flags persist on TaskTable and seed the allowlist at container startup. Lost on restart (rare; reconciler fails stranded tasks). |
-| 5 | **CLI UX: standalone `bgagent approve/deny` + `--pre-approve <scope>` + `bgagent policies list` + `bgagent pending`** | No inline interactive prompt in the streaming CLI for v1. Discovery + listing commands solve the request_id/rule_id copy problem. |
+| 5 | **CLI UX: standalone `bgagent approve/deny` + `--pre-approve <scope>` + `bgagent pending`** | No inline interactive prompt in the streaming CLI for v1. `bgagent pending` solves the request_id copy problem and names the rules that gated each call. |
 | 6 | **Timeouts: per-task default + per-rule Cedar annotation override, min wins, bounded floor + ceiling, fail-closed** | Per-task default: **300s** (5 min), overridable via `--approval-timeout` on submit and bounded by `[30, min(3600, maxLifetime - 300)]`. Floor: 30s (engine-enforced on both task default and rule annotations). Ceiling: `min(1h, maxLifetime_remaining - cleanup_margin)` — sized so the TTL on the approval row always covers the decision window. On timeout → deny (never auto-approve). See §14.8 for the off-hours trade-off this posture deliberately accepts. |
 | 7 | **Concurrency slots: AWAITING_APPROVAL holds the slot** | Matches PAUSED semantics. Container is alive, consuming memory. |
-| 8 | **Hard-deny is absolute** | No `--pre-approve` scope, and no blueprint `disable:` directive, can bypass it. CreateTaskFn validates and rejects `rule:<hard_deny_rule_id>`; blueprint loader rejects `disable:` entries that name built-in hard-deny rules. |
+| 8 | **Hard-deny is absolute** | The hard tier is evaluated first, so no `--pre-approve` scope reaches past it. There is no blueprint `disable:` directive. CreateTaskFn does not refuse `rule:<hard_deny_rule_id>`, and such a scope changes nothing (§12.5). |
 | 9 | **Submit-time scope cap: 20 entries, ≤128 chars each** | Keeps audit trail legible, bounds allowlist check cost, limits abuse-vector damage. |
 | 10 | **Cedar annotations (verified working)** | `@rule_id(...)`, `@tier(...)`, `@approval_timeout_s(...)`, `@severity(...)`, `@category(...)`. Recoverable via `cedarpy.policies_to_json_str()` → JSON. Multi-match merging: min timeout wins (clamped by floor), max severity wins. |
 | 11 | **Atomic state transitions via DDB TransactWriteItems** | The approval-request row write and the TaskTable status transition are a single atomic transaction. No partial-failure states. |
@@ -135,11 +135,11 @@ Settled during the 2026-04-23 design discussion and extended after the 2026-04-2
 | 16 | **Denial reason sanitized in the Lambda, before persisting** | `DenyTaskFn` runs `output_scanner` on the reason before writing to DDB. The agent never sees unscanned text. |
 | 17 | **`tool_input_preview` stripped of ANSI/control characters at agent-side write + CLI render** | Defense in depth against approver-confusion attacks where a prompt-injected tool input overwrites the CLI prompt with a different command. |
 | 18 | **Deny-as-steering injected via Stop hook `between_turns_hooks`, NOT via `permissionDecisionReason` (best-effort)** | Reuses the validated Phase-2 nudge mechanism. `<user_denial>` XML block wrapped by the same `_xml_escape` utility. Because the denial hook runs AFTER the cancel-wins hook, denial injection is best-effort on cancelled tasks; `permissionDecisionReason` on the SDK return is the guaranteed surface (§4 step 25b, §6.5). |
-| 19 | **`rule:` discovery via new endpoint** | `GET /v1/repos/{repo_id}/policies` + `bgagent policies list` surfaces the rule IDs + annotations + whether the rule is hard or soft. Solves the otherwise-undiscoverable `rule:X` pre-approval scope. Packaged via a Lambda layer (§15.6) so cedar-wasm isn't bundled per function. |
+| 19 | **`rule:` discovery via new endpoint** | **Withdrawn ([ADR-028](/sample-autonomous-cloud-coding-agents/decisions/adr-028-one-cedar-engine)).** The listing behind `GET /v1/repos/{repo_id}/policies` and `bgagent policies list` were removed; the route answers `410 ENDPOINT_REMOVED` from a stub for now. Rule ids are in the user guide's table of built-in rules and on every approval request (§7.6). |
 | 20 | **`write_path:<glob>` scope** | Added so users can pre-approve file writes under specific path patterns (e.g., `write_path:docs/**`) without needing to grant all Writes. Validation uses Python `fnmatch` at runtime; glob semantics are a Cedar-`like` superset (§6.4, §5.5). |
 | 21 | **`tool_group:file_write` convenience scope** | Resolves to `{Write, Edit}`. Prevents the surprise of pre-approving `Write` and still getting gated on `Edit`. |
 | 22 | **Pre-implementation spike: cedarpy annotation round-trip** | Day 1 of implementation validates that `policies_to_json_str()` returns annotations in the expected shape. If the API has changed, fall back to policy-ID prefix conventions. |
-| 23 | **Cedar engine parity contract (Python `cedarpy` ↔ JS `cedar-wasm`)** | Both engines are pinned in `mise.toml`. A golden-file parity test runs in CI: for each `(policy, input)` fixture the test asserts Python and WASM return the same `decision` and the same set of matching rule IDs. Policy authors who upgrade either engine must refresh the golden file; drift fails the build. See §15.6 and Appendix B. |
+| 23 | **Cedar engine parity contract (Python `cedarpy` ↔ JS `cedar-wasm`)** | **Withdrawn ([ADR-028](/sample-autonomous-cloud-coding-agents/decisions/adr-028-one-cedar-engine)).** The agent's `cedarpy` is the only Cedar engine, so there is no second engine to compare it with. The pin and the suites that judge a bump are in §15.6. |
 
 ---
 
@@ -148,6 +148,8 @@ Settled during the 2026-04-23 design discussion and extended after the 2026-04-2
 Narrative walk-through of the happy path. Sequence diagrams in the round-trip Mermaid below.
 
 ### Setup (task start)
+
+Steps 4 and 6 include controls that are designed and not built: the note at the top of §15 lists them.
 
 1. User runs `bgagent run --repo my-org/my-app --task "rebase feature-x onto main and push" --approval-timeout 600 --pre-approve tool_type:Read --pre-approve bash_pattern:"git status*"`.
 2. CLI validates each scope string client-side (format, ≤128 chars, cap 20). Rejects invalid syntax without round-trip.
@@ -392,6 +394,8 @@ security:
   approvalGateCap: 50                         # optional; per-task lifetime cap on gates (1 ≤ N ≤ 500, default 50). See §3 decision #13.
 ```
 
+> **Not implemented: the `disable:` list and `maxPreApprovalScope`.** The `Blueprint` construct has neither property. The engine loads every built-in rule for every task, and a per-repository cap on what `--pre-approve` may seed is designed but not implemented yet: task creation accepts the same scopes for every repository, and `bgagent submit` asks for no confirmation (§8.4). Wherever this document mentions `disable:` or `maxPreApprovalScope`, it describes the design. The note at the top of §15 lists what is designed and not built. The construct's `security` properties are `cedarPolicies`, an array of Cedar texts with the tier declared in each text, and `approvalGateCap`: see the [Cedar policy guide](/sample-autonomous-cloud-coding-agents/customizing/cedar-policies#where-rules-live).
+
 **`approvalGateCap` sizing guidance:**
 
 - **Short, well-scoped tasks** (dependency bumps, small refactors): default 50 is generous — typical p99 is under 5 gates. No override needed.
@@ -420,7 +424,7 @@ Fail-on-error is the right posture for blueprint misconfiguration — silent-fal
 
 | Annotation | Required? | Values | Purpose |
 |---|---|---|---|
-| `@rule_id("...")` | **Yes on soft-deny**, recommended on hard-deny | Kebab-case or snake_case identifier, unique across both tiers | Stable ID for `--pre-approve rule:X`, for audit trail, and for the `bgagent policies` discovery endpoint. `PolicyEngine.__init__` raises on duplicates. |
+| `@rule_id("...")` | **Yes on soft-deny**, recommended on hard-deny | Kebab-case or snake_case identifier, unique across both tiers | Stable ID. Approval requests and the audit trail name it, and `--scope rule:<id>` and `--pre-approve rule:<id>` take it. `PolicyEngine.__init__` raises on duplicates. |
 | `@tier("hard"\|"soft")` | **Yes** | Exactly one of "hard" or "soft" | Validates policy is in the correct file/section. Engine rejects mismatch at load time. |
 | `@approval_timeout_s("N")` | No | Integer seconds ≥ 30 | Per-rule timeout. If absent, uses the task default (**300s** by default, overridable via submit-time `--approval-timeout`; see decision #6). Has no effect on hard-deny rules. Values below the floor are rejected at load time. Values below **120s** emit a blueprint-load WARN but are accepted down to the 30s floor — almost no human responds to an approval request in under 2 minutes, so sub-120s is usually a policy-authoring mistake (see IMPL-25). Loader policy: STRICT at the floor (30s, reject) and ADVISORY below 120s (warn, accept). |
 | `@severity("low"\|"medium"\|"high")` | No | One of the three | Shown in CLI approval prompt, colored by severity. Default: "medium". |
@@ -545,23 +549,16 @@ Per the sentinel trick (see §6.2), `invoke_tool` matches on the real tool-name 
 
 ### 5.4 Policy discovery — shared parser
 
-Because `CreateTaskFn` needs to validate `rule:<id>` pre-approvals against the target repo's actual policy set, we ship a **shared policy-parsing library** used in both places:
+The agent's engine (`agent/src/policy.py`, on `cedarpy`) is the only Cedar parser. The Lambda-side parser that this section first described was removed with its one user, the rule listing of §7.6 ([ADR-028](/sample-autonomous-cloud-coding-agents/decisions/adr-028-one-cedar-engine)). §7.6 says where rule ids are found.
 
-- `cdk/src/handlers/shared/cedar-policy.ts` — thin wrapper around `@cedar-policy/cedar-wasm@4.12.0` for TypeScript
-- `agent/src/policy.py` — the full engine, using `cedarpy`
+The design had two checks of a `rule:<id>` scope against the repository's rules: at submit, and again at container start (§13.10). Neither was built:
 
-Both consume the blueprint's `security.cedarPolicies` section. `CreateTaskFn` loads the target repo's blueprint (via the existing `RepoTable` store), concatenates with the built-in policies, parses via `cedar.policyToJson()` (TypeScript; §15.6), and extracts `rule_id` + `tier` annotations. `--pre-approve rule:X` is validated:
+- `CreateTaskFn` checks the syntax of each `initial_approvals` entry (`parseApprovalScope` in `cdk/src/handlers/shared/approval-scope.ts`): a known scope or prefix, a value after the prefix, at most 128 characters, and a known tool or group after `tool_type:` or `tool_group:`. It also refuses the three scopes that stand for a waiting call (`this_call`, `tool_type_session`, `tool_group_session`) and the degenerate patterns of §7.4. It does not read the repository's Cedar rules.
+- At task start the engine puts each `rule:<id>` into its allowlist as it is, and consults those ids only for a call that the soft tier has gated (§6.2).
 
-- `X` exists as some rule's `@rule_id` → ok
-- `X` refers to a hard-deny rule → 400 at submit time (hard-deny cannot be bypassed)
-- `X` refers to a soft-deny rule → ok; passes through
-- Blueprint `disable: [X]` where `X` is a built-in hard-deny rule → 400 at submit time (§5.1, §15.4)
+So a `rule:` scope that names no loaded rule matches nothing: the task starts, and the calls the scope was meant to cover are gated like any other.
 
-Both engines' outputs must agree on the `(decision, matching_rule_ids)` for any input. This is enforced by the cross-engine parity test (§15.6 + decision #23). See §15.6 for the golden-file CI pattern.
-
-Runtime enforcement is still the authoritative layer. Submit-time validation is a UX guard — any drift between submit-time and runtime-loaded policies (possible if blueprint changes between them) causes the task to fail at HYDRATING with a clear error, not silently misbehave. `initial_approvals` is re-validated on container start (§4 step 6); see §13.10 for the drift failure mode.
-
-**Scenario (finding #11):** A user submits `bgagent submit ... --pre-approve rule:deploy_staging` at 9:00 AM against a blueprint that has `deploy_staging` as a soft-deny rule. `CreateTaskFn` validates; `deploy_staging` resolves to a soft-deny rule in the blueprint snapshot — 202 accepted. At 9:01 AM a platform engineer deploys an updated blueprint that removes the `deploy_staging` rule (perhaps it was consolidated under a broader `deploy_any` rule). At 9:03 AM the container spawns and `PolicyEngine.__init__` loads the NEW blueprint. The allowlist seeding step tries to resolve `rule:deploy_staging` → no matching rule_id → task fails at HYDRATING with reason `"initial_approvals drift: rule 'deploy_staging' missing from current blueprint"`. The user sees a clear failure and can resubmit with the new rule name. Without this drift re-validation, the task would silently run without the `deploy_staging` pre-approval — gating on what the user thought was already allowed, which is worse than failing: the user believes their policy was applied when it wasn't.
+§4 (steps 4 and 6) and §7.3 still describe both checks and a shared policy-parsing library: they describe the design.
 
 ### 5.5 Gotchas for policy authors
 
@@ -575,7 +572,7 @@ Runtime enforcement is still the authoritative layer. Submit-time validation is 
 
 **Hard-deny rules shouldn't have `@approval_timeout_s`.** It has no effect. Engine logs WARN but doesn't reject (backward compatibility if someone moves a rule between tiers).
 
-**The default ruleset is shared across all tasks.** Per-task overrides live in the Blueprint and are isolated to tasks on that repo. The engine never allows a task to loosen the default hard-deny set via Blueprint — only add to it. The `disable:` list may remove built-in soft-deny rules but may NOT remove built-in hard-deny rules.
+**The default ruleset is shared across all tasks.** Per-task overrides live in the Blueprint and are isolated to tasks on that repo. The engine never allows a task to loosen the default hard-deny set via Blueprint — only add to it. The design's `disable:` list, which is not built (§5.1), may remove built-in soft-deny rules but may NOT remove built-in hard-deny rules.
 
 **`@approval_timeout_s` values below 30 are rejected at load.** There is no way to configure unusably-short approval windows.
 
@@ -644,13 +641,18 @@ def evaluate_tool_use(self, tool_name: str, tool_input: dict) -> PolicyDecision:
     soft = self._eval_tier(self._soft_policies, tool_name, tool_input, base_context)
     if soft.decision == "deny":
         # Rule-scope allowlist check happens AFTER soft-deny eval (rule_ids
-        # aren't known until Cedar tells us which policies matched)
-        if any(rid in self._allowlist._rule_ids for rid in soft.rule_ids):
+        # aren't known until Cedar tells us which policies matched). A rule
+        # scope approves its own rule: the call passes when every matching
+        # rule is approved.
+        approved = self._allowlist._rule_ids
+        if all(rid in approved for rid in soft.rule_ids):
             return PolicyDecision(outcome=Outcome.ALLOW,
                                   reason=f"Allowlist rule: {soft.rule_ids}",
                                   duration_ms=_elapsed(start))
 
-        annotations = self._merge_annotations(soft.rule_ids)
+        # The request names the matching rules that are not approved yet.
+        annotations = self._merge_annotations(
+            [rid for rid in soft.rule_ids if rid not in approved])
         return PolicyDecision(
             outcome=Outcome.REQUIRE_APPROVAL,
             reason=f"Soft-deny: {', '.join(annotations['rule_ids'])}",
@@ -665,13 +667,15 @@ def evaluate_tool_use(self, tool_name: str, tool_input: dict) -> PolicyDecision:
                           duration_ms=_elapsed(start))
 ```
 
+`_eval_tier` stands for every Cedar evaluation that applies to the call (`_eval_for_tool` in `agent/src/policy.py`): `invoke_tool` on the tool, and for a NotebookEdit a second time on `Edit`; `write_file` with the path of a Write, an Edit or a NotebookEdit; `execute_bash` with the command of a Bash call. A deny of one evaluation does not end the others: the tier's rule ids are those of every evaluation that denied.
+
 The recent-decision cache is a simple `dict[(tool_name, input_sha), (decision, reason, inserted_at)]` with a 60-second sliding window. Entries are added by the PreToolUse hook whenever an approval resolves to DENIED or TIMED_OUT — not on APPROVED (we don't want to accidentally auto-deny a tool call the user just approved). Cache is in-process, **lost on container restart** — a re-gating of the same recently-denied action is possible if the container restarts mid-task. See §12.8 and finding #3 scenario below.
 
 **Scenario (finding #3):** A developer submits `--task "ship the hotfix to main"` and the agent runs `Bash: git push --force origin main`. The soft-deny rule `force_push_main` fires; the user clicks deny with reason "open a PR instead of force-pushing main". The agent's recent-decision cache now holds `(Bash, sha256("git push --force origin main"))` for 60 seconds. The agent tries the same command on its next turn (cached → auto-deny, no new approval request — this is the point). Now imagine a container restart at this moment (AWS spot interruption, OOM-kill, manual redeploy). The new container's `PolicyEngine` has an empty cache. The agent tries the same command again. The soft-deny fires again. The user gets the same prompt they denied 30 seconds ago. This is annoying but bounded: the persistent per-task `approvalGateCap` (decision #13, default 50) means even with worst-case restart + retry amplification, the user sees at most `approvalGateCap` prompts before the task is force-failed. We accept this as a threat-model caveat rather than persisting the cache to DDB because (a) container restarts are rare, (b) DDB persistence would add latency to every denied call's write path, and (c) the persistent gate cap provides the terminal safety regardless of cache state. An operator monitoring the `approval_cap_exceeded` dashboard widget will see anomalous retry patterns if they become systemic. A persistent decision cache is noted in §17 as future work, gated on actual restart telemetry justifying the complexity.
 
 ### 6.3 Annotation merging
 
-When multiple soft-deny rules match a single tool call:
+When several soft-deny rules gate a single tool call (the matching rules that no `rule:` scope has approved):
 
 ```python
 def _merge_annotations(self, policy_ids: list[str]) -> dict:
@@ -713,7 +717,7 @@ class ApprovalAllowlist:
         self._tool_groups: set[str] = set()         # file_write → {Write, Edit}
         self._rule_ids: set[str] = set()
         self._bash_patterns: list[str] = []         # glob patterns
-        self._write_path_patterns: list[str] = []   # glob patterns, for Write/Edit file_path
+        self._write_path_patterns: list[str] = []   # glob patterns, for the path of a Write, an Edit or a NotebookEdit
 
         for scope in initial_scopes:
             self.add(scope)
@@ -756,8 +760,9 @@ class ApprovalAllowlist:
             # superset rather than restrict — users will want [0-9] et al.
             if any(fnmatch(cmd, pat) for pat in self._bash_patterns):
                 return True
-        if tool_name in ("Write", "Edit"):
-            path = tool_input.get("file_path", "")
+        if tool_name in ("Write", "Edit", "NotebookEdit"):
+            # Write and Edit name the file in file_path, NotebookEdit in notebook_path.
+            path = tool_input.get("notebook_path" if tool_name == "NotebookEdit" else "file_path", "")
             if any(fnmatch(path, pat) for pat in self._write_path_patterns):
                 return True
         # rule_ids matched after soft-deny eval — see evaluate_tool_use
@@ -1080,6 +1085,8 @@ New field reference:
 5. `approval_timeout_s` within `[30, min(3600, maxLifetime - 300)]` — cap at 1 hour OR (maxLifetime - 5min), whichever is smaller. Prevents multi-hour slot-exhaustion attacks and keeps approval windows within the TTL budget.
 6. Combined `hard + soft + disable + custom` Cedar text size ≤ 64 KB (§12.4); reject on overflow.
 
+The `rule:X` check, the `all_session` cap and item 6 are designed and not built (§5.4, §7.5 and the note at the top of §15).
+
 ### 7.4 Degenerate-pattern detection
 
 A pattern is considered degenerate if:
@@ -1093,46 +1100,24 @@ Submit-time pattern validation uses Python-compatible `fnmatch` semantics. The r
 
 ### 7.5 `maxPreApprovalScope` ordering
 
+> **Designed and not built.** No setting of a repository limits pre-approval: task creation accepts the same scopes for every repository. A `tool_type:` or `tool_group:` scope approves every later gate of the tools it names.
+
 Blueprint's `maxPreApprovalScope` is a partial order:
 
 ```
 this_call  <  { tool_type_session, tool_group, bash_pattern, write_path, rule }  <  all_session
 ```
 
-If `maxPreApprovalScope: "tool_type_session"`, `all_session` is rejected. All other scopes pass. Setting it to `"this_call"` (meaningless) is rejected at blueprint load. Blueprint absence defaults to unbounded (except `all_session` requires explicit `--yes` on CLI).
+If `maxPreApprovalScope: "tool_type_session"`, `all_session` is rejected. All other scopes pass. Setting it to `"this_call"` (meaningless) is rejected at blueprint load. Blueprint absence defaults to unbounded (the design's confirmation of `all_session` at submit is §8.4).
 
 ### 7.6 `GET /v1/repos/{repo_id}/policies`
 
-New read-only endpoint for rule discovery and `bgagent policies list`:
+**Removed** ([ADR-028](/sample-autonomous-cloud-coding-agents/decisions/adr-028-one-cedar-engine)), together with `bgagent policies`. No route lists a repository's rules. The route itself stays for now, as a stub that answers `410 ENDPOINT_REMOVED` ([API contract](/sample-autonomous-cloud-coding-agents/architecture/api-contract#get-repo-policies)).
 
-**Response** (200):
-```json
-{
-  "repo_id": "my-org/my-app",
-  "policies": {
-    "hard": [
-      {"rule_id": "rm_slash", "category": "destructive",
-       "summary": "Reject rm -rf / and similar"},
-      ...
-    ],
-    "soft": [
-      {"rule_id": "force_push_any", "severity": "medium",
-       "category": "destructive", "approval_timeout_s": 300,
-       "summary": "Force push to any branch"},
-      {"rule_id": "write_env_files", "severity": "high",
-       "category": "filesystem", "approval_timeout_s": 600,
-       "summary": "Write to *.env files"},
-      ...
-    ]
-  }
-}
-```
+Where rule ids are found:
 
-Loaded by the Lambda on demand from the target repo's blueprint + built-in policies. `summary` is a human-readable annotation `@summary("...")` if present, else falls back to the first line of the `when` clause rendered as text.
-
-Rate-limited 30/min/user; cached 5min per repo in-Lambda.
-
-**Onboarding gate (symmetric with `POST /v1/tasks`).** If the target repo is not onboarded in `RepoTable`, this endpoint returns **422 `REPO_NOT_ONBOARDED`** — the same response `POST /v1/tasks` would return on a task-submit attempt. The gate runs AFTER rate-limit so the 429 response doesn't leak onboarding-status via a 422-vs-200 timing oracle. Rationale: a user who discovers rules for a repo they can't actually submit tasks against has received misleading information; the 422 tells them the real blocker (onboard the repo first) rather than listing policies that will never fire. Decision documented and added 2026-05-11 as part of the E2E deploy-readiness hotfix.
+- **Built-in rules:** the table [Rule ids](/sample-autonomous-cloud-coding-agents/using/approval-gates-cedar-hitl#rule-ids) in the user guide.
+- **Any rule, a repository's own included:** every approval request names the rules that gated the call. They are the `matching_rule_ids` of `GET /v1/pending` (§7.7), and `bgagent pending` prints them.
 
 ### 7.7 `GET /v1/pending` — list pending approvals across user's active tasks
 
@@ -1151,6 +1136,7 @@ Returns the caller's approvals with `status=PENDING` whose window (`created_at +
       "tool_input_preview": "git push --force origin feature-x",
       "severity": "medium",
       "reason": "Cedar soft-deny: force_push_any",
+      "matching_rule_ids": ["force_push_any"],
       "created_at": "2026-04-23T14:00:00Z",
       "timeout_s": 300,
       "expires_at": "2026-04-23T14:05:00Z"
@@ -1179,10 +1165,6 @@ bgagent deny <task_id> <request_id> [--reason "..."|--reason-file <path>] [--out
 
 # List all pending approvals across the user's active tasks (solves request-id lookup)
 bgagent pending [--output text|json]
-
-# Discover policies for a repo (solves rule-id lookup)
-bgagent policies list --repo <repo_id> [--tier hard|soft] [--output text|json]
-bgagent policies show --repo <repo_id> --rule <rule_id> [--output text|json]
 ```
 
 ### 8.2 Extended `submit` / `run` flags
@@ -1198,8 +1180,8 @@ bgagent submit \
   --pre-approve rule:safe_file_read \
   --pre-approve-file ./approvals.yaml
 
-# Shorthand for no approval gates (requires --yes):
-bgagent submit --task "..." --pre-approve all_session --yes
+# Shorthand for no approval gates:
+bgagent submit --task "..." --pre-approve all_session
 ```
 
 `--pre-approve-file` reads a YAML/JSON array of scope strings — supports the 20-entry cap without command-line bloat.
@@ -1224,7 +1206,9 @@ No interactive prompts in `bgagent run` streaming — the user runs `bgagent app
 
 ### 8.4 Safety UX
 
-When `--pre-approve all_session` is passed without `--yes`:
+> **Not built at submit.** `bgagent submit` accepts `--pre-approve all_session` without a confirmation and has no `--yes` option; the prompt below is the design. `bgagent approve --scope all_session` is refused without `--yes`.
+
+The design, when `--pre-approve all_session` is passed without `--yes`:
 
 ```bash
 $ bgagent submit --task "apply terraform plan" --pre-approve all_session
@@ -1401,7 +1385,7 @@ Attributes:
 | `task_id` | S | Yes | PK; ULID matching TaskTable |
 | `request_id` | S | Yes | SK; ULID minted by agent |
 | `tool_name` | S | Yes | "Bash", "Write", etc. |
-| `tool_input_preview` | S | Yes | First 256 chars of serialized tool input, ANSI/control-stripped |
+| `tool_input_preview` | S | Yes | First 256 chars of the serialized tool input after the agent's secret scanner (what the scanner takes for a credential shows as a marker such as `[REDACTED-AWS_KEY]`), ANSI/control-stripped |
 | `tool_input_sha256` | S | Yes | Full-input hash for audit + recent-decision cache |
 | `reason` | S | Yes | Cedar matching rule description |
 | `severity` | S | Yes | "low" \| "medium" \| "high" |
@@ -1624,7 +1608,7 @@ These alarms transition to `ALARM` state in CloudWatch and appear in the console
 - **Agent container ↔ TaskApprovalsTable**: IAM role on the runtime has `GetItem` / `PutItem` / conditional `UpdateItem` on the table. Agent writes pending, reads decisions, writes TIMED_OUT on internal timeout.
 - **User CLI ↔ API Gateway**: Cognito JWT (same authorizer as `/tasks/*`). Cognito `sub` is the canonical caller identity, used **verbatim** in DDB `ConditionExpression` (§7.1, finding #6).
 - **ApproveTaskFn/DenyTaskFn ↔ TaskApprovalsTable + TaskTable**: Lambda IAM policy allows `UpdateItem` on both tables under `TransactWriteItems`. Authorization is in the ConditionExpression (ownership AND state), not in a separate IAM boundary.
-- **Blueprint origin**: blueprints are CDK-deployed constructs (see `cdk/src/constructs/blueprint.ts`). Platform operators deploy them. Users cannot upload arbitrary blueprint.yaml from the target repo. This property is load-bearing for the security model — if blueprint origin ever becomes user-uploaded, the blueprint-injection section (§12.4) must be re-evaluated. The 64 KB text cap (§5.1, finding #12) and `disable:` hard-deny rejection (finding #9) are applied regardless of origin as defense in depth.
+- **Blueprint origin**: blueprint Cedar policies are written by platform operators, through a deploy (the `Blueprint` construct, see `cdk/src/constructs/blueprint.ts`) or with operator credentials (`bgagent repo onboard`). Users cannot upload arbitrary blueprint.yaml from the target repo. This property is load-bearing for the security model — if blueprint origin ever becomes user-uploaded, the blueprint-injection section (§12.4) must be re-evaluated. The 64 KB text cap (§5.1, finding #12) is applied at task start regardless of origin as defense in depth.
 - **Slack → ApproveTaskFn**: mediated by the fan-out Lambda + `SlackUserMappingTable` (§11.2). Slack admin cannot forge mappings; Slack approvals capped at `severity: low|medium` (finding #4).
 
 ### 12.2 Ownership encoded in ConditionExpression
@@ -1664,22 +1648,22 @@ Authorization + approvals-state + task-state transition all atomic. A compromise
 
 ### 12.4 Blueprint content safety
 
-The blueprint trust model (§12.1) means blueprint Cedar policies are trusted by construction. Nonetheless the engine enforces, at ALL origin sources (CDK-deployed today; potentially user-uploadable in future):
+The blueprint trust model (§12.1) means blueprint Cedar policies are trusted by construction. Nonetheless the engine enforces, at ALL origin sources (written by platform operators today: through a deploy, with operator credentials, or as a policy module of the agent registry that the repository's record pins; potentially user-uploadable in future):
 
 - Cedar syntax validation at load → fail-on-error
 - Duplicate `@rule_id` → fail-on-error
 - `@tier` mismatch with physical file/section → fail-on-error
 - `@approval_timeout_s < 30` → fail-on-error
 - Missing `@rule_id` on soft-deny rule → fail-on-error
-- `disable:` entry naming a built-in hard-deny rule_id → fail-on-error (finding #9)
 - Combined `cedar_policies` text > **64 KB** → fail-on-error (finding #12)
-- Per-`is_authorized` call timeout: 100 ms (protects against pathological backtracking Cedar expressions)
+
+Designed and not built: the rejection of a `disable:` entry that names a built-in hard-deny rule (finding #9; there is no `disable:` directive), and a 100 ms timeout on each `is_authorized` call.
 
 The 64 KB cap is enforced today regardless of blueprint origin. If the blueprint model ever changes to user-uploadable, additional safeguards needed: per-blueprint policy count cap (50 rules), per-user rate limit on blueprint submission, sandboxed Cedar evaluation memory caps.
 
 ### 12.5 `all_session` does not override hard-deny
 
-Hard-deny is evaluated FIRST, before the allowlist fast-path (§6.2). No `initial_approvals` scope can bypass it. No blueprint `disable:` directive can remove a built-in hard-deny rule (§5.1). `CreateTaskFn` rejects `rule:<hard_deny_rule_id>` at submit. These guarantees are invariant across `all_session`, `tool_type:`, `rule:`, and every other scope type.
+Hard-deny is evaluated FIRST, before the allowlist fast-path (§6.2), so no `initial_approvals` scope reaches past it. There is no blueprint `disable:` directive: the engine loads every built-in rule for every task (§5.1). `CreateTaskFn` does not refuse `rule:<hard_deny_rule_id>` at submit, and such a scope changes nothing: the engine consults rule scopes only for a call that the soft tier has gated. This holds for `all_session`, `tool_type:`, `rule:`, and every other scope type.
 
 ### 12.6 Denial reason sanitization in the Lambda
 
@@ -1757,6 +1741,10 @@ Tracked as IMPL-22. Without these telemetry-driven re-evaluations, 50 will ossif
 
 Cognito JWT with signature + expiry validation on API Gateway. Approval row conditional-update prevents replay from mutating state. Slack button replays similarly mediated by `SlackUserMappingTable` (§11.2) + Slack's own request signing.
 
+### 12.11 Scope of the file rules
+
+The file rules, those on the action `write_file`, judge the calls of the file tools: Write, Edit and NotebookEdit (a NotebookEdit by its `notebook_path`).
+
 ---
 
 ## 13. Failure modes + fail-closed posture
@@ -1777,7 +1765,7 @@ ApproveTaskFn sees JWT whose `sub` doesn't match row's `user_id`: atomic `Transa
 
 ### 13.4 Cedar engine crash mid-evaluation
 
-`evaluate_tool_use` catches all exceptions from `cedarpy.is_authorized` and returns `Outcome.DENY` with reason `"fail-closed: <exception_type>"`. Matches existing behavior. Agent-side (cedarpy) and Lambda-side (cedar-wasm) crashes are mutually independent — a crash in one is not a signal the other has the same bug, but CI parity tests (§15.6, decision #23) ensure the two engines produce the same decisions on the same inputs before deploy.
+`evaluate_tool_use` catches all exceptions from `cedarpy.is_authorized` and returns `Outcome.DENY` with reason `"fail-closed: <exception_type>"`. Matches existing behavior.
 
 ### 13.5 Multiple matching rules with conflicting annotations
 
@@ -1809,17 +1797,19 @@ Hook emits `approval_resume_failed` and returns DENY. Task is already in its new
 
 ### 13.10 `initial_approvals` drift at container start
 
+**Not implemented.** Nothing compares a `rule:<id>` scope with the repository's rules, at submit or at container start (§5.4): a scope that names no loaded rule matches nothing, and the task starts. The rest of this section describes the design.
+
 `CreateTaskFn` validates `rule:<id>` scopes against the blueprint at submit time (§5.4). If the blueprint changes between submit and container spawn, the allowlist seeding in `PolicyEngine.__init__` (§4 step 6) re-validates each `initial_approvals` entry. Drift failure mode:
 
 - If a `rule:<id>` no longer resolves to a valid soft-deny rule → task fails at HYDRATING with reason `"initial_approvals drift: rule '<id>' missing"`. User sees clear failure and can resubmit with updated scopes.
 - If a `tool_type:X` or `tool_group:X` references a type that's been removed from the tool catalog → same failure.
 - `bash_pattern:`/`write_path:`/`all_session` scopes have no schema drift; they pass unconditionally.
 
-This is preferred over a silent WARN-skip because silently dropping a pre-approval means the user expects a gate to not fire and it does, which is UX-confusing and violates the principle of least surprise. See finding #11 scenario (§5.4). Drift is tracked in telemetry (new milestone `initial_approvals_drift` emitted on the failure).
+This is preferred over a silent WARN-skip because silently dropping a pre-approval means the user expects a gate to not fire and it does, which is UX-confusing and violates the principle of least surprise. Drift is tracked in telemetry (new milestone `initial_approvals_drift` emitted on the failure).
 
 ### 13.11 Cross-engine policy disagreement (cedarpy vs cedar-wasm)
 
-Addressed by the parity contract (decision #23, §15.6). Golden-file CI test runs every build; divergence fails the build before deploy. Runtime divergence would manifest as `CreateTaskFn` accepting `rule:X` that the agent's engine doesn't recognize (same class as §13.10), or vice versa — both paths fail HYDRATING with a clear drift message.
+No longer applies. The agent's `cedarpy` is the only Cedar engine ([ADR-028](/sample-autonomous-cloud-coding-agents/decisions/adr-028-one-cedar-engine)), so there is no second engine that could disagree with it.
 
 ### 13.12 VM-throttle + late-approval race
 
@@ -1888,7 +1878,7 @@ A blocker does **not** introduce a new task status. Blockers surface as events d
 | `missing_secret` | a required secret was never wired into the blueprint | no | report the exact secret name; never acquire |
 | `egress_denied` | a connection to a non-allowlisted host was blocked | no | report the exact host to allowlist; never widen egress |
 | `dependency_unreachable` | transient failure reaching a dependency/registry | yes | bounded retry with backoff, then report |
-| `policy_fail_closed` | Cedar engine error/unavailable (NOT an intentional hard-deny — see §13.4, §13.15) | no | report; distinct from hard-deny |
+| `policy_fail_closed` | Cedar engine error (NOT an intentional hard-deny — see §13.4, §13.15) | no | report; distinct from hard-deny |
 | `auth_failure` | credential present but rejected | no | report; no self-heal (reserved — no v1 detection site) |
 | `unknown_environmental` | environmental fault not otherwise classified | no | report best-effort detail (fallback only) |
 
@@ -1951,10 +1941,10 @@ Agent adapts, proposes `Bash: psql -c "DELETE FROM test_users; VACUUM test_users
 ```bash
 $ bgagent submit --repo my-org/infra \
     --task "apply approved terraform plan for staging-v2" \
-    --pre-approve all_session --yes
+    --pre-approve all_session
 ```
 
-Blueprint on `my-org/infra` allows `maxPreApprovalScope: "all_session"`. Task runs fully autonomously. Zero approval gates. Hard-deny still enforces.
+Blueprint on `my-org/infra` allows `maxPreApprovalScope: "all_session"` (a setting of the design, not built: §7.5). Task runs fully autonomously. Zero approval gates. Hard-deny still enforces.
 
 Stream shows `[14:20:00]  ★ pre_approvals_loaded: count=1 scopes=[all_session]` at startup so operators see the starting posture.
 
@@ -2022,7 +2012,7 @@ $ bgagent submit --repo my-org/new-feature \
 # Phase 3 — full implementation
 $ bgagent submit --repo my-org/new-feature \
     --task "implement the auth module per approved design + docs" \
-    --pre-approve all_session --yes
+    --pre-approve all_session
 ```
 
 Each phase has explicit scope. Matches real-world review workflows. Visible in audit via `pre_approvals_loaded` event.
@@ -2096,7 +2086,7 @@ Bob sees both the pre-submit warning (`approval_timeout_capped_at_submit`) and t
 **Known trade-off: off-hours failure.** Because timeouts are fail-closed (decision #6), a task running overnight with pending approvals will fail if no approver responds in time. This is deliberate — auto-approve on timeout would make "wait the reviewer out" the attacker's winning strategy; see decision #6 and §13.15 fail-closed summary.
 
 **For overnight / unattended runs, choose one of:**
-- `--pre-approve all_session --yes` to bypass gates entirely for that task (accept the broader trust grant; see §7.3).
+- `--pre-approve all_session` to bypass gates entirely for that task (accept the broader trust grant; see §7.3).
 - Configure escalation on the `approval_requested` event via the notification plane (see `docs/design/INTERACTIVE_AGENTS.md` for channel configuration). Route to whoever is on-call; escalation schedule is the tenant's responsibility, not the timeout engine's.
 - Schedule the task during business hours.
 
@@ -2110,7 +2100,18 @@ See §17.18 for the off-hours escalation future-work primitive, and §13.14 for 
 
 ## 15. Implementation plan
 
-> **Status note (post-implementation):** The v1 core described below is **shipped on `main`** — the 3-outcome engine, hard/soft default policy sets, the approval/deny/pending/policies Lambdas and their API routes, and the cross-engine parity contract all exist and are tested. The task list and scenarios in this section are retained as the historical design-and-build record; treat them as descriptive of what was built rather than as outstanding work. Items still explicitly deferred are tracked in §15.1 ("Future work — polish") and §17 (e.g. CLI inline streaming prompt, `approve --defer` / allowlist revocation, the additional CloudWatch alarms of §11.5, persistent recent-decision cache, persistent per-minute rate limit).
+> **Status note (post-implementation):** The v1 core described below is **shipped on `main`** — the 3-outcome engine, hard/soft default policy sets, and the approval/deny/pending Lambdas and their API routes exist and are tested. The rule listing (its Lambda and CLI command; its route answers `410` from a stub for now), the Lambda-side Cedar engine, its layer and the cross-engine parity contract were built too and removed later ([ADR-028](/sample-autonomous-cloud-coding-agents/decisions/adr-028-one-cedar-engine)); the rows and bullets below that name them stay as the record of that work. The task list and scenarios in this section are retained as the historical design-and-build record: the rows describe the design, and the list under this note names controls of the design that are not built. Items still explicitly deferred are tracked in §15.1 ("Future work — polish") and §17 (e.g. CLI inline streaming prompt, `approve --defer` / allowlist revocation, the additional CloudWatch alarms of §11.5, persistent recent-decision cache, persistent per-minute rate limit).
+
+**Designed and not built.** Wherever this document describes one of these controls, in this section or another, it describes the design:
+
+- **The `disable:` list of a Blueprint, and its check.** There is no `disable:` directive: the engine loads every built-in rule for every task (§5.1).
+- **Both checks of a `rule:` scope against the repository's rules:** at submit, with the refusal of a hard rule's id, and at container start (§5.4, §13.10). Task creation checks the syntax of a scope.
+- **`maxPreApprovalScope`** (§7.5). Task creation accepts the same scopes for every repository.
+- **The confirmation of `bgagent submit --pre-approve all_session`** (§8.4). `submit` asks nothing and has no `--yes` option.
+- **The cap on rule text at submit.** The engine applies the 64 KB cap when a task starts, the CLI to the rule files it stores, and the registry to a policy module at publish. Task creation and the `Blueprint` construct apply none.
+- **The 100 ms limit on one authorisation** (§12.4).
+- **The fan-out's cap of ten approval messages a user a minute** (§11.2, §12.9). The fan-out handles at most 20 events of one task in one stream batch.
+- **Approval and denial from Slack, with its cap on severity** (§11.2, §12.1; Slack approvals: [#112](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/112)). A request is decided through the REST API: `bgagent approve`, `bgagent deny` and the operator console.
 
 ### 15.1 Milestone structure
 
@@ -2170,7 +2171,7 @@ See §17.18 for the off-hours escalation future-work primitive, and §13.14 for 
 | 31 | cli | `src/commands/deny.ts` (new) | + `--reason-file` support. |
 | 32 | cli | `src/commands/pending.ts` (new) | `bgagent pending` listing across active tasks (uses `GET /v1/pending` endpoint). |
 | 33 | cli | `src/commands/policies.ts` (new) | `bgagent policies list` + `policies show`. |
-| 34 | cli | `src/commands/submit.ts` + `run.ts` | --approval-timeout, --pre-approve (repeatable), --pre-approve-file, all_session confirmation with --yes bypass. Emit WARN on uppercase-in-glob `write_path:` scopes (finding #15). |
+| 34 | cli | `src/commands/submit.ts` + `run.ts` | --approval-timeout, --pre-approve (repeatable), --pre-approve-file, all_session confirmation with --yes bypass (the confirmation is not built: `submit` asks nothing and has no `--yes`). Emit WARN on uppercase-in-glob `write_path:` scopes (finding #15). |
 | 35 | cli | `src/api-client.ts` | approveTask, denyTask, listPending, listPolicies, extended createTask. |
 | 36 | cli | `src/types.ts` | Mirror CDK types. Scope union + validator. |
 | 37 | cdk | `test/handlers/approve-task.test.ts` (new) | Happy path, race, cross-table transaction (ownership + task-state), scope validation, 409/404 distinction, cancel-during-approve race (finding #7). |
@@ -2239,7 +2240,7 @@ Built-in policies shipped with the agent:
 - `write_env_files` — `like "*.env"` — high, 600s
 - `write_credentials` — `like "*credentials*"` — high, 300s
 
-Users who want fully autonomous execution (no approval gates) pass `--pre-approve all_session --yes` at submit. Repos that want additional gates add them via `Blueprint.security.cedarPolicies.soft`. Repos that want a different policy set can override specific built-in **soft-deny** rules by `@rule_id` via the blueprint's `security.cedarPolicies.disable` list. The `disable:` mechanism is restricted: it may NOT include any built-in hard-deny rule_id, and the blueprint loader rejects such configurations at task start.
+Users who want fully autonomous execution (no approval gates) pass `--pre-approve all_session` at submit. Repos that want additional gates add them via `Blueprint.security.cedarPolicies.soft`. Repos that want a different policy set can override specific built-in **soft-deny** rules by `@rule_id` via the blueprint's `security.cedarPolicies.disable` list (designed and not built: see the note at the top of §15). The `disable:` mechanism is restricted: it may NOT include any built-in hard-deny rule_id, and the blueprint loader rejects such configurations at task start.
 
 Rollout steps:
 
@@ -2279,131 +2280,16 @@ Rollout steps:
 
 ### 15.6 Shared Cedar parsing — cross-engine parity contract
 
-The agent runtime uses Python [`cedarpy@4.12.2`](https://pypi.org/project/cedarpy/); the Lambda side (`CreateTaskFn`, `ApproveTaskFn`, `DenyTaskFn`, `GetPoliciesFn`) uses [`@cedar-policy/cedar-wasm@4.12.0`](https://www.npmjs.com/package/@cedar-policy/cedar-wasm) — AWS's official WASM-compiled Cedar engine. Same Rust core, two bindings. Because these engines evolve independently, we ship a **parity contract** (decision #23, finding #1) to catch drift before deploy.
+**Withdrawn** ([ADR-028](/sample-autonomous-cloud-coding-agents/decisions/adr-028-one-cedar-engine)). The contract compared the decisions of two Cedar engines: `cedarpy` in the agent, and `@cedar-policy/cedar-wasm` in a Lambda layer. The Lambda side never decided a request; its one user was the rule listing (§7.6). The listing, the Lambda-side parser with its layer and dependency, the TypeScript copy of the built-in rules and the fixtures in `contracts/cedar-parity/` were removed.
 
-**Version pinning.** Both engines are pinned exactly (not `^` or `~`) in the monorepo's canonical manifest files. The two bindings are deliberately on **different version lines** — they are NOT required to be equal. `cedarpy` and `cedar-wasm` follow independent release cadences over the shared Cedar Rust core, and the currently-shipped pins (`cedarpy==4.12.2` ↔ `@cedar-policy/cedar-wasm==4.12.0`, both on the Cedar 4.12.0 core) are a tested-compatible pair: the parity fixtures in `contracts/cedar-parity/` are what certify that this specific pair produces identical `(decision, matching_rule_ids)` on every fixture. The rule is "move together and re-verify parity when you bump either side," not "keep the version strings equal."
-- `agent/pyproject.toml`: `cedarpy==4.12.2`
-- `cdk/package.json`: `"@cedar-policy/cedar-wasm": "4.12.0"`
-- `mise.toml` documents the pinned versions in a comment for operator visibility
-- `contracts/cedar-parity/engines/versions.json` names the pair the fixtures were verified against. `cdk/test/constructs/cedar-wasm-layer.test.ts` (part of `mise //cdk:test`, so of the build) fails unless `cdk/package.json`, `cdk/layers/cedar-wasm/package.json` and `agent/pyproject.toml` each pin exactly that version, so an engine bump is always an edit to that file as well
+What holds now:
 
-**Lambda layer packaging** (finding #5). The cedar-wasm package is 4.1 MB unzipped. Shipping it in the deployment bundle of each of the 4 policy Lambdas would consume ~16 MB of unzipped bundle size — manageable on its own but leaves little room for AWS SDK + other deps as the codebase grows, and threatens the Lambda 250 MB unzipped limit under realistic growth. Solution: package cedar-wasm as a **Lambda layer** (`cedar-wasm-layer.ts`, task #10 in §15.2), attached to each policy Lambda. This reduces each Lambda's deployment bundle to just the handler code + thin wrapper around the layer import. Policy Lambdas are configured with ≥ 512 MB memory to accommodate WASM module instantiation under concurrent invocation (measured under 100-concurrent bursts in §15.3 Lambda memory tests).
-
-**Golden-file parity test.** A shared fixture dir (`contracts/cedar-parity/`) contains JSON files of the form. The `contracts/` location follows the precedent set by `contracts/memory-hash-vectors.json` — a neutral directory that neither `agent/` nor `cdk/` owns, so both test suites reach into it symmetrically. The sibling `README.md` under `contracts/cedar-parity/` documents the fixture shape and update workflow.
-
-```json
-{
-  "name": "multi-match-force-push-main",
-  "policies": "@tier(\"soft\") @rule_id(\"force_push_any\") ...\n@tier(\"soft\") @rule_id(\"force_push_main\") ...",
-  "input": {
-    "principal": {"type": "Agent", "id": "a"},
-    "action": {"type": "Agent::Action", "id": "execute_bash"},
-    "resource": {"type": "Agent::Sentinel", "id": "sentinel"},
-    "context": {"command": "git push --force origin main"}
-  },
-  "expected": {
-    "decision": "Deny",
-    "matching_rule_ids": ["force_push_any", "force_push_main"]
-  }
-}
-```
-
-Both `tests/test_cedar_parity.py` (agent side, uses `cedarpy`) and `cdk/test/handlers/shared/cedar-parity.test.ts` (Lambda side, uses `cedar-wasm`) load each fixture, run their respective engine, and assert the decision + sorted rule_ids match `expected`. Any divergence fails the build BEFORE deployment. This catches:
-- Syntax that one engine accepts but the other rejects (e.g. a new Cedar feature in a minor release)
-- Annotation parsing differences
-- Multi-match diagnostics divergence (does `diagnostics.reasons` contain policy IDs or rule IDs? both must agree)
-- Any bug fix in one engine that hasn't landed in the other
-
-```mermaid
-flowchart LR
-    F[(Golden-file fixtures<br/>contracts/cedar-parity/*.json)]
-    F --> PY[agent: test_cedar_parity.py<br/>→ cedarpy.is_authorized]
-    F --> TS[cdk: cedar-parity.test.ts<br/>→ cedar-wasm isAuthorized]
-    PY --> PYR[decision + rule_ids]
-    TS --> TSR[decision + rule_ids]
-    PYR --> EQ{Assert equal<br/>byte-for-byte<br/>sorted rule_ids}
-    TSR --> EQ
-    EQ -->|match| OK[CI green<br/>deploy unblocked]
-    EQ -->|mismatch| FAIL[CI red<br/>build fails<br/>before deploy]
-    FAIL -.remediation.-> R1[pin one engine<br/>back or forward]
-    FAIL -.or.-> R2[refresh fixture<br/>if intentional change]
-    FAIL -.or.-> R3[file upstream bug<br/>against diverging engine]
-```
-
-When policy authors upgrade either engine, the parity fixture must be re-generated (a small helper script dumps decisions from both engines; the human confirms the change is intentional).
-
-**What the parity fixtures do not cover.** Each fixture carries its own policy text, so the parity tests compare the two engines and do not exercise the rules shipped in `agent/policies/`. Those are pinned by `agent/tests/test_policy_builtin_rules.py`: for each built-in rule its tier, the calls it must catch (each evaluated for every task type) and one similar call it must leave alone. Removing a rule, moving it to the softer tier, limiting it to some task types or narrowing one of its patterns fails that test.
-
-**Scenario (finding #1, illustrative):** This example uses hypothetical versions (e.g. cedarpy `4.10.1` → `4.11.0`) to show the *class* of bug the parity contract catches; it does not describe the real shipped pins (`cedarpy==4.12.2` ↔ `cedar-wasm==4.12.0`, documented above). The point is that closeness of version strings — even within the same minor line — is no guarantee of behavioral parity, which is exactly why the golden fixtures, not the version numbers, are the source of truth. A platform engineer bumps cedarpy by hand from 4.10.1 to 4.11.0. They notice cedar-wasm is still 4.10.0 but assume it's fine because both say "4.x". Between these versions, cedarpy added support for a new `context has` operator that cedar-wasm doesn't yet have. A new blueprint soft-deny rule uses `context has "approved_context"`. On deploy:
-- Agent-side `PolicyEngine.__init__` parses the rule successfully; engine loads normally.
-- `CreateTaskFn` on the Lambda side calls cedar-wasm `policyToJson()` — it throws: `ParseError: unknown operator 'has' at line 3`.
-- User submits a task against that repo. `CreateTaskFn` crashes mid-validation. Error message: "500 Internal Server Error" (because the Lambda didn't handle the upstream parse error gracefully).
-- Users cannot submit any task on the affected repo until someone notices.
-
-Under the parity-contract regime, the CI build of that bump runs the parity test, which loads a fixture using `context has` — the cedar-wasm side throws; the test fails; CI is red. The engineer sees the failure BEFORE deploying, pins both engines to the same minor, and files an upstream ticket to track the cedar-wasm feature gap. Users never experience the broken deploy. The parity contract caught a class of bug that unit tests can't, because unit tests test each engine in isolation. Version pinning alone would not have helped — the engineer had to notice the version mismatch manually, and humans miss things during dependency updates. The golden file is the forcing function.
-
-**Core `cedar-wasm` functions used by the design:**
-
-| Function | Purpose |
-|---|---|
-| `policySetTextToParts(text: string)` | Split a multi-policy Cedar text into an array of individual policy texts. Returns `{type: "success", policies: string[]}` or `{type: "failure", errors: [...]}` |
-| `policyToJson(text: string)` | Parse a single policy text into structured JSON. Returns `{type: "success", json: {annotations, effect, principal, action, resource, conditions}}` — annotations preserved verbatim under `json.annotations` as a `Record<string, string>` |
-| `isAuthorized({principal, action, resource, context, policies: {staticPolicies: string}, entities: []})` | Main authorization call. Entity references are `{type, id}` objects, **not** string literals. Returns `{type, response: {decision, diagnostics: {reason: string[]}}}` — `diagnostics.reason` is the list of matching policy IDs (e.g. `["policy1", "policy2"]`) for multi-match |
-
-**Minimal annotation-extraction pattern (the only thing `CreateTaskFn` needs for rule validation):**
-
-```typescript
-// cdk/src/handlers/shared/cedar-policy.ts (sketch)
-import * as cedar from '@cedar-policy/cedar-wasm/nodejs';   // from Lambda layer
-
-export interface ParsedRule {
-  ruleId: string;
-  tier: 'hard' | 'soft';
-  severity?: 'low' | 'medium' | 'high';
-  category?: string;
-  approvalTimeoutS?: number;
-}
-
-export function parseRules(policiesText: string): ParsedRule[] {
-  const splitResult = cedar.policySetTextToParts(policiesText);
-  if (splitResult.type !== 'success') {
-    throw new Error(`Cedar policy parse failed: ${JSON.stringify(splitResult.errors)}`);
-  }
-  const rules: ParsedRule[] = [];
-  for (const policyText of splitResult.policies ?? []) {
-    const jsonResult = cedar.policyToJson(policyText);
-    if (jsonResult.type !== 'success') continue;
-    const annotations = jsonResult.json.annotations ?? {};
-    const tier = annotations.tier;
-    const ruleId = annotations.rule_id;
-    if (tier !== 'hard' && tier !== 'soft') {
-      throw new Error(`Missing or invalid @tier annotation on policy (rule_id=${ruleId})`);
-    }
-    if (!ruleId) {
-      throw new Error(`Missing @rule_id annotation on ${tier}-deny policy`);
-    }
-    rules.push({
-      ruleId,
-      tier,
-      severity: annotations.severity as ParsedRule['severity'],
-      category: annotations.category,
-      approvalTimeoutS: annotations.approval_timeout_s ? parseInt(annotations.approval_timeout_s, 10) : undefined,
-    });
-  }
-  return rules;
-}
-
-export function isHardDenyRule(rules: ParsedRule[], ruleId: string): boolean {
-  return rules.some(r => r.ruleId === ruleId && r.tier === 'hard');
-}
-```
-
-**API differences from Python cedarpy to be aware of during implementation:**
-
-1. Results are always wrapped in `{type: "success" | "failure", ...}`. Always check `.type` before accessing payload.
-2. `isAuthorized` takes a single call object (not 3 positional args). Entities are `{type, id}` objects.
-3. The Lambda cold-start penalty is ~30ms for the first `require()` (WASM module instantiation). Keep the import at module scope — not inside the handler — so subsequent invocations reuse the already-instantiated module. The Lambda layer attachment (task #10 in §15.2) ensures the `.wasm` file is loaded once per container init, not per invocation.
-4. The Node binding is CJS; the Lambda bundler (esbuild) treats the `.wasm` file as an external asset handled by the layer. No custom esbuild loader needed.
+- **One engine.** `PolicyEngine` in `agent/src/policy.py`, on [`cedarpy`](https://pypi.org/project/cedarpy/), is the only code that parses, validates and evaluates Cedar. The built-in rules have one copy: `agent/policies/hard_deny.cedar` and `agent/policies/soft_deny.cedar`.
+- **One exact pin.** `agent/pyproject.toml` requires `cedarpy==4.12.2`. `test_pyproject_requires_exactly_the_pinned_cedarpy` in `agent/tests/test_cedarpy_annotations_contract.py` names that version and fails on any other requirement, a version range included. A bump is therefore a change made by hand, and its author moves the version in the test in the same change.
+- **Three suites judge a bump**, all in `agent/tests/`:
+  - `test_policy_builtin_rules.py`: for each built-in rule its tier, the calls it must catch and one similar call it must leave alone.
+  - `test_cedarpy_annotations_contract.py`: `policies_to_json_str()` returns the five annotations of §5.2 as the engine reads them.
+  - `test_policy_three_outcome.py`: the three outcomes, the checks at load and the fail-closed answers.
 
 ---
 
@@ -2472,7 +2358,7 @@ The intent here is to make 50 a **measurable** default, not a frozen one.
 
 **IMPL-28** (review 2026-05-06 timeout adversarial review, Fix 6; updated 2026-05-08 with Chunk 8 Option E architecture): Add three new CloudWatch metrics to `TaskDashboard` in namespace `ABCA/Cedar-HITL` to distinguish between the four failure modes that all surface as "timeout": `ApprovalTimeoutClipRate` (percentage, dimension: `reason`), `ApprovalTimeoutBreakdown` (histogram of `effective_timeout_s` on timed-out approvals, dimension: `rule_id`, and once more without dimensions for the widget), and `ApprovalDecisionLatency` (p50/p90/p99, dimension: `outcome ∈ {approved, denied, timed_out}`). Metrics are published by `ApprovalMetricsPublisherFn` — a dedicated Lambda consumer of `TaskEventsTable` streams that emits CloudWatch EMF on every approval milestone. `TaskEventsTable` remains the single source of truth; the publisher owns the metric schema so future dashboard iterations do not require agent redeploys. Dashboard widget layout: ClipRate + Breakdown side-by-side above DecisionLatency (full row), so operators can tell at a glance whether "timeout" is a policy problem, a sizing problem, a UX problem, or a notification problem. See §11.3.
 
-**IMPL-29** (Chunk 1 spike finding, 2026-05-07): The two Cedar engines expose matching policy IDs under asymmetrically-named fields: `cedarpy` uses `result.diagnostics.reasons` (plural list) while `cedar-wasm` uses `result.response.diagnostics.reason` (singular-named list). Both return the same data (a list of positional policy IDs). The shared policy-parsing library (Chunk 5, `cdk/src/handlers/shared/cedar-policy.ts`) and the agent engine (Chunk 2, `agent/src/policy.py`) must each normalize against their own engine's spelling; the parity fixtures under `contracts/cedar-parity/` are the authoritative test for whether the normalization stays correct across engine upgrades. Do not "fix" this asymmetry inside the engines — both names are stable upstream APIs and the normalization is cheap.
+**IMPL-29** (Chunk 1 spike finding, 2026-05-07): `cedarpy` reports the policies that matched a request in `result.diagnostics.reasons`, a list of positional policy IDs, and the engine (`agent/src/policy.py`) maps them to `@rule_id` values. `agent/tests/test_cedarpy_annotations_contract.py` fails if a `cedarpy` upgrade drops or renames that attribute. The other half of this note, the `cedar-wasm` spelling of the same field, went with the Lambda-side engine ([ADR-028](/sample-autonomous-cloud-coding-agents/decisions/adr-028-one-cedar-engine)).
 
 ---
 
@@ -2583,6 +2469,8 @@ See §15.2. Net new files: ~15. Net modified files: ~15. Total LOC estimate: ~40
 
 ## Appendix B — Review checklist (pre-merge)
 
+The checklist is the design's: the note at the top of §15 lists the controls it names that are not built.
+
 - [ ] Day-1 cedarpy spike run; annotation round-trip confirmed
 - [ ] All 5 Cedar annotations parse + recover via `policies_to_json_str()` round-trip test
 - [ ] Cross-engine parity golden-file test present in both `agent/tests/test_cedar_parity.py` AND `cdk/test/handlers/shared/cedar-parity.test.ts` (finding #1, decision #23)
@@ -2615,7 +2503,7 @@ See §15.2. Net new files: ~15. Net modified files: ~15. Total LOC estimate: ~40
 - [ ] Dashboard widgets emitting all approval-* metrics
 - [ ] `bgagent status <task_id> --allowlist` (if IMPL-13 shipped)
 - [ ] Built-in starter soft-deny set loaded (5 rules: force_push_any, force_push_main, push_to_protected_branch, write_env_files, write_credentials)
-- [ ] No feature flag — Cedar-HITL is standard functionality; `--pre-approve all_session --yes` is the opt-out
+- [ ] No feature flag — Cedar-HITL is standard functionality; `--pre-approve all_session` is the opt-out
 - [ ] Backward compat: Phase 1a/1b tests pass without modification
 - [ ] ULID length references are 26 chars throughout CLI + docs
 - [ ] **Re-read approval row on TIMED_OUT ConditionCheckFailed (IMPL-24)**: `_best_effort_update_status("TIMED_OUT")` failure path re-reads with ConsistentRead and honors APPROVED/DENIED if the user's decision beat the agent's timer; emits `approval_late_win` milestone. See §6.5 pseudocode, §13.12 VM-throttle race, §14.6 trace, §15.2 task #43.
@@ -2624,7 +2512,7 @@ See §15.2. Net new files: ~15. Net modified files: ~15. Total LOC estimate: ~40
 - [ ] **User-visible timeout milestones (IMPL-26)**: `approval_timeout_capped` (per-gate, on SSE stream), `approval_timeout_capped_at_submit` (on `POST /v1/tasks` response), `approval_ceiling_shrinking` (once per task at lifetime threshold). All carry `{requested_timeout_s, effective_timeout_s, reason}`.
 - [ ] **Runtime JWT ceiling (IMPL-27)**: no separate JWT expiry term required in v1 — container uses auto-refreshed IAM credentials (verified by grep of `agent/src/`). Ceiling stays `min(1h, maxLifetime_remaining - cleanup_margin)`. Review if container auth shape changes (see §13.13).
 - [ ] **Timeout-tuning metrics (IMPL-28)**: `ApprovalTimeoutClipRate` (dim: reason, with `unknown` surface-bucket), `ApprovalTimeoutBreakdown` (p50/p90/p99 on `TimedOutEffectiveTimeout`, dim: `rule_id` with allowlist + `other`/`none` collapse; also published without dimensions, which is what the widget reads), `ApprovalDecisionLatency` (p50/p90/p99 on `ApprovalDecisionLatencyMs`, dim: outcome) wired into `TaskDashboard`. Native CloudWatch metrics in namespace `ABCA/Cedar-HITL`, published by `ApprovalMetricsPublisherFn` (consumer #2 of `TaskEventsTable` streams). Heartbeat + skip meta-metrics for observability-of-observability. See §11.3.
-- [ ] **Off-hours trade-off documented (§14.8)**: overnight / unattended task failure modes called out explicitly; notification plane responsibility boundary stated; `--pre-approve all_session --yes` and tenant-side escalation hooks noted as the only workarounds.
+- [ ] **Off-hours trade-off documented (§14.8)**: overnight / unattended task failure modes called out explicitly; notification plane responsibility boundary stated; `--pre-approve all_session` and tenant-side escalation hooks noted as the only workarounds.
 - [ ] **Notification delivery failure does NOT pause timer (§13.14)**: bypass-prevention rationale documented; `bgagent pending` GSI-backed path confirmed independent of notification plane.
 - [ ] Off-hours escalation noted in §17.18 as future-work primitive (not v1); `bgagent pending --output json` stability guarantee noted in §17.19.
 

@@ -15,7 +15,7 @@ from pydantic import ValidationError
 
 import memory as agent_memory
 import task_state
-from channel_mcp import configure_channel_mcp, strip_linear_mcp_servers
+from channel_mcp import strip_linear_mcp_servers
 from config import (
     AGENT_WORKSPACE,
     DEFAULT_WORKFLOW_ID,
@@ -46,7 +46,7 @@ from post_hooks import (
 )
 from progress_writer import _ProgressWriter
 from prompt_builder import build_system_prompt, discover_project_config
-from shell import log, log_error_cw
+from shell import drop_held_secrets, log, log_error_cw
 from telemetry import (
     _TrajectoryWriter,
     format_bytes,
@@ -277,19 +277,29 @@ def _deliver_plan_artifact(
     prompt: str,
     agent_result,
 ) -> str | None:
-    """Deliver a repo-ful artifact workflow's result as the task artifact.
+    """Deliver the result of an artifact workflow's task that has a repository.
 
     Such a workflow is one whose primary terminal outcome is an ARTIFACT — a
     document — rather than a PR. It clones the repo for context but produces no code
-    change, so the build/PR post-hooks do not apply. This uploads the agent's final
-    result text via the SAME ``deliver_artifact`` uploader web-research uses
-    (``artifacts/{task_id}/``), returning the ``s3://`` URI. Raises on delivery
+    change, so the build/PR post-hooks do not apply. This delivers the agent's final
+    result text through each ``deliver_artifact`` step of the workflow, in order:
+    to the target the step names (``s3`` when it names none), between the step's
+    ``start`` and ``succeeded`` or ``failed`` milestones, as the workflow runner does
+    for a task without a repository. A workflow without such a step delivers to ``s3``.
+    Returns the ``s3://`` URI. Raises on delivery
     failure — delivery is the terminal side effect, so a failure must surface as a
     FAILED task (caught by the pipeline's outer handler), not a silent success.
+
+    When the agent did not succeed, nothing is delivered and None is returned:
+    the task then fails with the agent's own error.
     """
     from workflow import StepContext
+    from workflow.deliverers import DEFAULT_DELIVER_TARGET
     from workflow.deliverers import deliver as deliver_artifact
 
+    if agent_result.status not in ("success", "end_turn"):
+        log("POST", "Agent did not succeed: nothing is delivered")
+        return None
     deliver_ctx = StepContext(
         workflow=workflow,
         config=config,
@@ -301,8 +311,20 @@ def _deliver_plan_artifact(
         user_prompt=prompt,
     )
     deliver_ctx.agent_result = agent_result
-    result = deliver_artifact("s3", deliver_ctx)
-    artifact_uri = result.artifact_uri
+    steps = [s for s in workflow.steps if s.kind == "deliver_artifact"]
+    artifact_uri: str | None = None
+    for step in steps:
+        key = step.name or step.kind
+        progress.write_agent_milestone(f"step:{key}:start")
+        try:
+            delivered = deliver_artifact(step.target or DEFAULT_DELIVER_TARGET, deliver_ctx)
+        except Exception:
+            progress.write_agent_milestone(f"step:{key}:failed")
+            raise
+        progress.write_agent_milestone(f"step:{key}:succeeded")
+        artifact_uri = delivered.artifact_uri or artifact_uri
+    if not steps:
+        artifact_uri = deliver_artifact(DEFAULT_DELIVER_TARGET, deliver_ctx).artifact_uri
     log("POST", f"artifact delivered: {artifact_uri}")
     if artifact_uri:
         progress.write_agent_milestone("artifact_delivered", artifact_uri)
@@ -340,18 +362,13 @@ def _execute_agent_step(
         hydrated=hydrated,
         progress=progress,
         trajectory=trajectory,
-        # Pre-populate the products the pipeline already built so the
-        # clone_repo/hydrate_context handlers reuse them idempotently rather
-        # than redo setup or rebuild the prompt the pipeline already injected
-        # attachment context into.
+        # The products the pipeline already built, for the run_agent handler.
         setup=setup,
         system_prompt=system_prompt,
         user_prompt=prompt,
     )
     # Drive only the agentic step through the runner; clone, context assembly,
-    # and post-hooks stay on the inline path. only_kinds keeps the runner from
-    # re-running the deterministic steps the pipeline already owns (double clone
-    # / double PR).
+    # and post-hooks stay on the inline path.
     result = run_workflow(wf, ctx, only_kinds={"run_agent"})
 
     if ctx.agent_result is None:
@@ -596,7 +613,7 @@ def _apply_post_hook_gates(
     Decision (issue #301 acceptance criteria): the inline post-hook path
     CONSULTS each declared ``verify_build`` / ``verify_lint`` step's ``gate``
     through the runner's ``gate_status`` — the single place gate semantics live —
-    rather than routing the post-hooks through the runner's step handlers.
+    rather than routing the post-hooks through the runner.
     Routing through the runner would also change failure-path side effects (a
     gating ``verify_build`` with ``on_failure: fail`` stops the runner *before*
     ``ensure_pr``, stranding committed work with no PR), which is the broader
@@ -614,8 +631,7 @@ def _apply_post_hook_gates(
       (identical to ``gate_status`` with ``gate=None``).
     - An undeclared ``verify_lint`` never gates (legacy: lint is not used for
       terminal status unless a workflow opts in by declaring the step).
-    - ``workflow is None`` (post-hook reload failed) falls back to the legacy
-      gating for both, so a corrupt file cannot strand the agent's work.
+    - ``workflow is None`` falls back to the legacy gating for both.
     """
     from workflow import gate_status
 
@@ -669,7 +685,7 @@ def _step_milestone(workflow: Workflow | None, kind: str, phase: str, progress) 
     agent straight to ``pr_created``, and a watcher cannot tell that the build is
     running (the console's "Checking" stage). The name is the runner's: the
     step's ``name``, else its ``kind``. Nothing is emitted for a step the
-    workflow does not declare, or when the workflow could not be reloaded.
+    workflow does not declare.
     """
     step = next((s for s in workflow.steps if s.kind == kind), None) if workflow else None
     if step is not None:
@@ -1032,14 +1048,33 @@ def _write_memory(
     return episode_ok or learnings_ok
 
 
+def _drop_github_token_after_clone(config: TaskConfig) -> None:
+    """Take the GitHub token of a repository-optional workflow's task out of the
+    configuration and the environment, once the repository is cloned.
+
+    Such a task reads the clone and delivers its answer as an artifact: nothing
+    after the clone needs the token. With ``config.github_token`` empty,
+    ``runner._setup_agent_env`` sets neither ``GITHUB_TOKEN`` nor ``GH_TOKEN``,
+    so the token is not in the agent's environment. A task of a workflow that
+    requires a repository keeps its token.
+    """
+    if config.requires_repo:
+        return
+    config.github_token = ""
+    for name in ("GITHUB_TOKEN", "GH_TOKEN"):
+        os.environ.pop(name, None)
+    log("SETUP", "Removed the GitHub token from the environment: repository-optional workflow")
+
+
 @contextmanager
 def _task_environ_restored() -> Generator[None]:
-    """Leave ``os.environ`` as it was found, on return and on exception (#635).
+    """Leave ``os.environ`` as it was found, on return and on exception (#635),
+    and drop the credentials of its issue tracker that the task held.
 
     ``os.environ`` belongs to the process, so what a task writes there outlives
     the task: a process that carries on after ``run_task`` would commit as
-    ``bgagent``, keep the task's GitHub token and the credentials of its issue
-    tracker, and hand a later task this task's ``PROMPT_VERSION``.
+    ``bgagent``, keep the task's GitHub token, and hand a later task this task's
+    ``PROMPT_VERSION``. What ``shell`` holds for a task outlives it the same way.
 
     For one task at a time per process, like ``os.environ`` itself: of two that
     overlap, the one that ends first undoes what the other has changed while
@@ -1049,6 +1084,7 @@ def _task_environ_restored() -> Generator[None]:
     try:
         yield
     finally:
+        drop_held_secrets()
         for name in os.environ.keys() - before.keys():
             os.environ.pop(name, None)
         os.environ.update(before)
@@ -1295,12 +1331,11 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
             # ``requires_repo: false`` means repo-OPTIONAL, not repo-forbidden:
             # create-task-core admits and persists a repo for such a workflow,
             # and the orchestrator then assembles a repo-bound prompt (issue/PR
-            # fetch). Keying the repo-less branch on ``requires_repo`` ALONE made
-            # the agent skip the clone while the prompt promised a repo — the two
-            # halves disagreed (PR review #296 finding #3). So take the repo-less
-            # path only when no repo was actually supplied; when a repo IS present
-            # it is hydrated as context exactly like a coding task (clone → build →
-            # PR), honoring the repo-bound prompt the orchestrator built.
+            # fetch). So take the repo-less path only when no repo was supplied.
+            # When one is, it is cloned below for the agent to read: the platform
+            # runs no install and no build in it, the GitHub token is taken out of
+            # the environment once the clone is done, and the answer is delivered
+            # as the artifact, without a pull request.
             if not config.requires_repo and not config.repo_url:
                 return _run_repoless_task(
                     config=config,
@@ -1345,8 +1380,7 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
             # metadata — so they belong before the clone/build.
             #
             # Resolve the per-channel access token from Secrets Manager first
-            # (react_task_started/comment_task_started read the env var it sets).
-            # configure_channel_mcp DOES need setup.repo_dir, so it stays below.
+            # (react_task_started/comment_task_started read what it holds).
             if config.channel_source == "linear":
                 resolve_linear_api_token(config.channel_metadata)
             elif config.channel_source == "jira":
@@ -1401,6 +1435,7 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
             with task_span("task.repo_setup") as setup_span:
                 setup = setup_repo(config, progress=progress)
                 setup_span.set_attribute("build.before", setup.build_before)
+            _drop_github_token_after_clone(config)
             progress.write_agent_milestone(
                 "repo_setup_complete",
                 f"branch={setup.branch} build_before={setup.build_before}",
@@ -1408,22 +1443,15 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
 
             system_prompt = build_system_prompt(config, setup, hc, system_prompt_overrides)
 
-            # Channel-specific MCP wiring. Must happen before
-            # discover_project_config so the scan picks up the file we just
-            # wrote — and after the clone, since it writes .mcp.json into the
-            # repo dir. (Token resolution + the 👀/start ACK moved earlier so
-            # the user gets immediate feedback; see the Early ACK block above.)
-            configure_channel_mcp(setup.repo_dir, config.channel_source)
             # ADR-016 ENFORCEMENT: strip any Linear MCP server a repo may have
             # COMMITTED to its own .mcp.json before the SDK reads it — the prompt
             # prohibition ("you have no Linear tools") is not a security boundary,
-            # and we export LINEAR_API_TOKEN + load project settings under
-            # bypassPermissions. Runs for every channel (defense-in-depth); never
-            # matches Jira's own entry.
+            # and the SDK loads project settings under bypassPermissions. Runs
+            # for every channel (defense-in-depth).
             strip_linear_mcp_servers(setup.repo_dir)
 
             # Registry assets (#246): merge resolved mcp_server configs into
-            # .mcp.json alongside the channel MCP entry, before the project scan.
+            # .mcp.json, before the project scan.
             # Fail-closed (#246 Option C): apply_resolved_assets raises
             # RegistryAssetLoadError for any condition that would leave a pinned
             # asset unloaded (missing repo_dir, empty/invalid runtime, structurally
@@ -1529,55 +1557,30 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
             # declared gates (#301) the workflow declares.
             #
             # ``read_only`` comes from ``config`` — build_config already computed
-            # it (with its own fail-soft fallback) and it drove Cedar during the
-            # run, so reusing it keeps the post-hook on the SAME verdict rather
-            # than re-deriving a possibly-divergent one. The workflow file is
-            # reloaded for the ensure_pr STRATEGY and the verify-step GATES, and
-            # that reload is wrapped in the same WorkflowValidationError fallback
-            # build_config uses (config.py): this code path runs AFTER run_agent
-            # has already mutated / committed the tree, so a load failure here
-            # must NOT strand the work as FAILED with no PR — it falls back to
-            # the default "create" strategy + legacy regression-only gating and
-            # still opens the PR (PR review #296 finding #5).
-            from workflow import WorkflowValidationError, load_workflow
+            # it and it drove Cedar during the run. The ensure_pr STRATEGY and the
+            # verify-step GATES come from the workflow: the loader is memoized, so
+            # this is the object build_config loaded.
+            from workflow import load_workflow
 
             workflow_read_only = config.read_only
-            _workflow = None
-            try:
-                _workflow = load_workflow(
-                    (config.resolved_workflow or {}).get("id", DEFAULT_WORKFLOW_ID)
-                )
-                # The rule the push preflight in repo.setup_repo applies too.
-                ensure_pr_strategy = _workflow.ensure_pr_strategy
-            except WorkflowValidationError as exc:
-                log(
-                    "WARN",
-                    f"post-hook workflow reload failed ({exc}); defaulting ensure_pr "
-                    "strategy to 'create' so the agent's work is not stranded",
-                )
-                ensure_pr_strategy = "create"
+            _workflow = load_workflow(
+                (config.resolved_workflow or {}).get("id", DEFAULT_WORKFLOW_ID)
+            )
+            # The rule the push preflight in repo.setup_repo applies too.
+            ensure_pr_strategy = _workflow.ensure_pr_strategy
 
-            # A REPO-FUL workflow whose primary terminal outcome is an ARTIFACT
-            # clones the repo for context but produces a document, not a PR. Skip
-            # the build/PR post-hooks and deliver the agent's result text as the
-            # artifact.
+            # A workflow whose primary terminal outcome is an ARTIFACT clones the
+            # repo for context but produces a document, not a PR. Skip the build/PR
+            # post-hooks and deliver the agent's result text as the artifact.
             #
-            # No workflow currently shipped takes this branch — the repo-ful
-            # artifact workflows live downstream — but the generic capability stays
-            # because it is declared by the workflow contract
-            # (terminal_outcomes.primary + requires_repo), not by a workflow id, and
-            # the alternative is silently opening a PR for a document task.
-            #
-            # BOTH conditions matter: a repo-LESS artifact workflow
-            # (default/agent-v1, web-research) never reaches this repo-bound
-            # branch, but default/agent-v1 is repo-OPTIONAL — run WITH a repo it
-            # takes THIS path yet still expects a PR (primary: artifact but
-            # requires_repo: false). So gate on requires_repo too, or a
-            # repo-optional default-agent run would wrongly skip its PR. The rule is
-            # Workflow.delivers_repo_artifact (the resolved requires_repo, as in
-            # build_config: a coding workflow may leave the line out), which the push
-            # preflight in repo.setup_repo applies too, so a task it skips never pushes.
-            artifact_workflow = bool(_workflow and _workflow.delivers_repo_artifact)
+            # The shipped workflows that take this branch are default/agent-v1 and
+            # knowledge/web-research-v1, for a task whose request names a
+            # repository (without one they take the repo-less path above). A
+            # workflow that requires a repository takes it by the same contract
+            # (terminal_outcomes.primary), not by a workflow id. The rule is
+            # Workflow.delivers_repo_artifact, which the push preflight in
+            # repo.setup_repo applies too, so a task it skips never pushes.
+            artifact_workflow = _workflow.delivers_repo_artifact
             artifact_uri: str | None = None  # set by the artifact branch below
 
             # Clarify-before-spend (UX #4): a writeable, PR-producing task
@@ -1617,7 +1620,7 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
                     pr_url = None
                     log("POST", "Clarify-before-spend: agent asked for input — holding (no PR)")
                 elif artifact_workflow:
-                    # Plan-only task: no build/lint/PR gate — the plan IS the deliverable.
+                    # Artifact task: no build/lint/PR gate — the answer is the deliverable.
                     build_passed = True
                     lint_passed = True
                     build_timed_out = False
@@ -1879,10 +1882,11 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
                 status=overall_status,
                 **_agent_result_fields(agent_result, config.max_turns),
                 pr_url=pr_url,
-                # None, not True, for a build whose command could not run: the
+                # None, not True, for a build whose command could not run and for
+                # a task that delivers an artifact, which runs neither gate: the
                 # gate did not run, and write_terminal then stores no verdict.
-                build_passed=None if build_inert else build_passed,
-                lint_passed=lint_passed,
+                build_passed=None if build_inert or artifact_workflow else build_passed,
+                lint_passed=None if artifact_workflow else lint_passed,
                 duration_s=round(duration, 1),
                 task_id=config.task_id,
                 disk_before=format_bytes(disk_before),
@@ -1913,7 +1917,7 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
             if result.turns:
                 root_span.set_attribute("agent.turns", int(result.turns))
             # On the repo path these are real bools (computed by the post hooks
-            # above), except build_passed after a build that could not run;
+            # above), except where the gate did not run (see TaskResult above);
             # coalesce for the span attribute since the field type is tri-state
             # (bool | None) for that and the repo-less/crash case.
             root_span.set_attribute("build.passed", bool(result.build_passed))
@@ -2032,9 +2036,9 @@ _RUN_TASK_PARAMS = frozenset(inspect.signature(run_task).parameters)
 #: ``lint_command``, ``base_branch`` and ``merge_branches`` (see its signature),
 #: so those are forwarded — NOT dropped — and must NOT be listed here (they would
 #: never hit the drop path). ``github_token_secret_arn`` is deliberately omitted
-#: too: it is ALWAYS present and ALWAYS resolved via the
-#: ``GITHUB_TOKEN_SECRET_ARN`` env in build_config, so listing it would fire the
-#: WARN on 100% of ECS boots — pure noise. It falls through as a quiet
+#: too: it is ALWAYS present, and resolved via the ``GITHUB_TOKEN_SECRET_ARN``
+#: env in build_config when the task has a repository, so listing it would fire
+#: the WARN on 100% of ECS boots — pure noise. It falls through as a quiet
 #: foreign-key drop instead.
 _KNOWN_ORCHESTRATOR_KEYS = frozenset(
     {
@@ -2057,7 +2061,7 @@ def run_task_from_payload(payload: dict) -> dict:
     orchestrator payload (via the #502 S3 pointer). Previously the ECS boot
     command hand-listed a subset of ``run_task`` kwargs and silently dropped the
     rest — most visibly ``channel_source``/``channel_metadata``, whose absence
-    meant no Linear/Jira reactions and no channel MCP on ECS, plus ``build_command``,
+    meant no Linear/Jira reactions on ECS, plus ``build_command``,
     ``cedar_policies``, ``base_branch``/``merge_branches``, ``attachments``, etc.
 
     This maps the payload to ``run_task``'s real signature so no field can be
@@ -2108,6 +2112,11 @@ def run_task_from_payload(payload: dict) -> dict:
                 continue
             if isinstance(value, float) and coerced != value:
                 log("WARN", f"run_task_from_payload: ignoring non-integral max_turns {value!r}")
+                continue
+            # Zero or less is not a turn limit either: run_task's default applies, as it
+            # does for 0 on the server path.
+            if coerced < 1:
+                log("WARN", f"run_task_from_payload: ignoring non-positive max_turns {value!r}")
                 continue
             value = coerced
         kwargs[target] = value

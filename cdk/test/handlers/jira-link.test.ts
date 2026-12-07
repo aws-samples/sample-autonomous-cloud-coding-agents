@@ -27,6 +27,11 @@ jest.mock('@aws-sdk/lib-dynamodb', () => ({
   PutCommand: jest.fn((input: unknown) => ({ _type: 'Put', input })),
   DeleteCommand: jest.fn((input: unknown) => ({ _type: 'Delete', input })),
 }));
+// The pool holds every caller as an enabled user. What the handler answers another caller is in the suite of shared/account-link.
+jest.mock('@aws-sdk/client-cognito-identity-provider', () => ({
+  CognitoIdentityProviderClient: jest.fn(() => ({ send: jest.fn(async () => ({ Enabled: true })) })),
+  AdminGetUserCommand: jest.fn((input: unknown) => ({ input })),
+}));
 
 jest.mock('ulid', () => ({ ulid: jest.fn(() => 'REQ-ULID') }));
 
@@ -130,8 +135,8 @@ describe('jira-link handler', () => {
           jira_account_id: 'acc-1',
         },
       })
-      .mockResolvedValueOnce({}) // Put (confirmed mapping)
-      .mockResolvedValueOnce({}); // Delete (pending)
+      .mockResolvedValueOnce({ Attributes: { jira_cloud_id: 'cloud-1', jira_account_id: 'acc-1' } }) // Delete (pending): returns the row
+      .mockResolvedValueOnce({}); // Put (confirmed mapping)
 
     const result = await handler(makeEvent({ code: 'link-3f8b4a2c' }, 'cognito-user-1'));
     expect(result.statusCode).toBe(200);
@@ -201,7 +206,7 @@ describe('jira-link handler', () => {
           jira_account_id: 'a',
         },
       })
-      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ Attributes: { jira_cloud_id: 'c', jira_account_id: 'a' } })
       .mockResolvedValueOnce({});
 
     await handler(makeEvent({ code: '  link-3f8b4a2c  ' }, 'cognito-user-1'));

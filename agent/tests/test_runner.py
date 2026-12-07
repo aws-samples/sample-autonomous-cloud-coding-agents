@@ -13,6 +13,7 @@ import asyncio
 import gzip
 import json
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -22,7 +23,8 @@ import pytest
 
 import runner
 from clarification_tool import CLARIFICATION_SERVER_NAME, CLARIFICATION_TOOL_NAME
-from gateway_tools import GATEWAY_SERVER_NAME
+from config import build_config
+from gateway_tools import GATEWAY_SERVER_NAME, GATEWAY_URL_ENV
 from models import AgentResult, TaskConfig, TokenUsage
 from runner import (
     _CLAUDE_VERSION_PROBE_TIMEOUT_S,
@@ -32,7 +34,9 @@ from runner import (
     _log_claude_cli_version,
     _register_gateway_server,
     _resolve_allowed_tools,
+    _resolve_disallowed_tools,
     _resolve_setting_sources,
+    _resolve_tools,
     _setup_agent_env,
     _setup_bedrock_cost_attribution,
 )
@@ -144,7 +148,7 @@ class TestClaudeSessionOwnership:
         monkeypatch.setattr(runner, "_setup_agent_env", lambda _config: None)
         monkeypatch.setattr(runner, "_log_claude_cli_version", lambda: None)
         monkeypatch.setattr(runner, "_initialize_policy_engine_and_hooks", lambda **_kw: (None, {}))
-        monkeypatch.setattr(runner, "_register_gateway_server", lambda _servers: None)
+        monkeypatch.setattr(runner, "_register_gateway_server", lambda _servers, _repo: None)
         monkeypatch.setattr(runner, "build_clarification_server", lambda: None)
         monkeypatch.setattr(runner, "_ProgressWriter", MagicMock())
         monkeypatch.setattr(runner, "log_error_cw", MagicMock())
@@ -426,16 +430,93 @@ class TestResolveAllowedTools:
         config = _config(allowed_tools=["Bash", "Read", "Write", "Edit"], read_only=True)
         assert _resolve_allowed_tools(config) == ["Bash", "Read"]
 
+    def test_read_only_drops_write_and_edit_entries_that_carry_a_specifier(self):
+        # ``Edit(docs/**)`` names Edit as ``Edit`` does.
+        tools = ["Bash", "Read", "Write(docs/**)", "Edit(docs/**)"]
+        config = _config(allowed_tools=tools, read_only=True)
+        assert _resolve_allowed_tools(config) == ["Bash", "Read"]
+
     def test_read_leaning_default_lane_keeps_its_restricted_list(self):
         # default/agent-v1 and web-research-v1 declare [Read, Glob, Grep,
         # WebFetch] and are read_only:false — Cedar's read_only rules do NOT
-        # fire, so the tool list is the ONLY thing keeping Write/Bash off the
-        # lane. Verify the restricted list survives intact (no fallback widening).
+        # fire. Verify the restricted list survives intact (no fallback
+        # widening): _resolve_disallowed_tools reads it to withhold Bash, Write,
+        # Edit and NotebookEdit.
         restricted = ["Read", "Glob", "Grep", "WebFetch"]
         config = _config(allowed_tools=list(restricted), read_only=False)
         assert _resolve_allowed_tools(config) == restricted
         assert "Bash" not in _resolve_allowed_tools(config)
         assert "Write" not in _resolve_allowed_tools(config)
+
+
+class TestResolveDisallowedTools:
+    """A task's tool list decides which of ``Bash``, ``Write``, ``Edit`` and
+    ``NotebookEdit`` its session is given: the SDK is told to withhold each of
+    the first three that the list does not name, and ``NotebookEdit`` along with
+    ``Edit``. The tools of ``_DISALLOWED_TOOLS`` are withheld from every task."""
+
+    @pytest.mark.parametrize(
+        ("tools", "withheld"),
+        [
+            pytest.param(list(_FULL_TOOL_SURFACE), [], id="full list"),
+            pytest.param(
+                ["Read", "Glob", "Grep", "WebFetch"],
+                ["Bash", "Write", "Edit", "NotebookEdit"],
+                id="none of the three named",
+            ),
+            pytest.param(["Bash", "Read"], ["Write", "Edit", "NotebookEdit"], id="Bash only"),
+            pytest.param(["Read", "Write", "Edit"], ["Bash"], id="no Bash"),
+            pytest.param(
+                ["Bash(git status:*)", "Write(docs/**)", "Edit(docs/**)"],
+                [],
+                id="an entry with a specifier names its tool",
+            ),
+            pytest.param(
+                ["BashOutput", "Write", "Edit"],
+                ["Bash"],
+                id="a longer name is another tool",
+            ),
+            pytest.param(
+                ["Bash", "Write", "NotebookEdit"],
+                ["Edit", "NotebookEdit"],
+                id="NotebookEdit goes with Edit",
+            ),
+        ],
+    )
+    def test_withholds_bash_write_and_edit_where_not_named_and_notebookedit_with_edit(
+        self, tools, withheld
+    ):
+        assert _resolve_disallowed_tools(tools) == [*_DISALLOWED_TOOLS, *withheld]
+
+
+class TestResolveTools:
+    """The SDK is told which built-in tools a session has: the tools the task's
+    list names, and no other. It takes names, so an entry with a specifier is
+    passed as the tool it names."""
+
+    @pytest.mark.parametrize(
+        ("allowed", "tools"),
+        [
+            pytest.param(list(_FULL_TOOL_SURFACE), list(_FULL_TOOL_SURFACE), id="full list"),
+            pytest.param(
+                ["Read", "Glob", "Grep", "WebFetch"],
+                ["Read", "Glob", "Grep", "WebFetch"],
+                id="a list without Bash, Write and Edit",
+            ),
+            pytest.param(
+                ["Read", "Bash(git status:*)", "Edit(docs/**)"],
+                ["Read", "Bash", "Edit"],
+                id="an entry with a specifier names its tool",
+            ),
+            pytest.param(
+                ["Bash(git status:*)", "Read", "Bash(git diff:*)", "Bash"],
+                ["Bash", "Read"],
+                id="a tool is named once",
+            ),
+        ],
+    )
+    def test_names_the_tool_of_each_entry_once_in_the_order_of_the_list(self, allowed, tools):
+        assert _resolve_tools(allowed) == tools
 
 
 class TestBedrockCostAttribution:
@@ -603,6 +684,51 @@ class TestSetupAgentEnv:
 
         assert "PYTHONPATH" not in os.environ
 
+    @pytest.mark.parametrize("repo_url", ["", "owner/repo"])
+    @pytest.mark.parametrize("held", [(), ("GITHUB_TOKEN",), ("GITHUB_TOKEN", "GH_TOKEN")])
+    def test_task_without_a_github_token_is_started_with_neither_variable(
+        self, monkeypatch, held, repo_url
+    ):
+        # A task without a repository has no token, and one of a workflow that
+        # leaves the repository optional may have none. The process can hold one
+        # all the same: a local server is started with GITHUB_TOKEN, and
+        # resolve_github_token keeps there what it fetched.
+        import os
+
+        for name in (
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_MODEL_CATALOG",
+        ):
+            monkeypatch.setenv(name, "")
+        for name in held:
+            monkeypatch.setenv(name, "ghp_held_by_the_process")
+
+        _setup_agent_env(_config(requires_repo=False, repo_url=repo_url, github_token=""))
+
+        assert [name for name in ("GITHUB_TOKEN", "GH_TOKEN") if name in os.environ] == []
+
+    @pytest.mark.parametrize("requires_repo", [True, False])
+    def test_task_with_a_github_token_is_started_with_it_in_both_variables(
+        self, monkeypatch, requires_repo
+    ):
+        # The rule reads the token alone, whatever requires_repo says.
+        import os
+
+        for name in (
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_MODEL_CATALOG",
+            "GITHUB_TOKEN",
+            "GH_TOKEN",
+        ):
+            monkeypatch.setenv(name, "")
+
+        _setup_agent_env(_config(requires_repo=requires_repo, github_token="ghp_of_the_task"))
+
+        both = [os.environ.get(name) for name in ("GITHUB_TOKEN", "GH_TOKEN")]
+        assert both == ["ghp_of_the_task", "ghp_of_the_task"]
+
     def test_config_default_haiku_model_is_an_inference_profile(self):
         # The platform default (no override) must be a GEO-PREFIXED profile, never a
         # bare foundation-model id — Claude 4.x cannot be invoked on-demand by bare
@@ -735,8 +861,8 @@ class TestRegisterGatewayServer:
         sentinel = object()
         with patch("runner.build_gateway_server", return_value=sentinel) as mock_build:
             mcp_servers: dict[str, Any] = {}
-            _register_gateway_server(mcp_servers)
-        mock_build.assert_called_once_with()
+            _register_gateway_server(mcp_servers, "owner/repo")
+        mock_build.assert_called_once_with("owner/repo")
         assert mcp_servers == {GATEWAY_SERVER_NAME: sentinel}
 
     def test_no_registration_when_bridge_disabled(self):
@@ -744,7 +870,7 @@ class TestRegisterGatewayServer:
         # or the SDK is missing — the runner must then offer no gateway tool.
         with patch("runner.build_gateway_server", return_value=None):
             mcp_servers: dict[str, Any] = {}
-            _register_gateway_server(mcp_servers)
+            _register_gateway_server(mcp_servers, "owner/repo")
         assert mcp_servers == {}
 
     def test_preserves_other_servers_already_registered(self):
@@ -754,11 +880,29 @@ class TestRegisterGatewayServer:
         existing = object()
         with patch("runner.build_gateway_server", return_value=sentinel):
             mcp_servers: dict[str, Any] = {"clarification": existing}
-            _register_gateway_server(mcp_servers)
+            _register_gateway_server(mcp_servers, "owner/repo")
         assert mcp_servers == {
             "clarification": existing,
             GATEWAY_SERVER_NAME: sentinel,
         }
+
+    def test_task_without_a_repository_is_not_offered_the_bridge(self, monkeypatch):
+        # The tool of the bridge answers for the repository of the task.
+        monkeypatch.setenv(GATEWAY_URL_ENV, "https://gw.example/mcp")
+        monkeypatch.setenv("AWS_REGION", "us-east-1")
+        repo_less = _config(requires_repo=False, repo_url="", github_token="")
+        mcp_servers: dict[str, Any] = {}
+
+        _register_gateway_server(mcp_servers, repo_less.repo_url)
+        assert mcp_servers == {}
+        # The same deployment offers it to a task that has one.
+        _register_gateway_server(mcp_servers, _config().repo_url)
+        assert list(mcp_servers) == [GATEWAY_SERVER_NAME]
+
+    def test_run_agent_registers_the_bridge_for_the_repository_of_the_task(self, monkeypatch):
+        run = _run_agent(monkeypatch, _result(), config=_config(repo_url="Owner/Repo"))
+
+        assert run.gateway_repo == "Owner/Repo"
 
 
 def _run_agent(
@@ -771,8 +915,9 @@ def _run_agent(
     bridge are stubbed too. An exception among ``messages`` is raised in its place:
     a session that breaks off. ``run_agent_kwargs`` (``cwd``, ``trajectory``) are
     passed on. Returns the ``AgentResult``, the progress writer the run wrote its
-    events to (a mock), the options the client was built with and the hooks that
-    stand in for those of the policy engine.
+    events to (a mock), the options the client was built with, the hooks that
+    stand in for those of the policy engine and the repository the run asked the
+    gateway bridge for.
     """
     seen: dict[str, Any] = {}
     hooks: dict[str, Any] = {}
@@ -801,12 +946,20 @@ def _run_agent(
     monkeypatch.setattr(runner, "_setup_agent_env", lambda _config: None)
     monkeypatch.setattr(runner, "_log_claude_cli_version", lambda: None)
     monkeypatch.setattr(runner, "_initialize_policy_engine_and_hooks", lambda **_kw: (None, hooks))
-    monkeypatch.setattr(runner, "_register_gateway_server", lambda _servers: None)
+    monkeypatch.setattr(
+        runner, "_register_gateway_server", lambda _servers, repo: seen.update(gateway_repo=repo)
+    )
     monkeypatch.setattr(runner, "_ProgressWriter", MagicMock(return_value=progress))
     result: AgentResult = asyncio.run(
         runner.run_agent("prompt", "system", config or _config(), **run_agent_kwargs)
     )
-    return SimpleNamespace(result=result, progress=progress, options=seen["options"], hooks=hooks)
+    return SimpleNamespace(
+        result=result,
+        progress=progress,
+        options=seen["options"],
+        hooks=hooks,
+        gateway_repo=seen["gateway_repo"],
+    )
 
 
 def _result(**fields: Any) -> sdk.ResultMessage:
@@ -867,8 +1020,9 @@ class TestOptionsOfTheSdkClient:
         run = _run_agent(monkeypatch, _result(), config=config, cwd="/w")
 
         options = run.options
-        # The one hard lock on the tools that leave work running after the
-        # session: under bypassPermissions ``allowed_tools`` restricts nothing.
+        # No tool list on the config, so the full one applies: only the tools
+        # that leave work running after the session are withheld.
+        assert options.tools == _FULL_TOOL_SURFACE
         assert options.disallowed_tools == _DISALLOWED_TOOLS
         # Cedar policy, output screening, cancellation and nudges all run as hooks.
         assert options.hooks is run.hooks
@@ -884,7 +1038,97 @@ class TestOptionsOfTheSdkClient:
         options = _run_agent(monkeypatch, _result(), config=config).options
 
         assert options.allowed_tools == ["Bash", "Read"]
+        assert options.tools == ["Bash", "Read"]
+        # Bash, which the list names, is not among the withheld tools.
+        assert options.disallowed_tools == [*_DISALLOWED_TOOLS, "Write", "Edit", "NotebookEdit"]
         assert options.mcp_servers == {}
+
+    def test_session_has_the_built_in_tools_its_list_names_and_no_other(self, monkeypatch):
+        config = _config(allowed_tools=["Read", "Glob", "Grep(TODO)", "WebFetch"])
+        options = _run_agent(monkeypatch, _result(), config=config).options
+
+        # ``tools`` is the SDK's list of the built-in tools of a session. It takes names.
+        assert options.tools == ["Read", "Glob", "Grep", "WebFetch"]
+        # The list as it is written stays the auto-approve list. The tool of an
+        # MCP server is added there and is no built-in tool.
+        written = ["Read", "Glob", "Grep(TODO)", "WebFetch"]
+        assert options.allowed_tools == [*written, CLARIFICATION_TOOL_NAME]
+
+    def test_tool_list_without_bash_write_and_edit_withholds_them_and_notebookedit(
+        self, monkeypatch
+    ):
+        config = _config(allowed_tools=["Read", "Glob", "Grep", "WebFetch"])
+        options = _run_agent(monkeypatch, _result(), config=config).options
+
+        withheld = ["Bash", "Write", "Edit", "NotebookEdit"]
+        assert options.disallowed_tools == [*_DISALLOWED_TOOLS, *withheld]
+
+    @staticmethod
+    def _options_of_each_shipped_workflow(monkeypatch) -> dict[str, Any]:
+        """The options a task of each workflow file of the image runs with, by workflow id."""
+        root = Path(__file__).resolve().parents[1] / "workflows"
+        options = {}
+        for path in sorted(root.rglob("*.yaml")):
+            workflow_id = str(path.relative_to(root).with_suffix(""))
+            config = build_config(
+                repo_url="owner/repo",
+                task_description="task",
+                pr_number="1",
+                github_token="ghp_test",
+                aws_region="us-east-1",
+                resolved_workflow={"id": workflow_id, "version": "1.0.0"},
+            )
+            options[workflow_id] = _run_agent(monkeypatch, _result(), config=config).options
+        return options
+
+    def test_each_shipped_workflow_has_the_built_in_tools_pinned_here(self, monkeypatch):
+        # Every workflow file of the image, through the config a task of it runs
+        # with: a new file or a changed tool list has to be entered below. A
+        # session has no built-in tool that its line does not name. The names
+        # are those of the pinned CLI, which ignores one it does not know.
+        tools = {
+            workflow_id: options.tools
+            for workflow_id, options in self._options_of_each_shipped_workflow(monkeypatch).items()
+        }
+
+        # The tools a task's work is done with. NotebookEdit goes with Edit,
+        # which refuses a notebook.
+        writing = ["Bash", "Read", "Write", "Edit", "NotebookEdit", "Glob", "Grep", "WebFetch"]
+        reviewing = ["Bash", "Read", "Glob", "Grep", "WebFetch"]
+        answering = ["Read", "Glob", "Grep", "WebFetch"]
+        # What a coding workflow names beside them: Skill (the repository's own
+        # skills and commands), TaskStop (it stops a command that runs on in the
+        # background) and the built-in tools that list and read the resources of
+        # an MCP server. The CLI puts those three into a session only when a
+        # connected server declares resources.
+        beside = ["Skill", "TaskStop"]
+        resources = ["ListMcpResourcesTool", "ReadMcpResourceTool", "ReadMcpResourceDirTool"]
+        assert tools == {
+            "coding/new-task-v1": [*writing, *beside, *resources],
+            "coding/pr-iteration-v1": [*writing, *beside, *resources],
+            "coding/pr-review-v1": [*reviewing, *beside, *resources],
+            "coding/restack-v1": [*writing, *beside, *resources],
+            "default/agent-v1": answering,
+            "knowledge/web-research-v1": answering,
+        }
+
+    def test_each_shipped_workflow_withholds_the_tools_pinned_here(self, monkeypatch):
+        # Every workflow file of the image, as above.
+        withheld = {
+            workflow_id: [
+                tool for tool in options.disallowed_tools if tool not in _DISALLOWED_TOOLS
+            ]
+            for workflow_id, options in self._options_of_each_shipped_workflow(monkeypatch).items()
+        }
+
+        assert withheld == {
+            "coding/new-task-v1": [],
+            "coding/pr-iteration-v1": [],
+            "coding/pr-review-v1": ["Write", "Edit", "NotebookEdit"],
+            "coding/restack-v1": [],
+            "default/agent-v1": ["Bash", "Write", "Edit", "NotebookEdit"],
+            "knowledge/web-research-v1": ["Bash", "Write", "Edit", "NotebookEdit"],
+        }
 
 
 class TestCleanResult:
@@ -1017,6 +1261,31 @@ class TestErrorResult:
         assert run.result.error.startswith(
             "Agent session error (subtype='error_during_execution'): git push https://"
         )
+        _assert_screened(run.result.error)
+        _assert_screened(capfd.readouterr().out)
+
+    # What the ``result`` of a failed run may quote, as its ``errors`` may.
+    _RESULT_TEXT = (
+        f"git push https://x-access-token:{_GIT_URL_TOKEN}@github.com/o/r failed: "
+        f"denied for {_AWS_KEY_ID} with Authorization: token {_HEADER_TOKEN}"
+    )
+
+    def test_result_text_is_screened_before_it_is_logged_and_recorded(self, monkeypatch, capfd):
+        # The text goes to three places: the log, the copy of the error for the
+        # application log group and the task's error message.
+        mirrored = MagicMock()
+        monkeypatch.setattr(runner, "log_error_cw", mirrored)
+        run = _run_agent(monkeypatch, _result(is_error=True, result=self._RESULT_TEXT))
+
+        assert run.result.error.startswith("git push https://")
+        _assert_screened(run.result.error)
+        _assert_screened(capfd.readouterr().out)
+        _assert_screened(mirrored.call_args.args[0])
+
+    def test_text_of_a_result_of_subtype_error_is_screened_as_well(self, monkeypatch, capfd):
+        run = _run_agent(monkeypatch, _result(subtype="error", result=self._RESULT_TEXT))
+
+        assert run.result.error.startswith("git push https://")
         _assert_screened(run.result.error)
         _assert_screened(capfd.readouterr().out)
 
@@ -1291,7 +1560,9 @@ class TestEventsOfTheRunAreScreened:
     events, and so is the text of an exception that ends the session. The events
     are read outside the session (``bgagent watch``, the web console, a Slack
     notice of an error), so the runner screens each text before the progress
-    writer cuts it to a preview, as it screens the result of a tool call."""
+    writer cuts it to a preview, as it screens the result of a tool call. The
+    log, the container's output and the trajectory (the CloudWatch stream and the
+    ``--trace`` artifact) hold the same texts, screened in the same way."""
 
     _TEXT = (
         f"git push https://x-access-token:{_GIT_URL_TOKEN}@github.com/o/r "
@@ -1367,9 +1638,99 @@ class TestEventsOfTheRunAreScreened:
             tool_name="Bash", tool_input="{'command': 'npm test'}", turn=1
         )
 
+    def test_credentials_of_a_turn_are_replaced_in_the_trace_and_in_the_output(
+        self, monkeypatch, capfd
+    ):
+        trajectory = _TrajectoryWriter("t-runner-1", accumulate=True)
+        _run_agent(
+            monkeypatch,
+            _assistant(
+                _thinking(f"Plan: {self._TEXT}"),
+                sdk.TextBlock(text=f"Running {self._TEXT}"),
+                _bash("call_1", self._TEXT),
+                answer="msg_1",
+            ),
+            _result(),
+            trajectory=trajectory,
+        )
+
+        turn = _trace(trajectory)[0]
+        assert turn["thinking"].startswith("Plan: git push https://")
+        _assert_screened(turn["thinking"])
+        assert turn["text"].startswith("Running git push https://")
+        _assert_screened(turn["text"])
+        # The input of the call is still an object.
+        command = turn["tool_calls"][0]["input"]["command"]
+        assert command.startswith("git push https://")
+        _assert_screened(command)
+        # The log lines of the three blocks, and the text as the runner prints it.
+        _assert_screened(capfd.readouterr().out)
+
+    def test_text_blocks_of_one_message_are_recorded_screened_as_one_text(self, monkeypatch):
+        # The name of a key ends one block and its value begins the next.
+        trajectory = _TrajectoryWriter("t-runner-1", accumulate=True)
+        run = _run_agent(
+            monkeypatch,
+            _assistant(
+                sdk.TextBlock(text="aws_secret_access_key:"),
+                sdk.TextBlock(text=_AWS_SECRET_KEY),
+                answer="msg_1",
+            ),
+            _result(),
+            trajectory=trajectory,
+        )
+
+        assert _AWS_SECRET_KEY not in run.progress.write_agent_turn.call_args.kwargs["text"]
+        assert _AWS_SECRET_KEY not in _trace(trajectory)[0]["text"]
+
+    @pytest.mark.parametrize(
+        ("tool", "argument"),
+        [
+            (CLARIFICATION_TOOL_NAME, "question"),
+            ("Bash", "command"),
+            ("Grep", "pattern"),
+            ("Write", "file_path"),
+            ("mcp__docs__search", "query"),
+        ],
+    )
+    def test_credentials_in_the_log_line_of_a_tool_call_are_replaced(
+        self, monkeypatch, capfd, tool, argument
+    ):
+        call = sdk.ToolUseBlock(id="call_1", name=tool, input={argument: self._TEXT})
+        _run_agent(monkeypatch, _assistant(call, answer="msg_1"), _result())
+
+        _assert_screened(capfd.readouterr().out)
+
+    def test_input_that_shows_a_secret_only_as_a_whole_is_recorded_as_its_screened_text(
+        self, monkeypatch, capfd
+    ):
+        # Name and value are two strings of the input: screened one by one, both stay.
+        call = sdk.ToolUseBlock(
+            id="call_1",
+            name="mcp__vault__put",
+            input={"aws_secret_access_key": _AWS_SECRET_KEY},
+        )
+        trajectory = _TrajectoryWriter("t-runner-1", accumulate=True)
+        run = _run_agent(
+            monkeypatch, _assistant(call, answer="msg_1"), _result(), trajectory=trajectory
+        )
+
+        in_trace = _trace(trajectory)[0]["tool_calls"][0]["input"]
+        assert _AWS_SECRET_KEY not in str(in_trace)
+        # The text that the event of the call holds.
+        assert in_trace == run.progress.write_agent_tool_call.call_args.kwargs["tool_input"]
+        assert _AWS_SECRET_KEY not in capfd.readouterr().out
+
     def test_credentials_in_the_text_of_a_session_error_are_replaced(self, monkeypatch):
+        mirrored = MagicMock()
+        monkeypatch.setattr(runner, "log_error_cw", mirrored)
         run = _run_agent(monkeypatch, RuntimeError(self._TEXT))
 
+        # The error log line, which also goes to the application log group.
+        assert mirrored.call_args.args[0].startswith(
+            "Exception during Claude session: RuntimeError: "
+        )
+        _assert_screened(mirrored.call_args.args[0])
         assert run.result.status == "error"
         recorded = run.progress.write_agent_error.call_args.kwargs
         assert recorded["error_type"] == "RuntimeError"

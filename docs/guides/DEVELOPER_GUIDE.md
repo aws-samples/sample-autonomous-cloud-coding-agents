@@ -31,7 +31,7 @@ For a concise duplicate of this table, common pitfalls, and a CDK test file map,
 
 ## Repository preparation
 
-The [Quick Start](./QUICK_START.mdx) covers the basic setup: forking a sample repo, creating a PAT, registering a Blueprint, and storing the token in Secrets Manager. This section covers what you need beyond that.
+The [Quick Start](./QUICK_START.mdx) covers the basic setup: forking a sample repo, creating a PAT, storing the token in Secrets Manager, and onboarding the fork. This section covers what you need beyond that.
 
 ### Pre-flight checks
 
@@ -58,9 +58,17 @@ BLUEPRINT_REPO=your-org/your-repo mise //cdk:deploy
 
 The default is `awslabs/agent-plugins`. For a quick end-to-end test, fork that repo and pass your fork (e.g. `-c blueprintRepo=jane-doe/agent-plugins`).
 
+Give the value at every deploy. A deploy without it registers `awslabs/agent-plugins`, marks the repository named before as removed and removes its stored per-repo settings, also those set with `bgagent repo onboard`. To keep the value, put `"blueprintRepo": "your-org/your-repo"` in the `context` block of `cdk/cdk.json`.
+
 ### Multiple repositories
 
-To onboard additional repositories, add entries to `resolveBlueprintDefinitions` in `cdk/src/blueprints/definitions.ts`. The app resolves these plain inputs before constructing either stack, so repository provisioning and DNS egress policy use the same configuration:
+To onboard another repository, run `bgagent repo onboard` with operator AWS credentials. It writes the repository's record without a deploy, and its flags set the per-repo overrides, which [Per-repo overrides](./USER_GUIDE.md#per-repo-overrides) lists:
+
+```bash
+bgagent repo onboard acme/my-service --max-turns 150 --max-budget 5
+```
+
+To keep a registration in source control, or to give a repository extra egress domains, add an entry to `resolveBlueprintDefinitions` in `cdk/src/blueprints/definitions.ts` instead. The app resolves these plain inputs before constructing either stack, so repository provisioning and DNS egress policy use the same configuration:
 
 ```typescript
 definitions.push({
@@ -69,7 +77,7 @@ definitions.push({
 });
 ```
 
-Each entry supports the per-repo overrides from `BlueprintProps` in `cdk/src/constructs/blueprint.ts`, without a table reference. Keep its `id` stable across releases:
+Each entry supports the per-repo overrides from `BlueprintProps` in `cdk/src/constructs/blueprint.ts`, without a table reference. Keep its `id` stable across releases (a deploy that changes it leaves the repository removed until the next deploy, and removes the settings stored with `bgagent repo onboard`):
 
 ```typescript
 definitions.push({
@@ -81,7 +89,7 @@ definitions.push({
     maxTurns: 150,                                    // default turn limit for this repo
     systemPromptOverrides: 'Extra instructions...',   // appended to the platform prompt
   },
-  credentials: { githubTokenSecretArn: '...' },       // per-repo GitHub token secret
+  credentials: { githubTokenSecretArn: '...' },       // token secret for the platform's own GitHub reads and checks
   pipeline: {
     pollIntervalMs: 5000,                             // poll interval awaiting completion
     buildCommand: 'npm run build && npm test',        // build/test verification (default: mise run build)
@@ -90,15 +98,17 @@ definitions.push({
 });
 ```
 
-If you use a custom `compute.runtimeArn` or `credentials.githubTokenSecretArn`, pass the ARNs to `TaskOrchestrator` via `additionalRuntimeArns` and `additionalSecretArns` so the Lambda has IAM permission. See [Repo onboarding](../design/REPO_ONBOARDING.md) for the full model.
+A per-repo token secret (`--token-secret-arn`, or `credentials.githubTokenSecretArn`) holds the GitHub token of the platform's own reads, checks and status comments for the repository. On the compute backends the stack deploys, the agent clones and pushes with the platform's token.
+
+If you use a custom runtime ARN or GitHub token secret (`--runtime-arn` and `--token-secret-arn`, or `compute.runtimeArn` and `credentials.githubTokenSecretArn`), pass the ARNs to `TaskOrchestrator` via `additionalRuntimeArns` and `additionalSecretArns` so the Lambda has IAM permission. `FanOutConsumer`, whose function posts the status comments, has no such property: the function is granted the platform's GitHub token secret, and for a repository whose record names a token secret of its own it posts no status comment on GitHub unless its role can read that secret. See [Repo onboarding](../design/REPO_ONBOARDING.md) for the full model.
 
 #### Build-regression gating (important for non-mise repos)
 
 Before opening a PR, the agent runs a **build** and **lint** command in its cloud container — once on the clean clone (baseline) and again after its changes. If the build was green before and fails after, the task fails (a build-**regression** gate). This is a compile/test verification, **not** a deployment — your app's actual deploy stays in your own CI/CD after the PR merges.
 
-The command defaults to **`mise run build`** / **`mise run lint`**. A repo that uses [mise](https://mise.jdx.dev/) with `build` / `lint` tasks gets gating for free. A repo that uses npm, gradle, cargo, make, etc. **must set `pipeline.buildCommand`** (and optionally `lintCommand`) to its real command — otherwise the default `mise run build` finds no task, **build-regression gating is silently OFF, and a change that breaks the build still reports success**. When that happens the agent surfaces a `⚠️ Build-regression gating is OFF` warning on the PR so the gap is visible, but the fix is to configure the command. For #247 orchestration this matters doubly: dependent sub-issues stack onto a predecessor's branch, so an unverified broken predecessor propagates downstream.
+The command defaults to **`mise run build`** / **`mise run lint`**. A repo that uses [mise](https://mise.jdx.dev/) with `build` / `lint` tasks gets gating for free. A repo that uses npm, gradle, cargo, make, etc. **must set its build command** (and optionally its lint command) to its real command, with `bgagent repo onboard owner/repo --build-command 'npm run build && npm test'` (and `--lint-command`) or with `pipeline.buildCommand` (and `lintCommand`) in its Blueprint — otherwise the default `mise run build` finds no task, **build-regression gating is silently OFF, and a change that breaks the build still reports success**. When that happens the agent surfaces a `⚠️ Build-regression gating is OFF` warning on the PR so the gap is visible, but the fix is to configure the command. For #247 orchestration this matters doubly: dependent sub-issues stack onto a predecessor's branch, so an unverified broken predecessor propagates downstream.
 
-Redeploy after changing Blueprints: `mise //cdk:deploy`. A redeploy writes the overrides a definition declares. It does not clear one that was deleted from the definition: see [Removing a per-repo override](./USER_GUIDE.md#removing-a-per-repo-override).
+Redeploy after changing Blueprints: `mise //cdk:deploy`. A redeploy writes the overrides a definition declares. It does not clear one that was deleted from the definition, except the lists of MCP servers and skills, which it removes when the definition lists none: see [Removing a per-repo override](./USER_GUIDE.md#removing-a-per-repo-override).
 
 ### Stack decomposition and synthesis budgets
 
@@ -126,7 +136,7 @@ The default image (`agent/Dockerfile`) includes Python, Node 24 (LTS), `git`, `g
 
 A blueprint can declare its own `security.cedarPolicies` rules on top of the built-in hard/soft-deny starter set. Hard-deny rules absolutely block a tool call; soft-deny rules pause the agent and ask a human before proceeding.
 
-See the [Cedar policy guide](./CEDAR_POLICY_GUIDE.md) for the full authoring reference — vocabulary (`execute_bash`, `write_file`, `context.command`, `context.file_path`), annotations (`@rule_id`, `@tier`, `@approval_timeout_s`, `@severity`, `@category`), worked examples, multi-match rules, and cross-engine parity testing with [`contracts/cedar-parity/`](../../contracts/cedar-parity/) fixtures.
+See the [Cedar policy guide](./CEDAR_POLICY_GUIDE.md) for the full authoring reference — vocabulary (`execute_bash`, `write_file`, `context.command`, `context.file_path`), annotations (`@rule_id`, `@tier`, `@approval_timeout_s`, `@severity`, `@category`), worked examples, and multi-match rules.
 
 ### Other options
 
@@ -232,6 +242,7 @@ Token ratio 1.169; cost ratio 1.169 — identical. **The per-token rate is uncha
 | Per task, CLI | `bgagent submit --max-budget <dollars>` (`cli/src/commands/submit.ts`), range 0.01–100 | Works |
 | Per task, REST | `max_budget_usd` in the `POST /v1/tasks` body | Works |
 | Local batch only | `MAX_BUDGET_USD` shell env, when running `entrypoint.py` directly | Works locally; **ignored** by the deployed AgentCore **server** mode, which reads the budget from the `/invocations` JSON body |
+| Per repo, CLI | `bgagent repo onboard <owner/repo> --max-budget <dollars>` (`cli/src/repo-settings.ts`), range 0.01–100 | Works — persisted to `RepoTable.max_budget_usd` without a deploy |
 | Per repo, Blueprint | `agent.maxBudgetUsd` on the repo's `Blueprint` construct | Works — persisted to `RepoTable.max_budget_usd`; same `0.01`–`100` range as the CLI, validated at CDK synth so an out-of-range value cannot deploy. See [Per-repo overrides](./USER_GUIDE.md#per-repo-overrides). |
 | Platform default | — | None by design: **unset means unlimited** |
 
@@ -451,10 +462,10 @@ After deployment, the stack emits these outputs (retrieve with `aws cloudformati
 | `BudgetTableName` | DynamoDB table for recurring user/team limits and monthly estimated spend |
 | `WebhookTableName` | DynamoDB table for webhook integrations |
 | `RepoTableName` | DynamoDB table for per-repo Blueprint config |
-| `CedarWasmLayerArn` | Lambda layer ARN for the Cedar WASM policy engine |
 | `TraceArtifactsBucketName` | S3 bucket for agent trace artifacts (7-day lifecycle) |
 | `GitHubTokenSecretArn` | Secrets Manager secret ARN for the GitHub PAT |
 | `OperationalAlertsTopicArn` | ARN of the `OperationalAlerts` topic, the SNS topic that every CloudWatch alarm of the stack notifies (Lambda errors, DLQ depth, monthly budgets, webhook screening, XSS matches on the signed webhook routes) |
+| `DnsFirewallMode` | What the DNS firewall does with a lookup of a name off its allowlist: `ALERT` (logged and answered) or `BLOCK` (answered with no data). Set by the context key `dnsFirewallEnforce`. In the split topology the output is on `${stackName}-network` |
 
 When the Slack or Linear integrations are enabled, the stack emits additional outputs (e.g. `Slack*` and `Linear*` secret ARNs and integration table names).
 
@@ -496,8 +507,8 @@ Everything that runs on AWS: the CDK stack, Lambda handlers, and DynamoDB table 
 | Change task validation or admission | `cdk/src/handlers/shared/validation.ts`, `cdk/src/handlers/shared/create-task-core.ts` |
 | Modify the orchestration flow | `cdk/src/handlers/orchestrate-task.ts`, `cdk/src/handlers/shared/orchestrator.ts` |
 | Change how context is assembled for the agent | `cdk/src/handlers/shared/context-hydration.ts` |
-| Add a DynamoDB table or modify a schema | `cdk/src/constructs/` (one construct per table) |
-| Onboard repos or change Blueprint behavior | `cdk/src/constructs/blueprint.ts`, `cdk/src/stacks/agent.ts` |
+| Add a DynamoDB table or modify a schema | `cdk/src/constructs/`: one construct per platform table (`*-table.ts`); an integration's tables are declared in its `*-integration.ts`, with the helpers of `integration-parts.ts` |
+| Onboard repos or change Blueprint behavior | `cdk/src/blueprints/definitions.ts` (the repositories), `cdk/src/constructs/blueprint.ts` |
 | Change webhook authentication | `cdk/src/handlers/webhook-authorizer.ts`, `cdk/src/handlers/webhook-create-task.ts` |
 | Add or update tests | `cdk/test/` mirrors `cdk/src/` - each handler and construct has a colocated test file |
 

@@ -802,7 +802,7 @@ describe('LambdaMicrovmCompute — image provisioned from a managed base image',
 
   /**
    * Every statement on the execution role's inline policies, flattened. The role's
-   * grants arrive from several sources (CDK `grantRead`/`grantReadWrite` plus
+   * grants arrive from several sources (CDK `grantRead`/`grantWrite` plus
    * hand-written statements), and CDK may split them across policies, so the
    * assertions below work from one flattened list rather than a policy index.
    */
@@ -843,8 +843,8 @@ describe('LambdaMicrovmCompute — image provisioned from a managed base image',
   test('execution role gets the channel-OAuth PREFIX grant, GetSecretValue only', () => {
     // Per-workspace secrets are created by the CLI at setup, so the name is
     // unknown at synth and a prefix is the only expressible scope (mirroring
-    // ecs-agent-cluster). Without it a Linear/Jira task's 👀→✅ reaction and the
-    // channel MCP silently no-op.
+    // ecs-agent-cluster). Without it a Linear/Jira task's 👀→✅ reaction
+    // silently no-ops.
     const prefixStatement = executionRoleStatements().find(
       statement => JSON.stringify(statement.Resource ?? '').includes('bgagent-linear-oauth-*'),
     )!;
@@ -881,13 +881,14 @@ describe('LambdaMicrovmCompute — image provisioned from a managed base image',
     expect(resources).not.toContain('*');
   });
 
-  test('execution role gets AgentCore Memory read+write so learning actually persists', () => {
+  test('execution role gets AgentCore Memory write, and no read, so learning actually persists', () => {
     // MEMORY_ID reaches the agent in agent_payload either way, so without the
     // grant the write is ATTEMPTED and fails closed (AccessDenied → logged,
     // non-fatal), i.e. learning silently never persists on this substrate.
-    const rendered = JSON.stringify(executionRoleStatements());
-    expect(rendered).toContain('bedrock-agentcore:CreateEvent');
-    expect(rendered).toContain('bedrock-agentcore:RetrieveMemoryRecords');
+    // The memory grant is the role's only bedrock-agentcore statement here.
+    const actions = executionRoleStatements().flatMap(statement => statement.Action)
+      .filter(action => action.startsWith('bedrock-agentcore:'));
+    expect(actions).toEqual(['bedrock-agentcore:CreateEvent']);
   });
 
   test('execution role can write to the APPLICATION_LOGS group platform_config names', () => {

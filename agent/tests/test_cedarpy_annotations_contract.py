@@ -9,17 +9,21 @@ engine relies on — ``@rule_id``, ``@tier``, ``@approval_timeout_s``,
 If cedarpy's annotation surface ever changes shape (renamed key, dropped
 values, typed coercion), this test flips red BEFORE the engine's
 annotation-merging logic starts returning subtly-wrong answers.
-
-Parity with the TypeScript side is tested separately in
-``test_cedar_parity.py`` against the shared ``contracts/cedar-parity/``
-fixtures; this module validates only the agent-side API shape.
 """
 
 import json
+import re
+import tomllib
+from pathlib import Path
 
 # Hard import (not importorskip): this module pins what the engine relies on in
 # cedarpy. Without cedarpy it must fail the run, not drop out of it.
 import cedarpy
+
+# A cedarpy bump is made by hand, in a change of its own: run this module,
+# test_policy_builtin_rules.py and test_policy_three_outcome.py against the new
+# version, then change the version here and in pyproject.toml.
+_PINNED_CEDARPY = "4.12.2"
 
 _ANNOTATED_POLICY = (
     '@tier("soft") '
@@ -154,3 +158,33 @@ class TestMultiMatchDiagnostics:
         assert len(r.diagnostics.reasons) == 2, (
             f"expected 2 matching policies, got {r.diagnostics.reasons}"
         )
+
+
+def _requirements_on_cedarpy(toml: object) -> list[str]:
+    """Every requirement on cedarpy among the strings of a parsed TOML value, whitespace removed."""
+    if isinstance(toml, str):
+        spec = re.sub(r"\s", "", toml)
+        return [spec] if re.match(r"cedarpy(?![\w.-])", spec, re.IGNORECASE) else []
+    if isinstance(toml, dict):
+        toml = list(toml.values())
+    children = toml if isinstance(toml, list) else []
+    return [found for child in children for found in _requirements_on_cedarpy(child)]
+
+
+def test_pyproject_requires_exactly_the_pinned_cedarpy():
+    agent = Path(__file__).resolve().parents[1]
+    pyproject = tomllib.loads((agent / "pyproject.toml").read_text(encoding="utf-8"))
+    pin = [f"cedarpy=={_PINNED_CEDARPY}"]
+    # Named once in the file, as a dependency of the project itself: the image installs
+    # those, and neither a dependency group nor an optional dependency.
+    assert _requirements_on_cedarpy(pyproject) == pin
+    assert _requirements_on_cedarpy(pyproject["project"]["dependencies"]) == pin
+    # No entry for it in [tool.uv.sources], whose keys are package names.
+    sources = pyproject["tool"].get("uv", {}).get("sources", {})
+    assert _requirements_on_cedarpy(list(sources)) == []
+    # The lock is what gets installed: that version, from PyPI, as a dependency of the project.
+    lock = tomllib.loads((agent / "uv.lock").read_text(encoding="utf-8"))
+    locked = [(p["version"], p["source"]) for p in lock["package"] if p["name"] == "cedarpy"]
+    assert locked == [(_PINNED_CEDARPY, {"registry": "https://pypi.org/simple"})]
+    project = next(p for p in lock["package"] if p["name"] == pyproject["project"]["name"])
+    assert {"name": "cedarpy"} in project["dependencies"]

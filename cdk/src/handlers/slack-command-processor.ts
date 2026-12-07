@@ -24,9 +24,8 @@ import { logger } from './shared/logger';
 import { lookupRepo } from './shared/repo-config';
 import { slackFetch } from './shared/slack-api';
 import { getSlackSecret, SLACK_SECRET_PREFIX } from './shared/slack-verify';
-import type { Attachment } from './shared/types';
+import { buildCreateTaskFailureMessage } from './shared/tracker-intake';
 import { makeDocClient } from './shared/ua';
-import { MAX_INLINE_ATTACHMENT_SIZE_BYTES, MAX_TOTAL_INLINE_SIZE_BYTES } from './shared/validation';
 import { CODING_WORKFLOW_ID } from './shared/workflows';
 import type { SlackCommandPayload } from './slack-commands';
 
@@ -46,15 +45,6 @@ export interface SlashCommandEvent extends BasePayload, SlackCommandPayload {
   readonly source: 'slash';
 }
 
-/** Metadata for a file attached to a Slack message. */
-export interface SlackFileRef {
-  readonly id: string;
-  readonly name: string;
-  readonly mimetype: string;
-  readonly size: number;
-  readonly url_private_download: string;
-}
-
 /** @mention invocation — no response_url; reply via chat.postMessage in-thread. */
 export interface MentionEvent extends BasePayload {
   readonly source: 'mention';
@@ -62,25 +52,14 @@ export interface MentionEvent extends BasePayload {
   readonly mention_thread_ts?: string;
   /** The mention itself, which carries the progress reactions. */
   readonly mention_message_ts?: string;
-  readonly files?: readonly SlackFileRef[];
+  /** How many attachments (files, images, snippets) Slack lists on the message. */
+  readonly file_count?: number;
+  /** What the events handler of the release before sends in place of the count. */
+  readonly files?: readonly unknown[];
 }
 
 /** Discriminated union of the inbound events the processor accepts. */
 export type CommandProcessorEvent = SlashCommandEvent | MentionEvent;
-
-/**
- * Legacy shape — the slash-command acknowledger (`slack-commands.ts`) forwards
- * payloads without a `source` field. Normalize those into SlashCommandEvent so
- * the handler body only has to reason about the discriminated union.
- */
-type RawEvent = CommandProcessorEvent | SlackCommandPayload;
-
-function normalizeEvent(event: RawEvent): CommandProcessorEvent {
-  if ('source' in event && event.source) {
-    return event;
-  }
-  return { ...event, source: 'slash' };
-}
 
 const ddb = makeDocClient();
 
@@ -91,11 +70,8 @@ const CHANNEL_MAPPING_TABLE = process.env.SLACK_CHANNEL_MAPPING_TABLE_NAME;
 /** Link code TTL. */
 const LINK_CODE_TTL_S = 10 * 60; // 10 minutes
 
-/** Random bytes for slash-command account-link codes (→ 6 hex chars). */
-const LINK_CODE_ENTROPY_BYTES = 3;
-
-/** Prefix length when logging Slack response_url values (avoid leaking tokens). */
-const RESPONSE_URL_LOG_PREFIX_LEN = 80;
+/** Random bytes for slash-command account-link codes (→ 10 hex chars). */
+const LINK_CODE_ENTROPY_BYTES = 5;
 
 /**
  * Async processor for Slack slash commands and @mention triggers.
@@ -104,8 +80,7 @@ const RESPONSE_URL_LOG_PREFIX_LEN = 80;
  * Posts results back to Slack via `response_url` (slash commands) or
  * `chat.postMessage` (@mentions).
  */
-export async function handler(raw: RawEvent): Promise<void> {
-  const event = normalizeEvent(raw);
+export async function handler(event: CommandProcessorEvent): Promise<void> {
   const text = (event.text ?? '').trim();
   const parts = text.split(/\s+/);
   const subcommand = parts[0]?.toLowerCase() ?? '';
@@ -128,18 +103,6 @@ export async function handler(raw: RawEvent): Promise<void> {
         break;
       case 'link':
         await handleLink(event, reply);
-        break;
-      case 'help':
-        await reply(
-          '*Using Shoof*\n\n'
-          + '*Submit a task:* Mention `@Shoof` in any channel:\n'
-          + '> `@Shoof fix the login bug in org/repo#42`\n'
-          + '> `@Shoof update the README in org/repo`\n\n'
-          + '*Private submissions:* DM Shoof directly.\n\n'
-          + '*Cancel a task:* Use the Cancel button in the thread.\n\n'
-          + '*Link your account:* `/bgagent link` — one-time setup.\n\n'
-          + 'Reactions on your message show progress: :eyes: → :hourglass_flowing_sand: → :white_check_mark:',
-        );
         break;
       default:
         await reply('Use `@Shoof` to submit tasks, or `/bgagent link` to link your account.\nTry `/bgagent help` for more info.');
@@ -270,6 +233,17 @@ async function findRepoReference(references: RepoReference[]): Promise<RepoRefer
 }
 
 async function handleSubmit(event: MentionEvent, message: string, reply: ReplyFn): Promise<void> {
+  // Checked first: a message that carries an attachment starts no task, with or without words.
+  if (event.file_count || event.files?.length) {
+    await reply(
+      'Attachments in Slack (files, images, snippets) do not reach the agent, so this message started no task. '
+      + 'To give the agent a file, use `bgagent submit --attachment` from the CLI. '
+      + 'To go on without it, send the request as text: that starts a new task and is not added to one that is already running.',
+    );
+    await swapReaction(event, 'eyes', 'x');
+    return;
+  }
+
   if (!message) {
     await reply('Usage: `/bgagent submit org/repo#42 description`');
     return;
@@ -335,15 +309,6 @@ async function handleSubmit(event: MentionEvent, message: string, reply: ReplyFn
     channelMetadata.slack_message_ts = event.mention_message_ts;
   }
 
-  // Extract file attachments from the Slack event (if present).
-  // Files are downloaded from Slack CDN and passed as inline base64 attachments.
-  const attachments = await extractSlackFileAttachments(event, reply);
-  if (attachments === null) {
-    // extractSlackFileAttachments already replied with the error
-    await swapReaction(event, 'eyes', 'x');
-    return;
-  }
-
   // Create the task through the shared core.
   const result = await createTaskCore(
     {
@@ -355,7 +320,6 @@ async function handleSubmit(event: MentionEvent, message: string, reply: ReplyFn
       // default/agent-v1 (which never commits or opens a PR). Mirrors the Jira
       // processor. See CODING_WORKFLOW_ID.
       workflow_ref: CODING_WORKFLOW_ID,
-      ...(attachments.length > 0 && { attachments }),
     },
     {
       userId: platformUserId,
@@ -374,7 +338,10 @@ async function handleSubmit(event: MentionEvent, message: string, reply: ReplyFn
   }
 
   const errMsg = body.error?.message ?? 'Unknown error';
-  await reply(`:x: Failed to create task: ${errMsg}`);
+  // A budget refusal is answered with the fixed sentence, which carries no amount and no team id.
+  await reply(result.statusCode === 429
+    ? buildCreateTaskFailureMessage(429, result.body)
+    : `:x: Failed to create task: ${errMsg}`);
   // Swap reaction to :x: on the mention message.
   await swapReaction(event, 'eyes', 'x');
 }
@@ -382,14 +349,16 @@ async function handleSubmit(event: MentionEvent, message: string, reply: ReplyFn
 // ─── Link ─────────────────────────────────────────────────────────────────────
 
 async function handleLink(event: CommandProcessorEvent, reply: ReplyFn): Promise<void> {
-  // Generate a 6-character alphanumeric code.
+  // Generate a 10-character hex code.
   const code = crypto.randomBytes(LINK_CODE_ENTROPY_BYTES).toString('hex').toUpperCase();
   const now = new Date().toISOString();
   const ttl = Math.floor(Date.now() / 1000) + LINK_CODE_TTL_S;
 
-  // Store the pending link record.
+  // Store the pending link record. A code that is already in the table keeps its
+  // row: the write fails, and the handler asks the user to try again.
   await ddb.send(new PutCommand({
     TableName: USER_MAPPING_TABLE,
+    ConditionExpression: 'attribute_not_exists(slack_identity)',
     Item: {
       slack_identity: `pending#${code}`,
       slack_team_id: event.team_id,
@@ -474,145 +443,6 @@ async function checkChannelAccess(teamId: string, channelId: string): Promise<{ 
   }
 }
 
-// ─── Slack File Extraction ───────────────────────────────────────────────────
-
-/** Max number of file attachments per Slack message. */
-const SLACK_FILE_MAX_COUNT = 10;
-
-/** MIME types supported for attachments (must match validation.ts — PNG/JPEG only). */
-const SUPPORTED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg']);
-const SUPPORTED_FILE_MIMES = new Set([
-  'text/plain', 'text/csv', 'text/markdown', 'application/json',
-  'application/pdf', 'text/x-log',
-]);
-
-/**
- * Download Slack file attachments and convert them to inline Attachment objects.
- * Returns null if validation fails (reply already sent). Returns an empty array
- * if no files are attached.
- *
- * Implements atomic failure semantics: if ANY file fails validation or download,
- * the entire submission is rejected with a descriptive error listing all failures.
- */
-async function extractSlackFileAttachments(
-  event: MentionEvent,
-  reply: ReplyFn,
-): Promise<Attachment[] | null> {
-  const files = event.files;
-  if (!files || files.length === 0) return [];
-
-  if (files.length > SLACK_FILE_MAX_COUNT) {
-    await reply(`:x: Task not created. Too many attachments (${files.length}, max ${SLACK_FILE_MAX_COUNT}).`);
-    return null;
-  }
-
-  const errors: string[] = [];
-  const attachments: Attachment[] = [];
-
-  const botToken = await getBotToken(event.team_id);
-  if (!botToken) {
-    await reply(':x: Task not created. Cannot download attachments (bot token not found).');
-    return null;
-  }
-
-  // The bytes accepted so far, and why a file of `bytes` more is refused, if it is.
-  // The files reach createTaskCore as inline attachments, so the limits are those
-  // of validateAttachments for inline data: 500 KB per file and 3 MB per task.
-  let totalBytes = 0;
-  const sizeError = (bytes: number): string | undefined => {
-    if (bytes > MAX_INLINE_ATTACHMENT_SIZE_BYTES) {
-      return `too large, ${Math.ceil(bytes / 1024)} KB > ${MAX_INLINE_ATTACHMENT_SIZE_BYTES / 1024} KB limit`;
-    }
-    if (totalBytes + bytes > MAX_TOTAL_INLINE_SIZE_BYTES) {
-      return `more than ${MAX_TOTAL_INLINE_SIZE_BYTES / (1024 * 1024)} MB of attachments in total`;
-    }
-    return undefined;
-  };
-
-  for (const file of files) {
-    // Validate the size Slack declares, before anything is downloaded.
-    const declaredSizeError = sizeError(file.size);
-    if (declaredSizeError) {
-      errors.push(`\`${file.name}\` (${declaredSizeError})`);
-      continue;
-    }
-
-    // Validate MIME type
-    const mime = file.mimetype.toLowerCase();
-    const isImage = SUPPORTED_IMAGE_MIMES.has(mime);
-    const isFile = SUPPORTED_FILE_MIMES.has(mime);
-    if (!isImage && !isFile) {
-      errors.push(`\`${file.name}\` has unsupported type \`${mime}\``);
-      continue;
-    }
-
-    // Validate the download URL points to a legitimate Slack domain before
-    // sending the bot token — prevents SSRF and token exfiltration via crafted events.
-    if (!isSlackFileUrl(file.url_private_download)) {
-      errors.push(`\`${file.name}\` (invalid download URL — not a Slack domain)`);
-      continue;
-    }
-
-    // Download the file from Slack CDN using the bot token
-    try {
-      const response = await fetch(file.url_private_download, {
-        headers: { Authorization: `Bearer ${botToken}` },
-      });
-
-      if (!response.ok) {
-        errors.push(`\`${file.name}\` (download failed: HTTP ${response.status})`);
-        continue;
-      }
-
-      const buffer = Buffer.from(await response.arrayBuffer());
-
-      // Post-download size validation: Slack's declared file.size may differ
-      // from the actual download (e.g., server-side processing, bug, or manipulation).
-      const downloadedSizeError = sizeError(buffer.length);
-      if (downloadedSizeError) {
-        errors.push(`\`${file.name}\` (${downloadedSizeError})`);
-        continue;
-      }
-      totalBytes += buffer.length;
-
-      attachments.push({
-        type: isImage ? 'image' : 'file',
-        content_type: mime,
-        filename: file.name,
-        data: buffer.toString('base64'),
-      });
-    } catch (err) {
-      logger.error('Failed to download Slack file', {
-        filename: file.name,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      errors.push(`\`${file.name}\` (download failed)`);
-    }
-  }
-
-  // Atomic failure: if any file failed, reject the entire submission
-  if (errors.length > 0) {
-    const errorList = errors.length === 1
-      ? errors[0]
-      : `${errors.length} attachment errors: ${errors.join(', ')}`;
-    await reply(`:x: Task not created. ${errorList}. Fix or remove these files and try again.`);
-    return null;
-  }
-
-  return attachments;
-}
-
-/** Validate that a URL points to a legitimate Slack file domain. */
-function isSlackFileUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === 'https:'
-      && (parsed.hostname === 'files.slack.com' || parsed.hostname.endsWith('.slack.com'));
-  } catch {
-    return false;
-  }
-}
-
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 async function lookupPlatformUser(teamId: string, userId: string): Promise<string | null> {
@@ -621,14 +451,17 @@ async function lookupPlatformUser(teamId: string, userId: string): Promise<strin
   const result = await ddb.send(new GetCommand({
     TableName: USER_MAPPING_TABLE,
     Key: { slack_identity: key },
+    ConsistentRead: true,
   }));
 
   if (!result.Item) {
     logger.warn('No user mapping found', { slack_identity: key });
     return null;
   }
-  if (result.Item.status === 'pending') {
-    logger.warn('User mapping is pending', { slack_identity: key });
+  // A link stored without a status counts as active: older links carry none.
+  const status = result.Item.status;
+  if (status !== undefined && status !== 'active') {
+    logger.warn('User mapping is not active', { slack_identity: key, status });
     return null;
   }
   logger.info('Found platform user', { slack_identity: key, platform_user_id: result.Item.platform_user_id });
@@ -662,7 +495,6 @@ async function lookupChannelDefaultRepo(teamId: string, channelId: string): Prom
 
 async function postToSlack(responseUrl: string, text: string): Promise<void> {
   logger.info('Posting to Slack response_url', {
-    response_url: responseUrl.substring(0, RESPONSE_URL_LOG_PREFIX_LEN),
     text_length: text.length,
   });
   try {
@@ -675,7 +507,6 @@ async function postToSlack(responseUrl: string, text: string): Promise<void> {
       const body = await response.text().catch(() => '');
       logger.warn('Failed to post to Slack response_url', {
         status: response.status,
-        response_url: responseUrl.substring(0, RESPONSE_URL_LOG_PREFIX_LEN),
         body,
       });
     } else {

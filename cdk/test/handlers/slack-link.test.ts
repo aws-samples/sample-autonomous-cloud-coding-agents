@@ -27,6 +27,11 @@ jest.mock('@aws-sdk/lib-dynamodb', () => ({
   PutCommand: jest.fn((input: unknown) => ({ _type: 'Put', input })),
   DeleteCommand: jest.fn((input: unknown) => ({ _type: 'Delete', input })),
 }));
+// The pool holds every caller as an enabled user. What the handler answers another caller is in the suite of shared/account-link.
+jest.mock('@aws-sdk/client-cognito-identity-provider', () => ({
+  CognitoIdentityProviderClient: jest.fn(() => ({ send: jest.fn(async () => ({ Enabled: true })) })),
+  AdminGetUserCommand: jest.fn((input: unknown) => ({ input })),
+}));
 
 jest.mock('ulid', () => ({ ulid: jest.fn(() => 'REQ-ULID') }));
 
@@ -124,8 +129,8 @@ describe('slack-link handler', () => {
           slack_user_id: 'U_slack',
         },
       })
-      .mockResolvedValueOnce({}) // Put (confirmed mapping)
-      .mockResolvedValueOnce({}); // Delete (pending)
+      .mockResolvedValueOnce({ Attributes: { slack_team_id: 'T1', slack_user_id: 'U_slack' } }) // Delete (pending): returns the row
+      .mockResolvedValueOnce({}); // Put (confirmed mapping)
 
     const result = await handler(makeEvent({ code: 'abc123' }, 'cognito-user-1'));
     expect(result.statusCode).toBe(200);
@@ -133,6 +138,7 @@ describe('slack-link handler', () => {
     expect(putCall).toBeTruthy();
     expect(putCall![0].input.Item.slack_identity).toBe('T1#U_slack');
     expect(putCall![0].input.Item.platform_user_id).toBe('cognito-user-1');
+    expect(putCall![0].input.Item.status).toBe('active');
 
     const deleteCall = ddbSend.mock.calls.find(([cmd]) => cmd._type === 'Delete');
     expect(deleteCall).toBeTruthy();
@@ -144,7 +150,7 @@ describe('slack-link handler', () => {
       .mockResolvedValueOnce({
         Item: { slack_identity: 'pending#ABC123', status: 'pending', ttl: FUTURE_TTL, slack_team_id: 'T1', slack_user_id: 'U1' },
       })
-      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ Attributes: { slack_team_id: 'T1', slack_user_id: 'U1' } })
       .mockResolvedValueOnce({});
 
     await handler(makeEvent({ code: '  abc123  ' }, 'cognito-user-1'));

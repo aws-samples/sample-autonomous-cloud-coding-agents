@@ -1539,6 +1539,35 @@ describe('screenWithGuardrail', () => {
   });
 });
 
+describe('screenWithGuardrail without a guardrail', () => {
+  // The module reads the guardrail's id and version when it is loaded: this copy was loaded without them.
+  let unconfigured: typeof import('../../../src/handlers/shared/context-hydration');
+
+  beforeAll(() => {
+    const env = jest.replaceProperty(process, 'env', { ...process.env, GUARDRAIL_ID: undefined, GUARDRAIL_VERSION: undefined });
+    jest.isolateModules(() => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- a copy of the module loaded without the guardrail variables
+      unconfigured = require('../../../src/handlers/shared/context-hydration');
+    });
+    env.restore();
+  });
+
+  test('outside a Lambda function, resolves to undefined', async () => {
+    await expect(unconfigured.screenWithGuardrail('some text', 'TASK001')).resolves.toBeUndefined();
+    expect(mockBedrockSend).not.toHaveBeenCalled();
+  });
+
+  test('inside a Lambda function, rejects with GuardrailScreeningError', async () => {
+    const env = jest.replaceProperty(process, 'env', { ...process.env, AWS_LAMBDA_FUNCTION_NAME: 'orchestrator' });
+    try {
+      await expect(unconfigured.screenWithGuardrail('some text', 'TASK001')).rejects.toBeInstanceOf(unconfigured.GuardrailScreeningError);
+      expect(mockBedrockSend).not.toHaveBeenCalled();
+    } finally {
+      env.restore();
+    }
+  });
+});
+
 // ---------------------------------------------------------------------------
 // hydrateContext — guardrail screening
 // ---------------------------------------------------------------------------

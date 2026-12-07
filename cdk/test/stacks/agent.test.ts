@@ -34,6 +34,20 @@ import * as lambdaMicrovmCompute from '../../src/constructs/lambda-microvm-compu
 import { buildAppId, SolutionUaAspect } from '../../src/constructs/solution-ua-aspect';
 import { AgentStack, publishGuardrailVersion } from '../../src/stacks/agent';
 
+/** The actions of the CDK's Memory.grantWrite (the first) and Memory.grantRead. */
+const MEMORY_ACTIONS = [
+  'CreateEvent', 'GetEvent', 'ListEvents', 'ListActors', 'ListSessions', 'GetMemoryRecord', 'RetrieveMemoryRecords', 'ListMemoryRecords',
+].map(action => `bedrock-agentcore:${action}`);
+
+/** Those of MEMORY_ACTIONS that the policies of a role allow, its overflow policies included. */
+function memoryActions(template: Template, role: string): string[] {
+  const allowed = ['AWS::IAM::Policy', 'AWS::IAM::ManagedPolicy'].flatMap(type => Object.entries(template.findResources(type)))
+    .filter(([id]) => id.startsWith(role))
+    .flatMap(([, policy]) => policy.Properties.PolicyDocument.Statement as { Action: string | string[] }[])
+    .flatMap(statement => statement.Action);
+  return MEMORY_ACTIONS.filter(action => allowed.includes(action));
+}
+
 describe('AgentStack', () => {
   let template: Template;
   let concurrencyMaintenance: Template;
@@ -251,21 +265,10 @@ describe('AgentStack', () => {
     template.hasOutput('BedrockModelIds', { Value: DEFAULT_BEDROCK_MODEL_IDS.join(',') });
   });
 
-  test('outputs CedarWasmLayerArn', () => {
-    template.hasOutput('CedarWasmLayerArn', {});
-  });
-
   test('enables Agent Registry by default', () => {
     template.hasOutput('AgentRegistryId', {});
     template.hasOutput('AgentRegistryArn', {});
     template.hasOutput('RegistryApiUrl', {});
-  });
-
-  test('creates the Cedar-wasm Lambda layer', () => {
-    template.resourceCountIs('AWS::Lambda::LayerVersion', 1);
-    template.hasResourceProperties('AWS::Lambda::LayerVersion', {
-      CompatibleRuntimes: ['nodejs22.x', 'nodejs24.x'],
-    });
   });
 
   test('runtime receives TASK_APPROVALS_TABLE_NAME env var', () => {
@@ -734,6 +737,15 @@ describe('AgentStack', () => {
     template.resourceCountIs('AWS::Cognito::UserPool', 1);
   });
 
+  test('the Cognito routes of Slack, Linear and Jira are behind the authorizer of TaskApi, the only Cognito authorizer of the root stack', () => {
+    const authorizers = Object.keys(template.findResources('AWS::ApiGateway::Authorizer', { Properties: { Type: 'COGNITO_USER_POOLS' } }));
+    expect(authorizers).toEqual([expect.stringMatching(/^TaskApiAuthorizer/)]);
+    const routes = Object.entries(template.findResources('AWS::ApiGateway::Method'))
+      .filter(([logicalId]) => /^TaskApi(slacklinkPOST|linearlinkPOST|linearworkspacesslugDELETE|jiralinkPOST)/.test(logicalId));
+    expect(routes).toHaveLength(4);
+    for (const [, route] of routes) expect(route.Properties.AuthorizerId).toEqual({ Ref: authorizers[0] });
+  });
+
   test('sets 90-day retention on runtime log groups', () => {
     template.hasResourceProperties('AWS::Logs::LogGroup', {
       LogGroupName: Match.stringLikeRegexp('APPLICATION_LOGS'),
@@ -762,6 +774,16 @@ describe('AgentStack', () => {
   test('creates DNS Firewall rule group', () => {
     template.hasResourceProperties('AWS::Route53Resolver::FirewallRuleGroup', {
       Name: 'agent-egress-policy',
+    });
+  });
+
+  test('DNS Firewall logs a name off the allowlist, and the allowlist names the hosts of the deployed trackers', () => {
+    template.hasResourceProperties('AWS::Route53Resolver::FirewallRuleGroup', {
+      FirewallRules: Match.arrayWith([Match.objectLike({ Action: 'ALERT', Priority: 300, BlockResponse: Match.absent() })]),
+    });
+    template.hasResourceProperties('AWS::Route53Resolver::FirewallDomainList', {
+      Name: 'blueprint-additional',
+      Domains: ['api.linear.app', 'api.atlassian.com', '*.webtrigger.atlassian.app'],
     });
   });
 
@@ -1029,7 +1051,7 @@ describe('AgentStack', () => {
   });
 
   test('the fan-out consumer can reach BOTH surfaces\' credentials registries', () => {
-    // Its Jira and Linear props are OPTIONAL on the construct, so dropping one
+    // The construct takes any list of trackers, so dropping one
     // from the stack wiring disables that surface's final-status comment with no
     // synth error and no test failure elsewhere — a silent capability loss. Pin
     // both env vars so the omission fails here instead.
@@ -1059,7 +1081,58 @@ describe('AgentStack', () => {
     expect(asJson).toContain('bgagent-jira-oauth-*');
   });
 
-  test('the stranded-orchestration sweep gets the registry its panel refresh needs', () => {
+  test('the orchestrator and the screenshot processor can reach BOTH surfaces\' credentials registries', () => {
+    // Neither wiring fails synthesis when it is dropped: the orchestrator then loses the
+    // queued notice on that surface, the screenshot processor the preview on its issues.
+    const fns = Object.entries(template.findResources('AWS::Lambda::Function'));
+    for (const prefix of ['TaskOrchestratorOrchestratorFn', 'GitHubScreenshotIntegrationWebhookProcessorFn']) {
+      const vars = fns.find(([id]) => id.startsWith(prefix))?.[1].Properties.Environment.Variables ?? {};
+      expect([prefix, vars.LINEAR_WORKSPACE_REGISTRY_TABLE_NAME, vars.JIRA_WORKSPACE_REGISTRY_TABLE_NAME])
+        .toEqual([prefix, expect.anything(), expect.anything()]);
+    }
+    // The processor finds the reply of an iteration through each tracker's task-table index.
+    const processorPolicies = JSON.stringify(Object.entries(template.findResources('AWS::IAM::Policy'))
+      .filter(([id]) => id.startsWith('GitHubScreenshotIntegrationWebhookProcessorFn')));
+    expect(processorPolicies).toContain('/index/LinearIssueIndex');
+    expect(processorPolicies).toContain('/index/JiraIssueIndex');
+  });
+
+  test('only these functions can store a rotated OAuth token of a tracker', () => {
+    // The write on a tracker's OAuth secrets is one argument of grantFeedback: a function that
+    // gains or loses it shows here.
+    const writers = (secrets: string) => [...new Set(
+      ['AWS::IAM::Policy', 'AWS::IAM::ManagedPolicy']
+        .flatMap(type => [template, ...nestedStacks.map(nested => nested.template)].flatMap(each => Object.entries(each.findResources(type))))
+        .filter(([, policy]) => policy.Properties.PolicyDocument.Statement.some((statement: { Action: string | string[]; Resource: unknown }) =>
+          [statement.Action].flat().includes('secretsmanager:PutSecretValue') && JSON.stringify(statement.Resource).includes(secrets)))
+        .map(([id]) => id.replace(/ServiceRole(DefaultPolicy|OverflowPolicy\d+)[0-9A-F]{8}$/, '')),
+    )].sort();
+
+    expect(writers(':secret:bgagent-linear-oauth-*')).toEqual([
+      'FanOutConsumerFanOutFn', 'GitHubScreenshotIntegrationWebhookProcessorFn', 'LinearIntegrationWebhookProcessorFn',
+      'TaskOrchestratorOrchestratorFn',
+    ]);
+    expect(writers(':secret:bgagent-jira-oauth-*')).toEqual([
+      'FanOutConsumerFanOutFn', 'GitHubScreenshotIntegrationWebhookProcessorFn', 'IterationHeartbeatSweepFn',
+      'JiraIntegrationWebhookProcessorFn', 'OrchestrationReconcilerReconcilerFn', 'StrandedOrchestrationReconcilerReconcilerFn',
+      'TaskOrchestratorOrchestratorFn',
+    ]);
+  });
+
+  test('only the functions that resolve a Linear token without the write on its secret are told not to refresh it', () => {
+    // grantFeedback sets the variable where it leaves the write out, and Linear's resolver reads it:
+    // none of the four holders of the write in the test above is among these.
+    const told = Object.fromEntries([template, ...nestedStacks.map(nested => nested.template)]
+      .flatMap(each => Object.entries(each.findResources('AWS::Lambda::Function')))
+      .map(([id, fn]) => [id.replace(/[0-9A-F]{8}$/, ''), fn.Properties.Environment?.Variables?.LINEAR_OAUTH_REFRESH])
+      .filter(([, refresh]) => refresh !== undefined));
+
+    expect(told).toEqual({
+      IterationHeartbeatSweepFn: 'off', OrchestrationReconcilerReconcilerFn: 'off', StrandedOrchestrationReconcilerReconcilerFn: 'off',
+    });
+  });
+
+  test('the stranded-orchestration sweep gets the registries its panel refresh needs', () => {
     // It shares refreshPanelAndSettle with the live reconciler; without a
     // registry that feedback no-ops and a recovered epic's panel stays stale.
     const fns = template.findResources('AWS::Lambda::Function');
@@ -1068,6 +1141,7 @@ describe('AgentStack', () => {
     const vars = (sweep![1] as { Properties?: { Environment?: { Variables?: Record<string, unknown> } } })
       .Properties?.Environment?.Variables ?? {};
     expect(vars.LINEAR_WORKSPACE_REGISTRY_TABLE_NAME).toBeDefined();
+    expect(vars.JIRA_WORKSPACE_REGISTRY_TABLE_NAME).toBeDefined();
   });
 
   test('every function that reads the per-user concurrency cap gets the one the orchestrator admits against', () => {
@@ -1138,6 +1212,11 @@ describe('AgentStack', () => {
         }),
       ]),
     });
+  });
+
+  test('the runtime role may write AgentCore Memory events and holds none of the memory\'s read actions', () => {
+    // The agent records events; the orchestrator, above, is the reader.
+    expect(memoryActions(template, 'RuntimeExecutionRole')).toEqual(['bedrock-agentcore:CreateEvent']);
   });
 
   test('provisions a single OperationalAlerts SNS topic + CMK and exports its ARN (#629)', () => {
@@ -1650,6 +1729,10 @@ describe('AgentStack with the ECS substrate gate (--context compute_type=ecs)', 
     expect(rolesGrantedTheTable).toContain('AgentSessionRole');
     expect(rolesGrantedTheTable).not.toContain('EcsAgentClusterTaskRole');
   });
+
+  test('the ECS task role may write AgentCore Memory events and holds none of the memory\'s read actions', () => {
+    expect(memoryActions(template, 'EcsAgentClusterTaskRole')).toEqual(['bedrock-agentcore:CreateEvent']);
+  });
 });
 
 describe('AgentStack with the Lambda MicroVMs substrate gate (--context compute_type=lambda-microvm)', () => {
@@ -1880,8 +1963,8 @@ describe('AgentStack with the Lambda MicroVMs substrate gate (--context compute_
     // The platform GitHub PAT secret, by reference to the real stack secret.
     expect(policies).toContain('secretsmanager:GetSecretValue');
     expect(policies).toContain('GitHubTokenSecret');
-    // AgentCore Memory, so cross-task learning persists on this substrate.
-    expect(policies).toContain('bedrock-agentcore:CreateEvent');
+    // AgentCore Memory, write only, so cross-task learning persists on this substrate.
+    expect(memoryActions(template, 'LambdaMicrovmComputeExecutionRole')).toEqual(['bedrock-agentcore:CreateEvent']);
     // Bedrock, scoped to the shared model list rather than a wildcard.
     expect(policies).toContain('bedrock:InvokeModel');
     expect(policies).toContain('inference-profile/us.anthropic.claude-opus-4-8');
@@ -2151,9 +2234,9 @@ describe('AgentStack solution attribution (#319): AWS_SDK_UA_APP_ID via stack-le
     // A loose `toBeGreaterThan` let a whole integration construct disappear
     // unnoticed; the exact count fails if a Lambda is dropped OR if a new one
     // is added without being attributed below.
-    // 48 existing handlers (5 scheduled maintenance jobs nested) + 2 registry
+    // 47 existing handlers (5 scheduled maintenance jobs nested) + 2 registry
     // provisioning handlers + 4 registry API handlers in nested stacks.
-    expect(abcaLambdas.length).toBe(54);
+    expect(abcaLambdas.length).toBe(53);
     // Every ABCA-authored Lambda must carry the canonical `#` app-id. Collect
     // any offenders so a failure names the exact logical id(s) that are naked.
     const unattributed = abcaLambdas
@@ -2410,15 +2493,28 @@ describe('AgentStack Linear identity vault gate (#809)', () => {
       })
       .map(([id]) => id);
 
-    for (const fragment of [
-      'LinearIntegrationWebhookProcessor',
-      'FanOut',
-      'Orchestrator',
-      'OrchestrationReconciler',
-      'IterationHeartbeat',
-      'GitHubScreenshot',
+    // The logical IDs without their hash: a function that gains or loses the wiring shows here.
+    expect(withVaultEnv.map((id) => id.replace(/[0-9A-F]{8}$/, '')).sort()).toEqual([
+      'FanOutConsumerFanOutFn', 'GitHubScreenshotIntegrationWebhookProcessorFn', 'IterationHeartbeatSweepFn',
+      'LinearIntegrationWebhookProcessorFn', 'OrchestrationReconcilerReconcilerFn', 'StrandedOrchestrationReconcilerReconcilerFn',
+      'TaskOrchestratorOrchestratorFn',
+    ]);
+    // The grant, one statement of grantMintToken at a time: those seven and the role the agent runs under hold it, nobody else.
+    // Nested stacks have roles of their own, so their templates are read too.
+    const templates = [template, ...app.node.findAll().filter((child): child is NestedStack => NestedStack.isNestedStack(child)).map(child => Template.fromStack(child))];
+    const holders = (action: string, resource: string) => [...new Set(
+      ['AWS::IAM::Policy', 'AWS::IAM::ManagedPolicy'].flatMap(type => templates.flatMap(each => Object.entries(each.findResources(type))))
+        .filter(([, policy]) => policy.Properties.PolicyDocument.Statement.some((statement: { Action: string | string[]; Resource: unknown }) =>
+          [statement.Action].flat().includes(action) && JSON.stringify(statement.Resource).includes(resource)))
+        .map(([id]) => id.replace(/(ServiceRole)?(DefaultPolicy|OverflowPolicy\d+)[0-9A-F]{8}$/, '')),
+    )].sort();
+    const minters = [...withVaultEnv.map((id) => id.replace(/[0-9A-F]{8}$/, '')), 'RuntimeExecutionRole'].sort();
+    for (const [action, resource] of [
+      ['bedrock-agentcore:GetWorkloadAccessTokenForUserId', '/workload-identity/abca_linear_oauth_LinearVaultWritersStack'],
+      ['bedrock-agentcore:GetResourceOauth2Token', '/oauth2credentialprovider/bgagent-linear-oauth-*'],
+      ['secretsmanager:GetSecretValue', ':secret:bedrock-agentcore-identity!default/oauth2/bgagent-linear-oauth-*'],
     ]) {
-      expect(withVaultEnv.join(' ')).toContain(fragment);
+      expect([action, holders(action, resource)]).toEqual([action, minters]);
     }
     // Every one also carries the workload name, or the env is inert — and they all
     // carry the SAME one. Two Lambdas naming different identities is a partial
@@ -2452,7 +2548,7 @@ describe('AgentStack Linear identity vault gate (#809)', () => {
     const valueImports = (file: string): Set<string> => {
       const src = fs.readFileSync(file, 'utf8');
       const found = new Set<string>();
-      const re = /import\s+(type\s+)?(?:\{[^}]*\}|\*\s+as\s+\w+|\w+)\s+from\s+'(?:\.\/)?(?:shared\/)?([a-z0-9-]+)'/gs;
+      const re = /import\s+(type\s+)?(?:\{[^}]*\}|\*\s+as\s+\w+|\w+)\s+from\s+'(?:\.\/)?((?:shared\/)?[a-z0-9-]+)'/gs;
       for (let m = re.exec(src); m !== null; m = re.exec(src)) {
         if (!m[1]) found.add(m[2]!);
       }
@@ -2476,17 +2572,24 @@ describe('AgentStack Linear identity vault gate (#809)', () => {
         }
       }
     }
-    const reaching = fs.readdirSync(handlersDir)
-      .filter((f) => f.endsWith('.ts'))
-      .filter((f) => [...valueImports(path.join(handlersDir, f))].some((d) => minters.has(d)))
-      .sort();
+    const handlerFiles = fs.readdirSync(handlersDir).filter((f) => f.endsWith('.ts'));
+    const reaching = new Set(handlerFiles
+      .filter((f) => [...valueImports(path.join(handlersDir, f))].some((d) => minters.has(d.replace(/^shared\//, '')))));
+    // A handler that value-imports a reaching handler ('./<name>') runs its code, so it is reaching too.
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const f of handlerFiles) {
+        if (reaching.has(f)) continue;
+        if ([...valueImports(path.join(handlersDir, f))].some((d) => reaching.has(`${d}.ts`))) { reaching.add(f); grew = true; }
+      }
+    }
 
     // linear-webhook is the RECEIVER: it imports the resolver file for
     // getOauthSecretStrict (signature verification) and never mints, so it needs no
     // grant. Everything else here must be wired above, except console-linear, which runs
     // in the operator console stack and is wired there (test/stacks/console.test.ts,
     // "mints Linear tokens through the identity vault when the platform has one").
-    expect(reaching).toEqual([
+    expect([...reaching].sort()).toEqual([
       'console-linear.ts',
       'fanout-task-events.ts',
       'github-webhook-processor.ts',
@@ -2495,6 +2598,7 @@ describe('AgentStack Linear identity vault gate (#809)', () => {
       'linear-webhook.ts',
       'orchestrate-task.ts',
       'orchestration-reconciler.ts',
+      'reconcile-stranded-orchestrations.ts',
     ]);
   });
 });
@@ -2553,6 +2657,30 @@ describe('AgentStack Agent Registry gate', () => {
     expect(() => new AgentStack(app, 'InvalidAgentRegistryContext', {
       env: { account: '123456789012', region: 'us-east-1' },
     })).toThrow("enableAgentRegistry must be true or false, got 'fasle'");
+  });
+});
+
+describe('AgentStack DNS firewall with --context dnsFirewallEnforce=true and Jira not deployed', () => {
+  let template: Template;
+
+  beforeAll(() => {
+    const app = new App({ context: { dnsFirewallEnforce: true, enableJira: false } });
+    template = Template.fromStack(new AgentStack(app, 'DnsEnforceStack', {
+      env: { account: '123456789012', region: 'us-east-1' },
+    }));
+  });
+
+  test('the key reaches the rule group: a name off the allowlist is blocked with NODATA', () => {
+    template.hasResourceProperties('AWS::Route53Resolver::FirewallRuleGroup', {
+      FirewallRules: Match.arrayWith([Match.objectLike({ Action: 'BLOCK', Priority: 300, BlockResponse: 'NODATA' })]),
+    });
+  });
+
+  test('the allowlist names the Linear host and no Atlassian host', () => {
+    template.hasResourceProperties('AWS::Route53Resolver::FirewallDomainList', {
+      Name: 'blueprint-additional',
+      Domains: ['api.linear.app'],
+    });
   });
 });
 

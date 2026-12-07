@@ -26,7 +26,6 @@ See: ``agent/src/channel_mcp.py`` for why there is no Linear MCP.
 
 from __future__ import annotations
 
-import os
 import threading
 import time
 from http import HTTPStatus
@@ -34,7 +33,8 @@ from typing import Any
 
 import requests
 
-from shell import log
+from config import resolve_linear_api_token
+from shell import held_secret, log
 
 #: Linear GraphQL endpoint. Authenticated with the per-workspace
 #: ``actor=app`` OAuth token (``LINEAR_API_TOKEN``, set by config.py from the
@@ -148,9 +148,8 @@ _auth_state_lock = threading.Lock()
 def _enabled(channel_source: str, channel_metadata: dict[str, str] | None) -> str | None:
     """Return the Linear issue id if reactions should fire, else None.
 
-    Gating mirrors ``channel_mcp.configure_channel_mcp`` — the same
-    ``channel_source == 'linear'`` check, plus a metadata presence check so
-    we don't fire GraphQL calls we can't address.
+    Gating: a ``channel_source == 'linear'`` check, plus a metadata presence
+    check so we don't fire GraphQL calls we can't address.
     """
     if channel_source != "linear":
         return None
@@ -172,15 +171,24 @@ def _is_agent_session(channel_metadata: dict[str, str] | None) -> bool:
 
 def _masked(text: str, token: str) -> str:
     """``text`` with ``token``, when one was handed to the call, replaced by ``***``.
-    ``shell.log`` only knows the tokens that are in the environment."""
+    ``shell.log`` no longer knows the token of a task that has ended."""
     return text.replace(token, "***") if token else text
 
 
-def _graphql(query: str, variables: dict[str, Any], token: str = "") -> dict[str, Any] | None:
+def _graphql(
+    query: str,
+    variables: dict[str, Any],
+    token: str = "",
+    channel_metadata: dict[str, str] | None = None,
+) -> dict[str, Any] | None:
     """POST a GraphQL query. Return parsed data on success, None on any failure.
 
     The request is authenticated with ``token`` when one is given, and with
-    ``LINEAR_API_TOKEN`` of the environment otherwise.
+    the ``LINEAR_API_TOKEN`` the task holds otherwise.
+
+    After a 401 for the token the task holds, the workspace's stored token is
+    read again (``channel_metadata`` names its secret). When it has changed, the
+    call is sent once more with it, and only that answer counts for the circuit.
 
     Swallows network / auth / schema errors with a WARN log — reactions are
     advisory and never gate the pipeline. After
@@ -196,7 +204,7 @@ def _graphql(query: str, variables: dict[str, Any], token: str = "") -> dict[str
         log("DEBUG", "linear_reactions: auth circuit still open; short-circuiting call")
         return None
 
-    authorization = token or os.environ.get("LINEAR_API_TOKEN", "")
+    authorization = token or held_secret("LINEAR_API_TOKEN")
     if not authorization:
         log("WARN", "linear_reactions: LINEAR_API_TOKEN not set; skipping reaction")
         return None
@@ -215,6 +223,18 @@ def _graphql(query: str, variables: dict[str, Any], token: str = "") -> dict[str
         log("WARN", _masked(f"linear_reactions: request failed ({type(e).__name__}): {e}", token))
         # nosemgrep: py-silent-success-masking -- Linear reactions are best-effort on network blips
         return None
+
+    # Not for a caller's ``token``: that is a sweep's, whose task may have ended,
+    # and the resolver holds what it reads as the token of the running task.
+    if resp.status_code == HTTPStatus.UNAUTHORIZED and not token:
+        try:
+            resolve_linear_api_token(channel_metadata, force=True)
+        except Exception as e:
+            log("WARN", f"linear_reactions: stored token not read again: {type(e).__name__}: {e}")
+        held = held_secret("LINEAR_API_TOKEN")
+        if held and held != authorization:
+            log("WARN", "linear_reactions: HTTP 401 from Linear; stored token changed, repeating")
+            return _graphql(query, variables, token=held)
 
     if resp.status_code in (401, 403):
         with _auth_state_lock:
@@ -284,7 +304,12 @@ def _get_viewer_id(token: str) -> str | None:
     return None
 
 
-def _transition_issue_state(issue_id: str, target_type: str, preferred_names: list[str]) -> None:
+def _transition_issue_state(
+    issue_id: str,
+    target_type: str,
+    preferred_names: list[str],
+    channel_metadata: dict[str, str] | None = None,
+) -> None:
     """Move the issue to a workflow state of ``target_type``, forward-only.
 
     A plain single task (a direct ``abca`` label) previously left the issue in
@@ -297,7 +322,7 @@ def _transition_issue_state(issue_id: str, target_type: str, preferred_names: li
     an issue a human already advanced or closed. Best-effort — every failure is a
     logged no-op (state mirroring is advisory UX, like the reaction).
     """
-    data = _graphql(_ISSUE_STATES_QUERY, {"id": issue_id})
+    data = _graphql(_ISSUE_STATES_QUERY, {"id": issue_id}, channel_metadata=channel_metadata)
     if not data:
         return
     issue = data.get("issue") or {}
@@ -335,7 +360,11 @@ def _transition_issue_state(issue_id: str, target_type: str, preferred_names: li
         )
         return
 
-    result = _graphql(_SET_STATE_MUTATION, {"id": issue_id, "stateId": target["id"]})
+    result = _graphql(
+        _SET_STATE_MUTATION,
+        {"id": issue_id, "stateId": target["id"]},
+        channel_metadata=channel_metadata,
+    )
     if result is not None:
         log("TASK", f"linear_reactions: issue {issue_id} → {target.get('name')!r}")
 
@@ -443,14 +472,18 @@ def react_task_started(
         return None
     if _is_agent_session(channel_metadata):
         if transition_state:
-            _transition_issue_state(issue_id, "started", ["In Progress"])
+            _transition_issue_state(issue_id, "started", ["In Progress"], channel_metadata)
         return None
     log("TASK", f"linear_reactions: react_task_started ENTER issue_id={issue_id}")
     started_at = time.monotonic()
 
     # Post 👀 first — this is the user-visible signal.
     create_start = time.monotonic()
-    data = _graphql(_CREATE_MUTATION, {"issueId": issue_id, "emoji": EMOJI_STARTED})
+    data = _graphql(
+        _CREATE_MUTATION,
+        {"issueId": issue_id, "emoji": EMOJI_STARTED},
+        channel_metadata=channel_metadata,
+    )
     create_ms = int((time.monotonic() - create_start) * 1000)
     if not data:
         total_ms = int((time.monotonic() - started_at) * 1000)
@@ -473,10 +506,10 @@ def react_task_started(
     # thread doesn't keep the container alive past the agent's terminal
     # status. The sweep filters out the just-posted reaction id so it
     # never deletes itself. It is handed the token because it can still be
-    # running when ``run_task`` ends and restores the environment.
+    # running when ``run_task`` ends and drops what the task held.
     threading.Thread(
         target=_sweep_stale_reactions_safe,
-        args=(issue_id, os.environ.get("LINEAR_API_TOKEN", "")),
+        args=(issue_id, held_secret("LINEAR_API_TOKEN")),
         kwargs={"exclude_id": rid},
         daemon=True,
         name="linear-reactions-sweep",
@@ -487,7 +520,7 @@ def react_task_started(
     # doesn't sit in Backlog for the whole run. Off for read-only/planning tasks
     # (pr-review) — the orchestration panel owns the parent state.
     if transition_state:
-        _transition_issue_state(issue_id, "started", ["In Progress"])
+        _transition_issue_state(issue_id, "started", ["In Progress"], channel_metadata)
 
     log(
         "TASK",
@@ -510,10 +543,13 @@ def react_task_finished(
         return
     if not _is_agent_session(channel_metadata):
         if started_reaction_id:
-            _graphql(_DELETE_MUTATION, {"id": started_reaction_id})
+            _graphql(
+                _DELETE_MUTATION, {"id": started_reaction_id}, channel_metadata=channel_metadata
+            )
         _graphql(
             _CREATE_MUTATION,
             {"issueId": issue_id, "emoji": EMOJI_SUCCESS if success else EMOJI_FAILURE},
+            channel_metadata=channel_metadata,
         )
     # Workflow-state transition: on a clean finish, a writeable single task
     # moves the issue to
@@ -522,4 +558,4 @@ def react_task_finished(
     # state as-is (In Progress); the ❌ reaction conveys the outcome, and the
     # user can reply to retry. Off for read-only/planning tasks.
     if transition_state and success:
-        _transition_issue_state(issue_id, "started", ["In Review"])
+        _transition_issue_state(issue_id, "started", ["In Review"], channel_metadata)

@@ -67,3 +67,13 @@ export function mapApiError(
   }
   return new CliError(err.message);
 }
+
+/**
+ * For `Command.configureOutput`: the error for an unknown option names the option alone.
+ * Commander quotes the word as it was typed, `--name=value` whole.
+ */
+export const unknownOptionByName = {
+  outputError(text: string, write: (text: string) => void): void {
+    write(text.replace(/^(error: unknown option '[^=']*)=[\s\S]*'/, "$1'"));
+  },
+};

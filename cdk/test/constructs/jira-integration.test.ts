@@ -22,6 +22,7 @@ import { Template, Match } from 'aws-cdk-lib/assertions';
 import * as apigw from 'aws-cdk-lib/aws-apigateway';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
+import * as s3 from 'aws-cdk-lib/aws-s3';
 import { JiraIntegration } from '../../src/constructs/jira-integration';
 
 describe('JiraIntegration construct', () => {
@@ -51,14 +52,63 @@ describe('JiraIntegration construct', () => {
     new JiraIntegration(stack, 'JiraIntegration', {
       api,
       userPool,
+      linkAuthorizer: new apigw.CognitoUserPoolsAuthorizer(stack, 'TestAuthorizer', { cognitoUserPools: [userPool] }),
       taskTable,
       taskEventsTable,
+      // The repo and budget tables are outside the stack.
+      repoTable: dynamodb.Table.fromTableName(stack, 'RepoTable', 'Repos'),
+      budgetTable: dynamodb.Table.fromTableName(stack, 'BudgetTable', 'Budgets'),
+      guardrailId: 'gr-abc123',
+      guardrailVersion: '1',
       orchestrationTable,
       userConcurrencyTable,
       maxConcurrentTasksPerUser: 7,
+      attachmentsBucket: new s3.Bucket(stack, 'AttachmentsBucket'),
     });
 
     template = Template.fromStack(stack);
+  });
+
+  // The logical IDs of a deployed stack: under another ID or key the table is replaced and its rows are lost.
+  test.each<[string, string, string | undefined, string[]]>([
+    ['JiraIntegrationProjectMappingTable2A2BCC03', 'jira_project_identity', undefined, []],
+    ['JiraIntegrationUserMappingTable50D682D2', 'jira_identity', 'ttl', ['PlatformUserIndex']],
+    ['JiraIntegrationWorkspaceRegistryTableFF87F094', 'jira_cloud_id', undefined, []],
+    ['JiraIntegrationWebhookDedupTable06C09AAB', 'dedup_key', 'ttl', []],
+  ])('table %s: partition key %s, TTL attribute %s, indexes %j, DeletionPolicy Delete', (logicalId, partitionKey, ttlAttribute, indexNames) => {
+    const table = template.toJSON().Resources[logicalId];
+    expect(table).toMatchObject({ Type: 'AWS::DynamoDB::Table', DeletionPolicy: 'Delete' });
+    expect(table.Properties.KeySchema).toEqual([{ AttributeName: partitionKey, KeyType: 'HASH' }]);
+    expect(table.Properties.TimeToLiveSpecification?.AttributeName).toBe(ttlAttribute);
+    expect((table.Properties.GlobalSecondaryIndexes ?? []).map((index: { IndexName: string }) => index.IndexName)).toEqual(indexNames);
+  });
+
+  test('POST on link is behind the authorizer handed to the construct, the only one in the stack', () => {
+    const authorizers = Object.keys(template.findResources('AWS::ApiGateway::Authorizer'));
+    expect(authorizers).toEqual([expect.stringMatching(/^TestAuthorizer/)]);
+    const resources = Object.keys(template.findResources('AWS::ApiGateway::Resource', { Properties: { PathPart: 'link' } }));
+    expect(resources).toHaveLength(1);
+    template.hasResourceProperties('AWS::ApiGateway::Method', {
+      HttpMethod: 'POST',
+      ResourceId: { Ref: resources[0] },
+      AuthorizationType: 'COGNITO_USER_POOLS',
+      AuthorizerId: { Ref: authorizers[0] },
+    });
+  });
+
+  test('the link function gets the id of the user pool and may read a user of that pool, its only Cognito action', () => {
+    const ofLinkFn = (type: string) => Object.entries(template.findResources(type))
+      .filter(([logicalId]) => logicalId.startsWith('JiraIntegrationLinkFn')).map(([, resource]) => resource);
+    const functions = ofLinkFn('AWS::Lambda::Function');
+    expect(functions).toHaveLength(1);
+    expect(functions[0].Properties.Environment.Variables.USER_POOL_ID).toEqual({ Ref: expect.stringMatching(/^TestUserPool/) });
+    const statements = ofLinkFn('AWS::IAM::Policy')
+      .flatMap((policy) => policy.Properties.PolicyDocument.Statement as Array<{ Action: string | string[] }>);
+    expect(statements.filter((statement) => [statement.Action].flat().some((action) => action.startsWith('cognito-idp:')))).toEqual([{
+      Action: 'cognito-idp:AdminGetUser',
+      Effect: 'Allow',
+      Resource: { 'Fn::GetAtt': [expect.stringMatching(/^TestUserPool/), 'Arn'] },
+    }]);
   });
 
   test('creates one Secrets Manager secret (webhook signing) — OAuth tokens are CLI-created at runtime', () => {
@@ -112,5 +162,18 @@ describe('JiraIntegration construct', () => {
         }),
       },
     });
+  });
+
+  test('the webhook processor may put and delete attachment objects and holds no other S3 access', () => {
+    const statements = Object.entries(template.findResources('AWS::IAM::Policy'))
+      .filter(([logicalId]) => logicalId.startsWith('JiraIntegrationWebhookProcessorFn'))
+      .flatMap(([, policy]) => policy.Properties.PolicyDocument.Statement as Array<{ Action: string | string[]; Resource: unknown }>);
+    const onTheBucket = statements.filter(statement => JSON.stringify(statement.Resource).includes('AttachmentsBucket'));
+    expect(onTheBucket).toEqual([{
+      Action: ['s3:PutObject', 's3:DeleteObject'],
+      Effect: 'Allow',
+      Resource: { 'Fn::Join': ['', [{ 'Fn::GetAtt': [expect.stringMatching(/^AttachmentsBucket/), 'Arn'] }, '/attachments/*']] },
+    }]);
+    expect(statements.flatMap(statement => statement.Action).filter(action => action.startsWith('s3:'))).toEqual(['s3:PutObject', 's3:DeleteObject']);
   });
 });

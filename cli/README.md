@@ -124,7 +124,7 @@ bgagent submit \
 
 At least one of `--issue` or `--task` is required.
 
-The repository must be onboarded to the platform via a `Blueprint` CDK construct. If the repo is not onboarded, the API returns a `REPO_NOT_ONBOARDED` error.
+The repository must be onboarded to the platform, with `bgagent repo onboard` or a `Blueprint` CDK construct. If the repo is not onboarded, the API returns a `REPO_NOT_ONBOARDED` error.
 
 When `--wait` is used, the CLI polls until the task reaches a terminal status (COMPLETED, FAILED, CANCELLED, TIMED_OUT) and exits with code 0 for COMPLETED or 1 otherwise. If the CLI stops waiting before that (the API keeps failing, or the maximum wait is reached), it exits with code 2: the task may still be running.
 
@@ -283,17 +283,19 @@ bgagent platform doctor \
   --output <text|json>         Output format (default: text)
 ```
 
-Exits with code 1 when any check fails (warnings are acceptable).
+Exits with code 1 when any check fails (warnings are acceptable). A repository record whose `status` the CLI cannot read is a warning: one check with the id `repo_record_readable` for each such record.
 
 ### `bgagent repo list`
 
-List repositories onboarded via Blueprint constructs (reads `RepoTable`).
+List onboarded repositories (reads `RepoTable`).
 
 ```
 bgagent repo list \
   --status <active|removed>    Filter by status
   --output <text|json>        Output format (default: text)
 ```
+
+A record whose `status` is neither `active` nor `removed` is left out: the command lists the others and names the record on stderr, with `bgagent repo offboard <owner/repo>` as the command that marks it removed and removes its per-repo settings; for a key that is not of the form `owner/repo`, which no command takes, the line says to delete the item from the table. `bgagent runtime status` and `bgagent webhook test` without `--repo` read the records the same way. `bgagent platform doctor` leaves such a record out as well and reports it in its own output, not on stderr: one `warn` check per record (`repo_record_readable`) with the same text, right after the repository check, in the text and in the JSON output. A warning does not change the exit status.
 
 ### `bgagent repo show <owner/repo>`
 
@@ -304,29 +306,56 @@ bgagent repo show owner/repo \
   --output <text|json>        Output format (default: text)
 ```
 
+`last_cli_change`, the line after `updated_at`, is the last change that `repo onboard` or `repo offboard` made to the record: `<time> by <arn> (repo onboard: set max_turns; unset model_id)`, or `(repo offboard)`. `<arn>` is the IAM ARN that the caller's credentials resolve to: both commands ask STS (`GetCallerIdentity`) before they write. The JSON output carries the map as stored: `by`, `at`, `set`, `unset`, and `offboard: true` after an offboard. An offboard removes every setting and lists none: its `set` and `unset` are empty. A Blueprint's deploy records nothing there and leaves the map as it is; a record that neither command has written has no such line.
+
 ### `bgagent repo onboard <owner/repo>`
 
-Register or re-activate a repository in `RepoTable` without a CDK redeploy. With no overrides, tasks use the platform `RuntimeArn` and `GitHubTokenSecretArn` (IAM already granted at deploy). Custom `--runtime-arn` / `--token-secret-arn` values require matching `TaskOrchestrator` IAM via CDK — the command prints notes explaining this. Prefer CDK `Blueprint` constructs for durable lifecycle, Cedar policies, and egress validation.
+Register a repository in `RepoTable`, or change its per-repo settings, without a CDK redeploy. The command writes the settings it names and leaves the other stored settings as they are. It always activates the repository, and says what it did: `onboarded`, `updated` or `re-activated` (`change` in the JSON output). With no overrides, tasks use the platform `RuntimeArn` and `GitHubTokenSecretArn` (IAM already granted at deploy). Custom `--runtime-arn` / `--token-secret-arn` values require matching `TaskOrchestrator` IAM via CDK — the command prints notes explaining this. Extra egress domains need a CDK `Blueprint` and a deploy.
 
 ```
 bgagent repo onboard owner/repo \
-  --compute-type <agentcore|ecs> \
-  --runtime-arn <arn>         AgentCore runtime override (agentcore only) \
+  --compute-type <agentcore|ecs|lambda-microvm> \
+  --runtime-arn <arn>              AgentCore runtime override (agentcore only) \
   --model <model-id> \
-  --token-secret-arn <arn> \
-  --max-turns <n> \
-  --poll-interval <ms>        Default agent poll interval in milliseconds \
+  --token-secret-arn <arn>         Secret of the GitHub token for the platform's own reads and checks \
+  --max-turns <n>                  Default turn limit for tasks (1-500) \
+  --poll-interval <ms>             Default agent poll interval in milliseconds \
+  --max-budget <usd>               Default cost budget for tasks (0.01-100) \
+  --memory-token-budget <tokens>   Token budget for the memory context of tasks \
+  --approval-gate-cap <n>          Cap on the approval gates of a task (1-500) \
+  --build-command <command>        Command the agent runs to build and verify the repository \
+  --lint-command <command>         Command the agent runs to lint the repository \
+  --system-prompt-file <path>      File with additional system prompt instructions \
+  --cedar-policy-file <path>       File with Cedar rules, one tier per file (repeatable) \
+  --mcp-server <ref>               registry://mcp_server/namespace/name@constraint (repeatable) \
+  --cedar-policy-module <ref>      registry://cedar_policy_module/namespace/name@constraint (repeatable) \
+  --skill <ref>                    registry://skill/namespace/name@constraint (repeatable) \
+  --unset <column>                 Remove a setting, so that the platform default applies again (repeatable; stored cedar_policies or cedar_policy_modules need --allow-drop) \
+  --allow-drop                     Let --cedar-policy-file, --cedar-policy-module and --unset drop stored rules and modules \
   --output <text|json>
 ```
 
+- **Values.** Every setting flag refuses an empty value, and a number is written in digits only (the budget may have a decimal part).
+- **Files.** `--system-prompt-file` and `--cedar-policy-file` read UTF-8 text and store it without surrounding whitespace. A file that is not UTF-8 or holds a NUL character is refused, and so is more than 64 KB of text (for the rule files, together). Keep these files in version control: the repository's row is the only other copy.
+- **Lists replace.** `--cedar-policy-file`, `--mcp-server`, `--cedar-policy-module` and `--skill` take one entry per flag, and the entries given replace the stored list: pass every entry that should remain. When the stored list held entries, the command notes `<column>: stored entries replaced (<n> before, <m> now).` A list flag that is not given leaves its list alone.
+- **Replacing rules or policy modules.** When `--cedar-policy-file` or `--cedar-policy-module` is given and a stored entry of that list is not among the entries given, the command writes nothing: it lists each such entry (a rule by its first line and its rule ids, a policy module by its ref) and names `--allow-drop`. With that flag it writes. A rule counts as given when a file holds the same text, surrounding whitespace and line endings aside; a policy module when a ref is the same up to its version constraint. `--unset cedar_policies` and `--unset cedar_policy_modules` stop the same way when the record stores entries of that list, and list every one of them.
+- **A record that changes while the command runs.** The command reads the record with a consistent read, and writes on the condition that the record's `status` and `updated_at` are still those it read, or that there is still no record. When the condition fails, it writes nothing and ends with the error `The record of '<owner/repo>' changed while this command ran, so the write was refused. Check it with 'bgagent repo show <owner/repo>', then run the command again.` (exit code 1, nothing on stdout).
+- **MCP servers and skills.** `--mcp-server` and `--skill` replace the stored list without that check. A deploy of a Blueprint that declares the repository replaces the list with the Blueprint's, or removes it when the Blueprint declares none; the command notes this.
+- **Refs and rule text.** The command checks a registry ref for its `registry://<kind>/` prefix, and refuses one on a stack deployed without the Agent Registry. It refuses a rule file that holds no `permit` or `forbid` statement. It does not parse the rest of the ref or the Cedar text: a ref is resolved and rules are parsed when a task of the repository starts, so a wrong one fails the repository's tasks at start (the command notes this when rule files or policy modules are given). Check a ref with `bgagent registry resolve <ref>` first, and test rule files as the [Cedar policy guide](../docs/guides/CEDAR_POLICY_GUIDE.md#testing-policies-before-shipping) describes.
+- **`--token-secret-arn <arn>`** names the Secrets Manager secret that holds the GitHub token of the platform's own reads, checks and status comments for the repository. The agent clones and pushes with the platform's token, the one in the secret of the `GitHubTokenSecretArn` stack output: store that token in every case (`bgagent github set-token`).
+- **`--unset <column>`** takes the name of a setting in `RepoTable`: `compute_type`, `runtime_arn`, `model_id`, `github_token_secret_arn`, `max_turns`, `poll_interval_ms`, `max_budget_usd`, `memory_token_budget`, `approval_gate_cap`, `build_command`, `lint_command`, `system_prompt_overrides`, `cedar_policies`, `mcp_servers`, `cedar_policy_modules` or `skills`. It is refused for a repository that has no row, and for a setting the same command sets. Over stored entries of `cedar_policies` or `cedar_policy_modules` it also needs `--allow-drop`.
+- **Build.** Rebuild the CLI from the checkout that is deployed (`mise //cli:build`), and check that `bgagent` runs that checkout: it runs the one that installed it (see [Installation](#installation)), and `bgagent --version` prints the commit it was compiled from. A build from before `repo onboard` merged its write into the record (its `--help` lists no `--unset`) replaces the whole record with the settings that build knows, so the others are dropped: the build and lint commands and the registry pins among them. `bgagent repo show <owner/repo>` lists what a record holds.
+
 ### `bgagent repo offboard <owner/repo>`
 
-Soft-delete a repository (`status=removed` + TTL), matching Blueprint delete semantics. An existing Blueprint will re-activate the repo on the next CDK deploy.
+Soft-delete a repository: the command sets the record's `status` to `removed` and a `ttl` 30 days ahead, after which DynamoDB deletes the record. It also removes the record's per-repo settings: the 16 that `repo onboard` writes, and `egress_allowlist`. The key, `status`, `ttl`, `updated_at`, `onboarded_at` and `last_cli_change` stay. A repository that is onboarded or declared again starts from the settings of that command or Blueprint. The command does not read the record first, so it also retires a record that `bgagent repo list` leaves out because it cannot read its `status`. A repository without a record is refused.
 
 ```
 bgagent repo offboard owner/repo \
   --output <text|json>
 ```
+
+If a Blueprint declares the repository, the next CDK deploy activates it again, and it then stays active. To stop it for good, remove its Blueprint. The command prints both sentences, after a first one that says the per-repo settings are removed. The JSON output carries the three in `notes`, beside the record in `repo`, which holds no setting.
 
 ### `bgagent runtime status`
 
@@ -386,6 +415,8 @@ bgagent github set-token \
 
 With no flags, writes to the platform default `GitHubTokenSecretArn` stack output. When `--repo` is used, the CLI reads `github_token_secret_arn` from `RepoTable` if the Blueprint configured `credentials.githubTokenSecretArn`; otherwise it falls back to the platform default with a notice.
 
+Store the platform's token, the one written with no flags, in every case: the agent clones and pushes with it. `--repo` writes the secret that the repository's record names (`bgagent repo onboard --token-secret-arn`, or `credentials.githubTokenSecretArn` on a Blueprint), which holds the token of the platform's own reads, checks and status comments for that repository.
+
 ### `bgagent github webhook-info` / `set-webhook-secret`
 
 Configure the preview-deploy screenshot pipeline webhook. See [Deploy preview screenshots guide](../docs/guides/DEPLOY_PREVIEW_SCREENSHOTS_GUIDE.md).
@@ -426,7 +457,7 @@ All Jira admin commands default to `backgroundagent-dev`; pass `--stack-name` fo
 
 `invite-user` resolves the teammate's Jira identity through the tenant OAuth token, then writes a `pending#<code>` row (24h TTL) and prints the `bgagent jira link <code>` the teammate runs from their own machine. The teammate previews the Jira identity before confirming, so a wrong pick can be aborted rather than misattributed. If the identity is already linked, the command warns but still issues the code.
 
-### `bgagent admin invite-user` / `list-users` / `delete-user` / `reset-password`
+### `bgagent admin invite-user` / `list-users` / `delete-user` / `revoke-links` / `reset-password`
 
 Manage Cognito users with operator AWS credentials (`cognito-idp:Admin*` on the deployment user pool). Works **before** `bgagent configure` when `--stack-name` is passed (reads `UserPoolId` from CloudFormation).
 
@@ -440,11 +471,17 @@ bgagent admin list-users \
 
 bgagent admin delete-user <email>
 
+bgagent admin revoke-links <email-or-user-id>
+
 bgagent admin reset-password <email> \
   --password <pwd>              # optional; auto-generated if omitted
 ```
 
 `invite-user` creates the user with a *temporary* password (rotated on the teammate's first login via `bgagent login`) and writes credentials plus an optional configure bundle to `~/.bgagent/invites/<email>.txt` (mode 0600). The temp password stops being valid once they set their own, so the admin-shared string never becomes a standing credential. `reset-password` instead sets a *permanent* password for an existing user (no first-login rotation). Replaces Quick Start Step 5 raw `aws cognito-idp` commands.
+
+`revoke-links` ends the Slack, Linear and Jira account links of a user: each of the user's rows in the user-mapping tables gets the status `revoked` and stays in the table, and a revoked row resolves no user on any of the three surfaces. The command prints the number of links it ended on each surface, `✓ Ended the account links of <user id>: Slack 1, Linear 2, Jira not deployed`: 0 where the user has no link, `not deployed` where the stack has no such integration. A link that was ended before is not counted again; a link made in the seconds before the command can be missed, and the command can be run again. The user id is the `sub` of the Cognito user: pass it in place of the e-mail address when the Cognito user is gone, because an e-mail address that the pool does not hold ends the command with `User <email> was not found in pool <pool>.` `delete-user` disables the Cognito user, ends the links the same way and prints the same line, then deletes the user; when the links cannot be ended, the user stays disabled and is not deleted, the error says so, and the command can be run again. To keep a user that such a run left disabled, enable it with `aws cognito-idp admin-enable-user`: the CLI has no command for it. Both commands refuse a stack whose `UserPoolId` output is not the user pool the CLI administers: with a configured CLI, pass `--stack-name` when the stack is not `backgroundagent-dev`. `revoked` ends a link and is no ban: linking the identity again writes the row anew. A user who is deleted and invited again gets a new user id: the links have to be made again.
+
+`delete-user` and `revoke-links` also need `cloudformation:DescribeStacks` on the stack, `dynamodb:Query` on the `PlatformUserIndex` of the deployed user-mapping tables, `dynamodb:UpdateItem` on those tables and `cognito-idp:ListUsers` on the user pool, which is not an `Admin*` action and which `list-users` and `reset-password` need as well. `delete-user` calls `cognito-idp:AdminDisableUser` before `cognito-idp:AdminDeleteUser`; `cognito-idp:Admin*` covers both. `revoke-links` calls no `Admin*` action and needs `cognito-idp:ListUsers` only when it is given an e-mail address.
 
 ## Output formats
 

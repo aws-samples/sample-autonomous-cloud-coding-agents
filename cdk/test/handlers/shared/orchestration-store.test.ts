@@ -23,6 +23,7 @@ import { discoverOrchestration } from '../../../src/handlers/shared/orchestratio
 import {
   seedOrchestration,
   setRetryCommentId,
+  setStatusCommentHash,
   extendOrchestration,
   deriveOrchestrationId,
   OrchestrationIdCollisionError,
@@ -1120,6 +1121,122 @@ describe('setRetryCommentId — remember the retry comment awaiting an outcome',
 
     const snap = await loadOrchestration(ddb as never, TABLE, 'orch_1');
     expect(snap?.meta.retry_comment_id).toBe('retry-cmt-1');
+  });
+});
+
+describe('setStatusCommentHash — what the last settle wrote to the status comment', () => {
+  const conflict = () => Object.assign(new Error('c'), { name: 'ConditionalCheckFailedException' });
+  const sent = (ddb: MockDdb, call: number) => (ddb.send.mock.calls[call][0] as UpdateCommand).input;
+  /** The record that write number ``call`` sets. */
+  const record = (ddb: MockDdb, call: number) => String(sent(ddb, call).ExpressionAttributeValues?.[':record']);
+  const TOKEN = '[0-9a-f-]{36}';
+
+  test('writes the hash and a token on the meta row, and nothing else', async () => {
+    const ddb = makeDdb();
+    ddb.send.mockResolvedValueOnce({});
+
+    await setStatusCommentHash(ddb as never, TABLE, 'orch_1', 'hash-2', 'hash-1.token-1');
+
+    expect(ddb.send).toHaveBeenCalledTimes(1);
+    expect(ddb.send.mock.calls[0][0]).toBeInstanceOf(UpdateCommand);
+    expect(sent(ddb, 0).TableName).toBe(TABLE);
+    expect(sent(ddb, 0).Key).toEqual({ orchestration_id: 'orch_1', sub_issue_id: '#meta' });
+    expect(sent(ddb, 0).UpdateExpression).toBe('SET status_comment_hash = :record');
+    expect(record(ddb, 0)).toMatch(new RegExp(`^hash-2\\.${TOKEN}$`));
+  });
+
+  test('a settle that read a record writes over that one, or over one of its own hash', async () => {
+    const ddb = makeDdb();
+    ddb.send.mockResolvedValueOnce({});
+
+    await setStatusCommentHash(ddb as never, TABLE, 'orch_1', 'hash-2', 'hash-1.token-1');
+
+    expect(sent(ddb, 0).ConditionExpression).toBe('status_comment_hash = :seen OR begins_with(status_comment_hash, :same)');
+    expect(sent(ddb, 0).ExpressionAttributeValues).toEqual({ ':record': record(ddb, 0), ':same': 'hash-2.', ':seen': 'hash-1.token-1' });
+  });
+
+  test('a settle that read none writes where there is none, or over one of its own hash', async () => {
+    const ddb = makeDdb();
+    ddb.send.mockResolvedValueOnce({});
+
+    await setStatusCommentHash(ddb as never, TABLE, 'orch_1', 'hash-1', undefined);
+
+    expect(sent(ddb, 0).ConditionExpression).toBe('attribute_not_exists(status_comment_hash) OR begins_with(status_comment_hash, :same)');
+    // No stray value binding: DynamoDB rejects unused ones.
+    expect(sent(ddb, 0).ExpressionAttributeValues).toEqual({ ':record': record(ddb, 0), ':same': 'hash-1.' });
+  });
+
+  test('a record that another settle has written since is voided: no hash, and not removed', async () => {
+    // Two settles wrote the comment at the same time. Whose edit it shows is not
+    // known, so neither hash may stand: the next settle has to write it again.
+    // A removed record would read as "none recorded" to a third settle that is
+    // still on its way.
+    const ddb = makeDdb();
+    ddb.send.mockRejectedValueOnce(conflict()).mockResolvedValueOnce({});
+
+    await setStatusCommentHash(ddb as never, TABLE, 'orch_1', 'hash-2', 'hash-1.token-1');
+
+    expect(ddb.send).toHaveBeenCalledTimes(2);
+    expect(sent(ddb, 1).Key).toEqual({ orchestration_id: 'orch_1', sub_issue_id: '#meta' });
+    expect(sent(ddb, 1).UpdateExpression).toBe('SET status_comment_hash = :record');
+    expect(sent(ddb, 1).ConditionExpression).toBeUndefined();
+    expect(sent(ddb, 1).ExpressionAttributeValues).toEqual({ ':record': record(ddb, 1) });
+    expect(record(ddb, 1)).toMatch(new RegExp(`^\\.${TOKEN}$`));
+  });
+
+  test('no two writes leave the same value: not for one hash, not for two voided records', async () => {
+    // A settle writes over the record it read. Were a value written twice, a
+    // settle would take a record written since its read for the one it read.
+    const ddb = makeDdb();
+    ddb.send
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(conflict()).mockResolvedValueOnce({})
+      .mockRejectedValueOnce(conflict()).mockResolvedValueOnce({});
+    const write = () => setStatusCommentHash(ddb as never, TABLE, 'orch_1', 'hash-1', undefined);
+
+    await write();
+    await write();
+    await write();
+    await write();
+
+    const left = [0, 1, 3, 5].map((call) => record(ddb, call));
+    expect(left.map((value) => value.split('.')[0])).toEqual(['hash-1', 'hash-1', '', '']);
+    expect(new Set(left).size).toBe(left.length);
+  });
+
+  test('any other failure of the write propagates, and nothing else is written', async () => {
+    const ddb = makeDdb();
+    ddb.send.mockRejectedValueOnce(new Error('throttle'));
+
+    await expect(setStatusCommentHash(ddb as never, TABLE, 'orch_1', 'hash-2', 'hash-1.token-1')).rejects.toThrow('throttle');
+    expect(ddb.send).toHaveBeenCalledTimes(1);
+  });
+
+  const metaRow = {
+    orchestration_id: 'orch_1',
+    sub_issue_id: '#meta',
+    parent_issue_ref: 'PARENT',
+    credentials_ref: 'WS',
+    repo: 'o/r',
+    child_count: 1,
+    platform_user_id: 'u1',
+  };
+
+  test('loadOrchestration surfaces it on the meta snapshot', async () => {
+    const ddb = makeDdb();
+    ddb.send.mockResolvedValueOnce({ Items: [{ ...metaRow, status_comment_hash: 'hash-1.token-1' }] });
+
+    const snap = await loadOrchestration(ddb as never, TABLE, 'orch_1');
+    expect(snap?.meta.status_comment_hash).toBe('hash-1.token-1');
+  });
+
+  test('a meta row without the attribute has no such member', async () => {
+    const ddb = makeDdb();
+    ddb.send.mockResolvedValueOnce({ Items: [metaRow] });
+
+    const snap = await loadOrchestration(ddb as never, TABLE, 'orch_1');
+    expect(snap?.meta).not.toHaveProperty('status_comment_hash');
   });
 });
 

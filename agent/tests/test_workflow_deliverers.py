@@ -7,7 +7,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+import output_scanner
 from models import AgentResult, TaskConfig
+from progress_writer import _ProgressWriter
 from workflow.deliverers import (
     DEFAULT_DELIVER_TARGET,
     DELIVER_OUTCOMES,
@@ -213,3 +215,62 @@ class TestDeliver:
             result = deliver("s3_and_comment", _ctx(result_text="r", progress=progress))
         assert result.artifact_uri is not None
         assert result.comment_posted is True
+
+
+class TestDeliveredAnswerIsScreened:
+    """The S3 object and the ``delivered_comment`` event hold the answer as the
+    task record holds it: with a marker in place of what the output scanner takes
+    for a credential, and of a token the agent itself holds."""
+
+    # Made-up values. The first has no form a pattern knows: a token of the issue
+    # tracker, which the agent knows by its value. The others have the form of a
+    # GitHub token and of an AWS access key id (AWS's published example).
+    HELD = "made-up-value-0123456789"
+    GITHUB = "gh" + "p_" + "Zz9" * 12
+    AWS_KEY_ID = "AKIA" + "IOSFODNN7EXAMPLE"
+
+    @staticmethod
+    def _delivered(monkeypatch, text: str, *, trace: bool = False) -> tuple[str, str]:
+        """Deliver ``text`` to ``s3_and_comment``. Returns the text of the S3 object
+        and the details of the ``delivered_comment`` event, as the events table
+        gets them."""
+        monkeypatch.setenv("ARTIFACTS_BUCKET_NAME", "artifacts-bkt")
+        monkeypatch.setenv("TASK_EVENTS_TABLE_NAME", "events-table")
+        s3 = MagicMock()
+        progress = _ProgressWriter("task-screened", trace=trace)
+        progress._table = MagicMock()
+        with patch("aws_session.tenant_client", return_value=s3):
+            deliver("s3_and_comment", _ctx(result_text=text, progress=progress))
+        event = progress._table.put_item.call_args.kwargs["Item"]["metadata"]
+        assert event["milestone"] == "delivered_comment"
+        return s3.put_object.call_args.kwargs["Body"].decode(), event["details"]
+
+    def test_markers_stand_in_place_of_credentials(self, monkeypatch):
+        monkeypatch.setenv("LINEAR_API_TOKEN", self.HELD)
+        text = f"{self.GITHUB} refused, {self.AWS_KEY_ID} expired, tracker: {self.HELD}"
+        screened = "[REDACTED-GITHUB_TOKEN] refused, [REDACTED-AWS_KEY] expired, tracker: ***"
+        assert self._delivered(monkeypatch, text) == (screened, screened)
+
+    @pytest.mark.parametrize(("trace", "limit"), [(False, 200), (True, 4096)])
+    def test_event_text_is_screened_before_it_is_cut(self, monkeypatch, trace, limit):
+        # Both screens know a value whole or not at all. Here the value begins
+        # nine characters before the place of the cut.
+        monkeypatch.setenv("LINEAR_API_TOKEN", self.HELD)
+        head = "." * (limit - 10)
+        answer = f"{head} {self.HELD} " + "." * limit
+        _, details = self._delivered(monkeypatch, answer, trace=trace)
+        assert details == f"{head} *** ....." + "..."
+
+    def test_answer_longer_than_the_screen_reads_is_not_delivered(self, monkeypatch):
+        # The scanner reads the start of a very long text and returns that part:
+        # delivered, the answer would end there.
+        monkeypatch.setattr(output_scanner, "_MAX_SCAN_LENGTH", 40)
+        assert self._delivered(monkeypatch, "x" * 40) == ("x" * 40, "x" * 40)
+        s3, progress = MagicMock(), MagicMock()
+        with (
+            patch("aws_session.tenant_client", return_value=s3),
+            pytest.raises(ValueError, match="more than the 40 that the secret screen reads"),
+        ):
+            deliver("s3_and_comment", _ctx(result_text="x" * 41, progress=progress))
+        s3.put_object.assert_not_called()
+        progress.write_agent_milestone.assert_not_called()

@@ -1078,7 +1078,7 @@ describe('jira setup action', () => {
         callback(null);
       },
     );
-    promptSecretMock.mockResolvedValueOnce('new-signing-secret');
+    promptSecretMock.mockResolvedValueOnce('client-secret').mockResolvedValueOnce('new-signing-secret');
     ddbSend.mockImplementation((command: unknown) => {
       if (command instanceof ScanCommand) {
         return Promise.resolve({
@@ -1107,13 +1107,15 @@ describe('jira setup action', () => {
         'setup',
         '--client-id',
         'client-id',
-        '--client-secret',
-        'client-secret',
       ]);
 
+      expect(promptSecretMock.mock.calls).toEqual([['Atlassian Client Secret: '], ['Webhook signing secret: ']]);
       expect(ddbSend.mock.calls[0][0]).toBeInstanceOf(ScanCommand);
       expect(ddbSend.mock.calls[1][0]).toBeInstanceOf(UpdateCommand);
       expect(smSend.mock.calls[0][0]).toBeInstanceOf(CreateSecretCommand);
+      // The bundle holds the Client Secret typed at the prompt.
+      expect(JSON.parse((smSend.mock.calls[0][0] as CreateSecretCommand).input.SecretString as string))
+        .toMatchObject({ client_id: 'client-id', client_secret: 'client-secret' });
       expect(smSend.mock.calls[1][0]).toBeInstanceOf(GetSecretValueCommand);
 
       const tenantWrite = smSend.mock.calls[2][0] as PutSecretValueCommand;
@@ -1183,6 +1185,7 @@ describe('jira setup action', () => {
     ddbSend.mockResolvedValueOnce({
       Items: [{ jira_cloud_id: 'cloud-456', status: 'active' }],
     });
+    promptSecretMock.mockResolvedValueOnce('client-secret');
 
     try {
       const program = makeJiraCommand();
@@ -1192,8 +1195,6 @@ describe('jira setup action', () => {
         'setup',
         '--client-id',
         'client-id',
-        '--client-secret',
-        'client-secret',
       ])).rejects.toThrow(/multiple tenant secrets/);
 
       expect(ddbSend).toHaveBeenCalledTimes(1);
@@ -1202,7 +1203,8 @@ describe('jira setup action', () => {
         ddbSend.mock.calls.some(([command]) => command instanceof UpdateCommand),
       ).toBe(false);
       expect(smSend).not.toHaveBeenCalled();
-      expect(promptSecretMock).not.toHaveBeenCalled();
+      // The Client Secret alone: the run ends before it asks for the signing secret.
+      expect(promptSecretMock.mock.calls).toEqual([['Atlassian Client Secret: ']]);
     } finally {
       credsSpy.mockRestore();
       logSpy.mockRestore();
@@ -1230,13 +1232,11 @@ describe('jira setup action', () => {
     // Callback returns a direct-oauth result with a state that can't match the
     // freshly generated one → setup throws right after randomState()/PKCE.
     awaitOauthCallbackMock.mockResolvedValue({ kind: 'direct-oauth', code: 'auth-code', state: 'definitely-not-the-state' });
+    promptSecretMock.mockResolvedValueOnce('csecret');
     try {
       const program = makeJiraCommand();
       await expect(
-        program.parseAsync([
-          'node', 'bgagent', 'setup',
-          '--client-id', 'cid', '--client-secret', 'csecret', '--no-browser',
-        ]),
+        program.parseAsync(['node', 'bgagent', 'setup', '--client-id', 'cid', '--no-browser']),
       ).rejects.toThrow(/OAuth state mismatch/);
     } finally {
       credsSpy.mockRestore();
@@ -1359,6 +1359,8 @@ describe('jira app-setup action', () => {
       display_name: 'bgagent',
       site_url: 'https://acme.atlassian.net',
     });
+    // What the operator pastes at the masked prompt.
+    promptSecretMock.mockReset().mockResolvedValue('s'.repeat(64));
   });
 
   afterEach(() => {
@@ -1376,10 +1378,9 @@ describe('jira app-setup action', () => {
       'cloud-123',
       '--proxy-url',
       'https://install.webtrigger.atlassian.app/public/trigger',
-      '--shared-secret',
-      's'.repeat(64),
     ]);
 
+    expect(promptSecretMock.mock.calls).toEqual([['Forge BGAGENT_PROXY_SECRET: ']]);
     expect(probeJiraAppActorMock).toHaveBeenCalledWith({
       proxyUrl: 'https://install.webtrigger.atlassian.app/public/trigger',
       sharedSecret: 's'.repeat(64),
@@ -1422,12 +1423,32 @@ describe('jira app-setup action', () => {
       'cloud-123',
       '--proxy-url',
       'https://install.webtrigger.atlassian.app/public/trigger',
-      '--shared-secret',
-      's'.repeat(64),
     ])).rejects.toThrow('not an app');
 
     expect(smSend.mock.calls.some((call) => call[0] instanceof PutSecretValueCommand)).toBe(false);
     expect(ddbSend.mock.calls.some((call) => call[0] instanceof UpdateCommand)).toBe(false);
+  });
+});
+
+describe('jira setup and app-setup, with a secret given as an option', () => {
+  test.each([
+    ['setup', '--client-secret', ' ', ['--client-id', 'client-id']],
+    ['setup', '--client-secret', '=', ['--client-id', 'client-id']],
+    ['app-setup', '--shared-secret', ' ', ['cloud-123', '--proxy-url', 'https://install.webtrigger.atlassian.app/public/trigger']],
+    ['app-setup', '--shared-secret', '=', ['cloud-123', '--proxy-url', 'https://install.webtrigger.atlassian.app/public/trigger']],
+  ])('`%s %s%s<value>` ends on an error that names the option alone, before it reads, asks or writes anything', async (command, option, separator, argv) => {
+    // The secret is asked for at the masked prompt: neither command takes it as an option.
+    const jira = makeJiraCommand();
+    const written: string[] = [];
+    jira.commands.find((c) => c.name() === command)!.exitOverride().configureOutput({ writeErr: (text) => { written.push(text); } });
+    const value = 's'.repeat(64);
+
+    await expect(jira.parseAsync(['node', 'bgagent', command, ...argv, ...(separator === '=' ? [`${option}=${value}`] : [option, value])]))
+      .rejects.toMatchObject({ code: 'commander.unknownOption' });
+    expect(written).toEqual([`error: unknown option '${option}'\n`]);
+    for (const call of [cfnSend, ddbSend, smSend, promptSecretMock]) {
+      expect(call).not.toHaveBeenCalled();
+    }
   });
 });
 

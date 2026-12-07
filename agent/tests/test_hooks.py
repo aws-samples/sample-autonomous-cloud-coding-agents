@@ -667,12 +667,27 @@ _FAIL_CLOSED_CASES = [
 class TestRedactionMarkerGuard:
     """A redaction marker stands, in what the model is shown, for a value that
     the screening of tool output hides. Written into a file it would take the
-    place of that value, in the repository and in the pull request, so a Write
-    or an Edit that would add one is refused."""
+    place of that value, in the repository and in the pull request, so a Write,
+    an Edit or a NotebookEdit that would add one is refused."""
 
     MARKER = "[REDACTED-AWS_KEY]"
     ON_DISK = "A=1\nAWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\n"
     SHOWN = f"A=1\nAWS_ACCESS_KEY_ID={MARKER}\n"
+
+    @staticmethod
+    def _notebook(*cells: str) -> str:
+        """The text of a notebook file with one code cell for each of *cells*."""
+        return _json.dumps(
+            {
+                "cells": [
+                    {"cell_type": "code", "id": f"cell-{n}", "outputs": [], "source": source}
+                    for n, source in enumerate(cells)
+                ],
+                "metadata": {},
+                "nbformat": 4,
+                "nbformat_minor": 5,
+            }
+        )
 
     def _decide(self, tool_name, tool_input, cwd="/workspace", trajectory=None):
         engine = PolicyEngine(task_type="new_task", repo="owner/repo")
@@ -742,6 +757,33 @@ class TestRedactionMarkerGuard:
         assert output["permissionDecision"] == "deny"
         assert self.MARKER in output["permissionDecisionReason"]
 
+    def test_refuses_a_notebook_edit_whose_new_source_adds_a_marker(self, tmp_path, capfd):
+        notebook = self._notebook("import os\n", self.ON_DISK)
+        (tmp_path / "setup.ipynb").write_text(notebook, encoding="utf-8")
+        trajectory = MagicMock()
+
+        output = self._decide(
+            "NotebookEdit",
+            {"notebook_path": "setup.ipynb", "cell_id": "cell-1", "new_source": self.SHOWN},
+            cwd=str(tmp_path),
+            trajectory=trajectory,
+        )
+
+        assert output["permissionDecision"] == "deny"
+        reason = output["permissionDecisionReason"]
+        assert reason.startswith("This NotebookEdit would write the redaction marker")
+        assert self.MARKER in reason
+        assert "hidden from you" in reason
+        assert "still in the file on disk" in reason
+        # A NotebookEdit writes a cell as a whole, so the way on is another cell.
+        assert reason.endswith(
+            "Leave the cell that holds that value as it is and make the change in another cell."
+        )
+        trajectory.write_policy_decision.assert_called_once_with(
+            "NotebookEdit", False, "redaction_marker_blocked", 0
+        )
+        assert "DENIED NotebookEdit of setup.ipynb: it would write" in capfd.readouterr().out
+
     @pytest.mark.parametrize(
         "marker", [_SCREENING_ERROR, "[Output redacted: hook error — fail-closed]"]
     )
@@ -781,6 +823,20 @@ class TestRedactionMarkerGuard:
         )
         assert output["permissionDecision"] == "allow"
 
+    def test_lets_a_notebook_edit_through_that_keeps_a_marker_the_notebook_holds(self, tmp_path):
+        # A notebook about the scanner holds the marker as a text of its own.
+        target = tmp_path / "scanner.ipynb"
+        target.write_text(self._notebook(f'EXPECTED = "{self.MARKER}"\n'), encoding="utf-8")
+        output = self._decide(
+            "NotebookEdit",
+            {
+                "notebook_path": str(target),
+                "cell_id": "cell-0",
+                "new_source": f'EXPECTED = "{self.MARKER}"\nOTHER = 1\n',
+            },
+        )
+        assert output["permissionDecision"] == "allow"
+
     @pytest.mark.parametrize(
         ("tool_name", "tool_input"),
         [
@@ -813,9 +869,19 @@ class TestRedactionMarkerGuard:
                 id="an Edit of another line",
             ),
             pytest.param(
+                "NotebookEdit",
+                {"notebook_path": "/workspace/setup.ipynb", "cell_id": "c1", "new_source": "A=2\n"},
+                id="a NotebookEdit without a marker",
+            ),
+            pytest.param(
+                "NotebookEdit",
+                {"notebook_path": "/workspace/setup.ipynb", "cell_id": "c1", "edit_mode": "delete"},
+                id="a NotebookEdit without new_source",
+            ),
+            pytest.param(
                 "Bash",
                 {"command": f"printf '%s\\n' 'KEY={MARKER}' >> settings.ini"},
-                id="a Bash command: only Write and Edit are looked at",
+                id="a Bash command: only Write, Edit and NotebookEdit are looked at",
             ),
         ],
     )
@@ -1644,7 +1710,7 @@ class TestPreToolUsePolicyFailClosed:
 
     def test_fail_closed_deny_emits_blocker(self, progress):
         engine = PolicyEngine(task_type="new_task", repo="owner/repo")
-        engine._cedarpy = None  # force "policy engine unavailable" fail-closed
+        engine._hard_policies = "THIS IS NOT VALID CEDAR"  # force a fail-closed deny
         result = _run(
             pre_tool_use_hook(self._deny_input(), "t-fc", {}, engine=engine, progress=progress)
         )
@@ -1672,9 +1738,25 @@ class TestPreToolUsePolicyFailClosed:
         # No-fail-closed-regression (cross-cutting AC): the deny is unchanged
         # whether or not the blocker emit is wired.
         engine = PolicyEngine(task_type="new_task", repo="owner/repo")
-        engine._cedarpy = None
+        engine._hard_policies = "THIS IS NOT VALID CEDAR"
         result = _run(pre_tool_use_hook(self._deny_input(), "t-fc2", {}, engine=engine))
         assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+    def test_the_hint_of_a_fail_closed_deny_says_where_to_look(self, progress):
+        # Compared whole, on purpose: an operator reads this text in the stream
+        # and in the console, and an event keeps no more of it than of a preview.
+        from progress_writer import _PREVIEW_MAX_LEN
+
+        engine = PolicyEngine(task_type="new_task", repo="owner/repo")
+        engine._hard_policies = "THIS IS NOT VALID CEDAR"
+        _run(pre_tool_use_hook(self._deny_input(), "t-fc3", {}, engine=engine, progress=progress))
+        [blocked] = [c[1] for c in progress.calls if c[0] == "write_agent_blocked"]
+        assert blocked["remediation_hint"] == (
+            "The Cedar policy engine could not evaluate the tool call (fail-closed). "
+            "Look for the Cedar evaluation error in the agent's log and check the "
+            "repository's Cedar rules and pinned policy modules."
+        )
+        assert len(blocked["remediation_hint"]) <= _PREVIEW_MAX_LEN
 
 
 class TestBuildHookMatchers:
@@ -2033,7 +2115,7 @@ def engine_with_soft_gate():
     return PolicyEngine(
         task_type="new_task",
         repo="owner/repo",
-        blueprint_soft_policies=blueprint_soft,
+        blueprint_policies=[blueprint_soft],
     )
 
 
@@ -2415,7 +2497,7 @@ class TestApprovedPath:
             'when { context.command like "*foo*" };'
         )
         engine = PolicyEngine(
-            task_type="new_task", repo="owner/repo", blueprint_soft_policies=soft_rules
+            task_type="new_task", repo="owner/repo", blueprint_policies=[soft_rules]
         )
         _fast_poll(monkeypatch)
         _prime_approval(
@@ -3278,7 +3360,7 @@ class TestTimeoutCapping:
         engine = PolicyEngine(
             task_type="new_task",
             repo="owner/repo",
-            blueprint_soft_policies=blueprint_soft,
+            blueprint_policies=[blueprint_soft],
             task_default_timeout_s=300,
         )
         _prime_approval(
@@ -3560,7 +3642,7 @@ class TestPermissionDecisionReasonSanitization:
             for rule_id in ("a" * 150, "b" * 150)
         )
         engine = PolicyEngine(
-            task_type="new_task", repo="owner/repo", blueprint_soft_policies=soft_rules
+            task_type="new_task", repo="owner/repo", blueprint_policies=[soft_rules]
         )
         reason = self._denied_reason(
             fake_task_state, progress, engine, monkeypatch, "build makefile first"
@@ -3568,6 +3650,113 @@ class TestPermissionDecisionReasonSanitization:
         assert len(reason) == 500
         assert reason.endswith("..." + self.STOP_LANGUAGE)
         assert reason.startswith("AUTHORITATIVE DENY from human reviewer:  (matching rules: ")
+
+
+# --- Approval preview screening ------------------------------------------
+
+
+class TestApprovalPreviewScreening:
+    """The preview of a call that waits for approval is screened like the
+    ``agent_tool_call`` event of the same call, and before it is cut."""
+
+    ENV_WRITE_PREVIEW = (
+        '{"file_path": ".env", "content": '
+        '"AWS_ACCESS_KEY_ID=[REDACTED-AWS_KEY]\\n[REDACTED-AWS_SECRET]\\"\\n"}'
+    )
+
+    def _env_write(self) -> dict:
+        """The Write of an .env file that holds the pair AWS publishes in its
+        documentation, the secret in quotes."""
+        key_id = "AKIA" + "IOSFODNN7EXAMPLE"
+        secret = "wJalr" + "XUtnFEMI/K7MDENG/bPxRfiCY" + "EXAMPLEKEY"
+        return {
+            "file_path": ".env",
+            "content": f'AWS_ACCESS_KEY_ID={key_id}\nAWS_SECRET_ACCESS_KEY="{secret}"\n',
+        }
+
+    def test_a_credential_shaped_value_is_shown_as_its_marker(self):
+        # Each string is screened as the tool receives it, before the input is
+        # serialised.
+        assert hooks._tool_input_preview(self._env_write()) == self.ENV_WRITE_PREVIEW
+
+    def test_an_input_with_nothing_to_screen_is_shown_as_it_is(self):
+        tool_input = {"command": "git push --force origin feature/x", "description": "force push"}
+        assert hooks._tool_input_preview(tool_input) == _json.dumps(tool_input)
+
+    def test_a_value_that_only_its_key_marks_as_a_credential_is_screened(self):
+        # Neither string says anything by itself: the serialised input is screened as well.
+        value = _LETTERS + "0123"
+        preview = hooks._tool_input_preview({"aws_secret_access_key": value, "stage": "prod"})
+        assert not _pieces_in(value, preview)
+        assert preview.endswith('"stage": "prod"}')
+
+    def test_what_follows_a_screened_string_is_still_shown(self):
+        # The redaction of the log lines runs over each string by itself, so the
+        # JSON around a screened string stays as it is.
+        url = "https://api.example.com/v1?token="
+        preview = hooks._tool_input_preview(
+            {"command": f"curl {url}{_LETTERS}{_DIGITS}", "description": "list the items"}
+        )
+        assert _json.loads(preview) == {
+            "command": f"curl {url}***",
+            "description": "list the items",
+        }
+
+    @pytest.mark.parametrize(("before", "value", "after"), _QUOTED_CREDENTIALS)
+    def test_the_preview_holds_no_piece_of_a_credential_wherever_the_cut_falls(
+        self, before, value, after
+    ):
+        # The scanner and the redaction of the log lines know most credentials
+        # only whole, so the input is screened before the preview is cut. Here
+        # the credential is moved through the cut, one position at a time.
+        for position in range(hooks.TOOL_INPUT_PREVIEW_MAX + 1):
+            content = "x" * position + " " + before + value + after
+            preview = hooks._tool_input_preview({"file_path": ".env", "content": content})
+            assert len(preview) <= hooks.TOOL_INPUT_PREVIEW_MAX
+            assert not _pieces_in(value, preview), f"cut position {position}: {preview!r}"
+
+    def test_the_stored_request_and_its_event_carry_the_screened_preview(
+        self, fake_task_state, progress, monkeypatch
+    ):
+        # The built-in rule for .env files gates the call. The row is what
+        # `bgagent pending` and the console show, the event what the events
+        # API returns. The hash stays that of the call as it was made.
+        _fast_poll(monkeypatch)
+        _prime_approval(
+            fake_task_state, {"status": "DENIED", "deny_reason": "not now", "decided_at": "t1"}
+        )
+        _run(
+            pre_tool_use_hook(
+                {**_hook_input("Write"), "tool_input": self._env_write()},
+                "tu-1",
+                {},
+                engine=PolicyEngine(task_type="new_task", repo="owner/repo"),
+                task_id="01KTASK",
+                user_id="u-1",
+                progress=progress,
+                task_state_module=fake_task_state,
+            )
+        )
+        [(_, _, row)] = fake_task_state.write_calls
+        [requested] = [c[1] for c in progress.calls if c[0] == "write_approval_requested"]
+        assert row["tool_input_preview"] == self.ENV_WRITE_PREVIEW
+        assert requested["input_preview"] == self.ENV_WRITE_PREVIEW
+        assert row["tool_input_sha256"] == _sha256_of(self._env_write())
+
+    def test_a_call_whose_preview_cannot_be_screened_is_denied_and_no_request_is_stored(
+        self, fake_task_state, progress, engine_with_soft_gate, monkeypatch
+    ):
+        _fast_poll(monkeypatch)
+        monkeypatch.setattr(hooks, "task_state", fake_task_state)
+        matchers = build_hook_matchers(engine_with_soft_gate, task_id="t", progress=progress)
+        with patch("hooks.scan_tool_output", side_effect=RuntimeError("scanner boom")):
+            result = _run(matchers["PreToolUse"][0].hooks[0](_hook_input(), "tu-1", {}))
+        assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert fake_task_state.write_calls == []
+        assert "write_approval_requested" not in progress.milestones()
+        assert engine_with_soft_gate.approval_gate_count == 0  # nor is a gate counted
+        assert fake_task_state.gate_count_calls == []
+        assert engine_with_soft_gate.approvals_in_last_minute == 0
 
 
 # --- Denial-injection hook ----------------------------------------------

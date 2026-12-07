@@ -7,39 +7,21 @@ from datetime import UTC
 
 from models import AttachmentConfig, TaskConfig
 from shared_constants import SHARED_CONSTANTS
-from shell import log
+from shell import drop_held_secrets, held_secret, hold_secret, log
 
 AGENT_WORKSPACE = os.environ.get("AGENT_WORKSPACE", "/workspace")
 
 # The platform default workflow id used when a payload omits resolved_workflow
 # (local/batch runs). Mirrors the create-task boundary's coding default.
 DEFAULT_WORKFLOW_ID = "coding/new-task-v1"
-# The repo-less platform default workflow (#248 Phase 3) — the one first-party
-# id whose ``requires_repo`` is false. Used by the load-failure fallback to
-# decide repo-optionality without loading the file.
+# The repo-less platform default workflow (#248 Phase 3).
 REPO_LESS_DEFAULT_WORKFLOW_ID = "default/agent-v1"
-# First-party workflow ids that operate on an existing pull request — they
-# check out the existing PR branch instead of creating a fresh one. restack-v1
-# (#305) re-merges a changed predecessor into an existing stacked-child PR.
-PR_WORKFLOW_IDS = frozenset(("coding/pr-iteration-v1", "coding/pr-review-v1", "coding/restack-v1"))
 # Clarify-before-spend (customer UX #4): the exact marker a coding/new-task agent
 # puts on the FIRST line of its final message when a request is too ambiguous to
 # implement without guessing. Its presence tells the pipeline to hold — post the
 # question, open NO PR, and surface it as "needs input" rather than a finished
 # task. Kept as an unusual sentinel so it can't collide with ordinary prose.
 NEEDS_INPUT_MARKER = "[[ABCA_NEEDS_INPUT]]"
-# First-party workflow ids that are writeable (NOT read-only). Used only by the
-# load-failure fallback to bias an unrecognised id toward read-only (fail closed
-# on the write-deny invariant). pr-review-v1 is intentionally excluded (it is
-# read-only); default/agent-v1 is excluded because its conservative posture
-# should fail closed too.
-_KNOWN_WRITEABLE_WORKFLOW_IDS = frozenset(
-    (
-        "coding/new-task-v1",
-        "coding/pr-iteration-v1",
-        "coding/restack-v1",
-    )
-)
 
 
 def resolve_github_token() -> str:
@@ -194,8 +176,8 @@ def resolve_linear_api_token(  # noqa: C901 -- 34 when the ceiling of 15 was set
     into the task record's ``channel_metadata`` at task-creation time.
     Pass that dict in via ``channel_metadata`` (the pipeline does this
     automatically). We fetch the per-workspace secret, parse the token
-    JSON, and cache the access_token in
-    ``LINEAR_API_TOKEN`` so the one remaining consumer —
+    JSON, and hold the access_token in this process as ``LINEAR_API_TOKEN``
+    (``shell.hold_secret``), not in its environment, so the one remaining consumer —
     ``linear_reactions.py``'s direct-GraphQL Authorization header (reactions +
     state transitions) — keeps working. (ADR-016: there is no Linear MCP; this
     token no longer feeds an ``.mcp.json`` placeholder.)
@@ -214,8 +196,9 @@ def resolve_linear_api_token(  # noqa: C901 -- 34 when the ceiling of 15 was set
     short-circuits the lookup so the agent can run outside the runtime.
     ``force`` skips that short-circuit and resolves again: the pipeline passes
     it before the final reaction, because the token cached when the task
-    started may have expired since. When nothing can be resolved then, the
-    cached value stays in place.
+    started may have expired since, and ``linear_reactions`` passes it after
+    a 401 from Linear. When nothing can be resolved then, the cached value
+    stays in place.
 
     Returns an empty string when the credential is absent — ``linear_reactions``
     then skips its reactions/state calls (best-effort, logged). This function is
@@ -228,7 +211,7 @@ def resolve_linear_api_token(  # noqa: C901 -- 34 when the ceiling of 15 was set
     USER_FEDERATION service-side issue that parked Phase 2.0a no longer
     reproduces and that the flow forwards the ``actor=app`` agent install.
     """
-    cached = os.environ.get("LINEAR_API_TOKEN", "")
+    cached = held_secret("LINEAR_API_TOKEN")
     if cached and not force:
         return cached
 
@@ -241,7 +224,7 @@ def resolve_linear_api_token(  # noqa: C901 -- 34 when the ceiling of 15 was set
     # USER_FEDERATION bug it cited no longer reproduces).
     vault_token = _resolve_linear_token_via_vault(channel_metadata)
     if vault_token:
-        os.environ["LINEAR_API_TOKEN"] = vault_token
+        hold_secret("LINEAR_API_TOKEN", vault_token)
         return vault_token
 
     # Prefer the per-task channel_metadata; fall back to env var so the
@@ -343,7 +326,7 @@ def resolve_linear_api_token(  # noqa: C901 -- 34 when the ceiling of 15 was set
 
     access = token_obj.get("access_token", "")
     if access:
-        os.environ["LINEAR_API_TOKEN"] = access
+        hold_secret("LINEAR_API_TOKEN", access)
     return access
 
 
@@ -359,6 +342,7 @@ def clear_jira_task_credentials() -> None:
     """Remove Jira credentials left by an earlier task in this process."""
     for name in _JIRA_TASK_CREDENTIAL_ENV_VARS:
         os.environ.pop(name, None)
+    drop_held_secrets(*_JIRA_TASK_CREDENTIAL_ENV_VARS)
 
 
 def resolve_jira_oauth_token(channel_metadata: dict[str, str] | None = None) -> str:  # noqa: C901 -- 21 when the ceiling of 15 was set; must not grow
@@ -366,8 +350,9 @@ def resolve_jira_oauth_token(channel_metadata: dict[str, str] | None = None) -> 
 
     The orchestrator stamps ``jira_oauth_secret_arn`` into the task
     record's ``channel_metadata`` at task-creation time. A tenant configured
-    with a Forge app actor gets ``JIRA_APP_ACTOR_*`` environment variables;
+    with a Forge app actor gets ``JIRA_APP_ACTOR_*`` values;
     older tenants retain ``JIRA_API_TOKEN`` as an explicit migration fallback.
+    Both are held in this process (``shell.hold_secret``), not in its environment.
     ``jira_reactions`` always prefers the app actor and never falls back to
     OAuth when an app configuration is present but broken.
 
@@ -398,7 +383,7 @@ def resolve_jira_oauth_token(channel_metadata: dict[str, str] | None = None) -> 
         secret_arn = channel_metadata.get("jira_oauth_secret_arn", "")
     if not secret_arn:
         secret_arn = os.environ.get("JIRA_OAUTH_SECRET_ARN", "")
-    cached = os.environ.get("JIRA_API_TOKEN", "")
+    cached = held_secret("JIRA_API_TOKEN")
     if cached and not secret_arn and channel_metadata is None:
         return cached
 
@@ -489,11 +474,11 @@ def resolve_jira_oauth_token(channel_metadata: dict[str, str] | None = None) -> 
     if any(field in token_obj for field in app_actor_fields):
         # The marker makes partial/corrupt app setup fail closed in
         # jira_reactions. Do not silently post as the OAuth authorizing user.
-        os.environ["JIRA_APP_ACTOR_CONFIGURED"] = "1"
+        hold_secret("JIRA_APP_ACTOR_CONFIGURED", "1")
         if app_proxy_url:
-            os.environ["JIRA_APP_ACTOR_PROXY_URL"] = app_proxy_url
+            hold_secret("JIRA_APP_ACTOR_PROXY_URL", app_proxy_url)
         if app_shared_secret:
-            os.environ["JIRA_APP_ACTOR_SHARED_SECRET"] = app_shared_secret
+            hold_secret("JIRA_APP_ACTOR_SHARED_SECRET", app_shared_secret)
 
     # Fail closed if the stored token is expiring — the agent cannot refresh
     # without burning Atlassian's rotating refresh_token (see docstring). The
@@ -502,7 +487,7 @@ def resolve_jira_oauth_token(channel_metadata: dict[str, str] | None = None) -> 
     if _is_expiring(token_obj.get("expires_at", "")):
         suffix = (
             " Forge app-actor writes remain enabled."
-            if os.environ.get("JIRA_APP_ACTOR_CONFIGURED") == "1"
+            if held_secret("JIRA_APP_ACTOR_CONFIGURED") == "1"
             else " Jira OAuth fallback writes will be skipped for this task."
         )
         log(
@@ -515,7 +500,7 @@ def resolve_jira_oauth_token(channel_metadata: dict[str, str] | None = None) -> 
 
     access = token_obj.get("access_token", "")
     if access:
-        os.environ["JIRA_API_TOKEN"] = access
+        hold_secret("JIRA_API_TOKEN", access)
     return access
 
 
@@ -556,7 +541,6 @@ def build_config(
     resolved_repo_url = repo_url or os.environ.get("REPO_URL", "")
     resolved_issue_number = issue_number or os.environ.get("ISSUE_NUMBER", "")
     resolved_task_description = task_description or os.environ.get("TASK_DESCRIPTION", "")
-    resolved_github_token = github_token or resolve_github_token()
     resolved_aws_region = aws_region or os.environ.get("AWS_REGION", "")
     resolved_anthropic_model = anthropic_model or os.environ.get(
         "ANTHROPIC_MODEL", "global.anthropic.claude-opus-5-5"
@@ -579,38 +563,25 @@ def build_config(
     # pr_number/issue/description shape needed to run.
     workflow = resolved_workflow or {"id": DEFAULT_WORKFLOW_ID, "version": "1.0.0"}
     workflow_id = workflow.get("id", DEFAULT_WORKFLOW_ID)
-    is_pr_workflow = workflow_id in PR_WORKFLOW_IDS
 
     # Load the workflow up-front: it drives the Cedar principal, the read_only
-    # flag, AND whether a repo is required (#248 Phase 3). Fall back to id-based
-    # mapping when the file can't be loaded (e.g. a registry-only id in a future
-    # phase) — a repo-less default is the safe assumption only for non-coding.
-    from workflow import WorkflowValidationError, load_workflow, policy_principal_for
+    # flag, AND whether a repo is required (#248 Phase 3).
+    from workflow import load_workflow, policy_principal_for
 
-    try:
-        workflow_obj = load_workflow(workflow_id)
-        policy_principal = policy_principal_for(workflow_obj)
-        workflow_read_only = workflow_obj.read_only
-        workflow_requires_repo = workflow_obj.resolved_requires_repo
-        workflow_allowed_tools = list(workflow_obj.agent_config.allowed_tools)
-    except WorkflowValidationError as exc:
-        # The pinned workflow file failed to load (corrupt YAML, schema drift, a
-        # future registry-only id). This is the one place read_only/requires_repo
-        # can be wrong without a loud failure, so: (1) log it, and (2) fail
-        # *closed* — assume read-only (deny writes) for any id we don't recognise
-        # as a known writeable coding workflow, rather than fail-open to writeable.
-        log("ERROR", f"workflow {workflow_id!r} failed to load ({exc}); using fallback policy")
-        policy_principal = "pr_review" if workflow_id == "coding/pr-review-v1" else "new_task"
-        # Known writeable coding workflows are the only ids that fall back to
-        # writeable; everything else (incl. an unrecognised id) is read-only.
-        workflow_read_only = workflow_id not in _KNOWN_WRITEABLE_WORKFLOW_IDS
-        # requires_repo: the repo-less platform default is the only id that does
-        # NOT require a repo; every other id (coding or unknown) requires one.
-        workflow_requires_repo = workflow_id != REPO_LESS_DEFAULT_WORKFLOW_ID
-        # Tool surface is unknown without the file; empty = the runner falls back
-        # to its built-in full surface. read_only (above, fail-closed) still drops
-        # Write/Edit, so the write-deny invariant holds even on this path.
-        workflow_allowed_tools = []
+    workflow_obj = load_workflow(workflow_id)
+    policy_principal = policy_principal_for(workflow_obj)
+    workflow_read_only = workflow_obj.read_only
+    workflow_requires_repo = workflow_obj.resolved_requires_repo
+    workflow_allowed_tools = list(workflow_obj.agent_config.allowed_tools)
+    is_pr_workflow = workflow_obj.uses_pull_request
+
+    # A task without a repository (the repo-less path of run_task) neither clones
+    # nor pushes: it gets no GitHub token, whatever was passed in, and none is
+    # resolved for it.
+    if workflow_requires_repo or resolved_repo_url:
+        resolved_github_token = github_token or resolve_github_token()
+    else:
+        resolved_github_token = ""
 
     errors = []
     # Repo + GitHub token are required only for repo-bound workflows; a repo-less

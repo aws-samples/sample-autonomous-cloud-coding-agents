@@ -387,6 +387,12 @@ def _clean_env(monkeypatch):
 
     reset_blocker_reason()
 
+    # Module-level as well: what a test holds as a tracker credential
+    # (``shell.hold_secret``).
+    from shell import drop_held_secrets
+
+    drop_held_secrets()
+
     # The OpenTelemetry context is per thread. The server tests run the body of the
     # task thread on the main thread, where its correlation baggage stays attached,
     # and mcp 2.x copies the current context into `_meta` of every request it sends:

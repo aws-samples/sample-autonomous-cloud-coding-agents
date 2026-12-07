@@ -14,7 +14,7 @@ The REST API is the single entry point for all platform interactions. The CLI, w
 | Production | `https://{api-id}.execute-api.{region}.amazonaws.com/v1` |
 | Custom domain | `https://api.{customer-domain}/v1` |
 
-Versioning uses a path prefix (`/v1`). Breaking changes increment the version. New optional fields and endpoints do not require a version bump.
+Versioning uses a path prefix (`/v1`). Breaking changes increment the version. New optional fields and endpoints do not require a version bump. The rule listing `GET /v1/repos/{repo_id}/policies` was an exception: it was removed inside `/v1`, without a new version. The route answers `410 ENDPOINT_REMOVED` ([Get repo policies](#get-repo-policies)), and [ADR-028](/sample-autonomous-cloud-coding-agents/decisions/adr-028-one-cedar-engine) is the record.
 
 ## Authentication
 
@@ -69,7 +69,6 @@ The gateway extracts `user_id` from the authenticated identity and attaches it t
 | `GET` | `/v1/tasks/{task_id}/trace` | Cognito | Get a presigned download URL for the task's `--trace` artifact |
 | `GET` | `/v1/tasks/{task_id}/replay` | Cognito | Get an aggregated operator replay bundle for a task |
 | `GET` | `/v1/pending` | Cognito | List the caller's pending approval requests |
-| `GET` | `/v1/repos/{repo_id}/policies` | Cognito | List the repo's Cedar hard/soft policy rules |
 | `POST` | `/v1/webhooks` | Cognito | Create webhook integration |
 | `GET` | `/v1/webhooks` | Cognito | List webhooks (paginated) |
 | `DELETE` | `/v1/webhooks/{webhook_id}` | Cognito | Revoke webhook |
@@ -87,10 +86,10 @@ Creates a new task. The orchestrator runs admission control, context hydration, 
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `repo` | String | Yes | GitHub repository (`owner/repo`) |
+| `repo` | String | Conditional | GitHub repository (`owner/repo`). Required when the resolved workflow requires a repository (every `coding/` workflow); `default/agent-v1` and `knowledge/web-research-v1` take a request without one. |
 | `issue_number` | Number | No | GitHub issue number. Title, body, and comments are fetched during hydration. |
 | `task_description` | String | No | Free-text description (max 10,000 chars). At least one of `issue_number`, `task_description`, or `pr_number` required (per the resolved workflow's `required_inputs`). |
-| `workflow_ref` | String | No | Workflow selector `<id>[@<constraint>]` (e.g. `coding/new-task-v1`). Replaces `task_type` (#248). Omitted ⇒ the platform default workflow (`default/agent-v1`) is resolved. |
+| `workflow_ref` | String | No | Workflow selector `<id>[@<constraint>]` (e.g. `coding/new-task-v1`). Replaces `task_type` (#248). Omitted ⇒ the platform default workflow (`default/agent-v1`) is resolved. With a repository, `default/agent-v1` has the repository cloned for the agent to read and delivers the agent's answer as the task's artifact (`artifact_uri`); the platform opens no pull request for such a task. A request for a pull request sends `coding/new-task-v1`. |
 | `pr_number` | Number | No | PR to iterate on or review. Required when the resolved workflow is a pull-request workflow (`coding/pr-iteration-v1`, `coding/pr-review-v1`). |
 | `max_turns` | Number | No | Max agent turns (1-500, default 100) |
 | `max_budget_usd` | Number | No | Cost ceiling in USD (0.01-100). If omitted, no budget limit. |
@@ -113,7 +112,7 @@ in place of `task_type`.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `type` | String | Yes | `image`, `file`, or `url` |
-| `content_type` | String | Conditional | MIME type. Required for presigned uploads and URL attachments; auto-detected from magic bytes for inline data. |
+| `content_type` | String | Conditional | MIME type. Required for presigned uploads. Optional for URL attachments: without it the type of the response is used. Auto-detected from magic bytes for inline data. |
 | `data` | String | No | Base64-encoded content (max 500 KB decoded per attachment; max 3 MB total inline per request). Mutually exclusive with `url`. |
 | `url` | String | No | HTTPS URL to fetch during hydration (max 10 MB, 10s timeout per request, 30s for all URL attachments of a task). Required when `type` is `url`, and refused for the other types. |
 | `filename` | String | No | Original filename. Auto-generated if absent. Must not contain path separators or start with `.`. |
@@ -142,7 +141,7 @@ in place of `task_type`.
 **Upload paths:**
 
 - **Inline** (≤ 500 KB): Include base64-encoded `data` in the request body. Task is created in `SUBMITTED` status.
-- **Presigned** (> 500 KB, up to 10 MB): Omit `data` and `url`, include `expected_size_bytes`. Task is created in `PENDING_UPLOADS` status with presigned POST URLs returned in the response. Upload directly to S3, then call `POST /v1/tasks/{task_id}/confirm-uploads`.
+- **Presigned** (> 500 KB, up to 10 MB): Omit `data` and `url`, include `expected_size_bytes`. Task is created in `PENDING_UPLOADS` status with presigned POST URLs returned in the response. Upload directly to S3, then call `POST /v1/tasks/{task_id}/confirm-uploads`. Taken on `POST /v1/tasks` only: [Create task via webhook](#create-task-via-webhook) refuses such an attachment.
 - **URL** (deferred): Include `url`. Content is fetched and screened during context hydration.
 
 **Response (inline / URL / no-attachment tasks): `201 Created`**
@@ -184,7 +183,7 @@ For PR tasks, `branch_name` is initially `pending:pr_resolution` and resolved to
 }
 ```
 
-**Idempotency:** Clients may send `Idempotency-Key` (see [Conventions](#conventions)). The first successful create returns **`201 Created`** (or `202` for presigned tasks). A subsequent request with the same key and the **same authenticated user** returns **`200 OK`** with the full `TaskDetail` reflecting **current** task state, plus response header `Idempotent-Replay: true`. While that task is still in `PENDING_UPLOADS`, the replay also carries new `upload_instructions` for the uploads that are not yet confirmed and the task's `task_expires_at`, so a client whose upload or confirmation failed can upload again and call `confirm-uploads`. No duplicate task is created and the orchestrator is not invoked again for that replay. If the key is already bound to a task owned by **another** user, the API returns **`409 DUPLICATE_TASK`** without exposing that task (extremely unlikely for high-entropy keys).
+**Idempotency:** Clients may send `Idempotency-Key` (see [Conventions](#conventions)). The first successful create returns **`201 Created`** (or `202` for presigned tasks). A subsequent request with the same key and the **same authenticated user** returns **`200 OK`** with the full `TaskDetail` reflecting **current** task state, plus response header `Idempotent-Replay: true`. While that task is still in `PENDING_UPLOADS`, a replay on `POST /v1/tasks` also carries new `upload_instructions` for the uploads that are not yet confirmed and the task's `task_expires_at`, so a client whose upload or confirmation failed can upload again and call `confirm-uploads`; a replay through `POST /v1/webhooks/tasks` is the task detail alone. No duplicate task is created and the orchestrator is not invoked again for that replay. If the key is already bound to a task owned by **another** user, the API returns **`409 DUPLICATE_TASK`** without exposing that task (extremely unlikely for high-entropy keys).
 
 **Errors:** `400 VALIDATION_ERROR` (invalid body/parameters, or task description blocked by content screening), `400 ATTACHMENT_INVALID_CONTENT` (content does not match declared MIME type or could not be sanitized), `400 ATTACHMENT_BLOCKED` (inline attachment failed content screening), `400 ATTACHMENT_INLINE_TOO_LARGE` (single inline attachment > 500 KB; total inline > 3 MB surfaces as `VALIDATION_ERROR`), `400 ATTACHMENTS_TOTAL_TOO_LARGE` (aggregate declared size > 50 MB), `401 UNAUTHORIZED`, `409 DUPLICATE_TASK` (idempotency key collision across users only), `422 REPO_NOT_ONBOARDED`, `429 BUDGET_EXCEEDED` (a user or Cognito-team monthly hard-stop budget is exhausted), `503 SERVICE_UNAVAILABLE`, `503 ATTACHMENT_SCREENING_UNAVAILABLE`.
 
@@ -264,6 +263,8 @@ Returns full details of a task. Users can only access their own tasks.
 `agent_heartbeat_at` is the agent's last in-guest liveness beat, or `null`. The agent writes it every 45 s on the `agentcore` and `lambda-microvm` backends; on `ecs` it is written once at start, because that backend runs the pipeline directly instead of serving HTTP. The orchestrator reads the same field to detect a hung agent inside a healthy compute environment ([ORCHESTRATOR.md](/sample-autonomous-cloud-coding-agents/architecture/orchestrator#liveness-monitoring)), so a value that is minutes old on a `RUNNING` task is the signal, not the timestamp itself. `null` on records written before the field existed.
 
 `compute_type` is the compute backend the task's session was started on: `agentcore`, `ecs` or `lambda-microvm`. It is `null` before a session starts and on records written before the field existed. It stands beside `agent_heartbeat_at` because what a heartbeat says differs by backend: on `ecs` an old value is the normal case.
+
+`artifact_uri` is the `s3://` URI of the object that holds the answer of a task whose workflow delivers an artifact (of the shipped workflows: `default/agent-v1` and `knowledge/web-research-v1`). It is written when the task ends; it is `null` until then, and on a task that delivers no artifact.
 
 `error_classification` is a derived field computed at response time from `error_message`, of which the first 1,000 characters are classified. When `error_message` is `null`, `error_classification` is `null`. When present, it contains:
 
@@ -517,9 +518,17 @@ Returns the caller's pending Cedar HITL approval requests across all their tasks
 GET /v1/repos/{repo_id}/policies
 ```
 
-Returns the repository's Cedar policy rules grouped into `hard` and `soft` lists (rule id, category, severity, per-rule `approval_timeout_s`, and a human-readable summary).
+The listing was removed (no alias); see [ADR-028](/sample-autonomous-cloud-coding-agents/decisions/adr-028-one-cedar-engine). The route stays for now, as a stub with no function behind it, so that a caller is told so. A later change removes the stub. A stage whose deployment still holds the stub keeps answering `410`; after that, API Gateway answers the route like any unknown one, with `403`.
 
-**Response: `200 OK`** — `{ "data": { "repo_id": "...", "policies": { "hard": [ ... ], "soft": [ ... ] } } }`.
+**Response: `410 Gone`**
+
+```json
+{ "error": { "code": "ENDPOINT_REMOVED", "message": "The listing of the Cedar rules of a repository was removed, ...", "request_id": "..." } }
+```
+
+The message says where the rule ids are found, and an older CLI's `bgagent policies` prints it. `request_id` and the `X-Request-Id` header carry API Gateway's id of the request, which is also in the API's access log. Without a valid Cognito token API Gateway answers `401`, as on every Cognito route, and it answers `415` to a request that names a `Content-Type` other than `application/json`.
+
+**Migration from `GET /v1/repos/{repo_id}/policies`:** the ids of the built-in rules are in the [user guide](/sample-autonomous-cloud-coding-agents/using/approval-gates-cedar-hitl#rule-ids). The ids of a repository's own rules are the `matching_rule_ids` of the approval requests they raise ([`GET /v1/pending`](#list-pending-approvals)).
 
 ### Nudge a running task
 
@@ -650,7 +659,15 @@ Soft-revokes a webhook. The secret is scheduled for deletion with a 7-day recove
 POST /v1/webhooks/tasks
 ```
 
-Same request body as `POST /v1/tasks`. Requires `X-Webhook-Id` and `X-Webhook-Signature` headers instead of Cognito JWT.
+Same request body as `POST /v1/tasks`, except for presigned attachments. Requires `X-Webhook-Id` and `X-Webhook-Signature` headers instead of Cognito JWT.
+
+**Attachments:** inline data (up to 500 KB per attachment and 3 MB per request) or a URL attachment. An attachment without `data` and without `url` is answered `400 VALIDATION_ERROR`: an upload is confirmed on `POST /v1/tasks/{task_id}/confirm-uploads`, which takes a Cognito JWT, so presigned upload is available on `POST /v1/tasks` only. The message names the attachment by its index:
+
+```
+attachments[0]: presigned upload is available on POST /v1/tasks only. On this channel send the content as inline data (up to 500 KB per attachment and 3 MB per request) or as an attachment of type 'url'.
+```
+
+**Idempotency:** as for `POST /v1/tasks`, except that the replay of a task in `PENDING_UPLOADS` is the task detail alone: it carries no `upload_instructions` and no `task_expires_at`. A presigned attachment is refused when the body is validated, before the key is looked up: such a request gets the `400` above, not a replay.
 
 **Authentication flow:**
 
@@ -675,7 +692,7 @@ HMAC verification runs in the handler (not the authorizer) because API Gateway R
 
 Tasks created via webhook record `channel_source: 'webhook'` with audit metadata (`webhook_id`, `source_ip`, `user_agent`).
 
-**Errors:** `400 VALIDATION_ERROR` (includes task descriptions blocked by content screening), `401 UNAUTHORIZED`, `409 DUPLICATE_TASK`, `422 REPO_NOT_ONBOARDED`, `429 BUDGET_EXCEEDED`, `503 SERVICE_UNAVAILABLE`.
+**Errors:** `400 VALIDATION_ERROR` (includes task descriptions blocked by content screening, and presigned attachments), `400 ATTACHMENT_INVALID_CONTENT`, `400 ATTACHMENT_BLOCKED`, `401 UNAUTHORIZED`, `409 DUPLICATE_TASK`, `422 REPO_NOT_ONBOARDED`, `429 BUDGET_EXCEEDED`, `503 SERVICE_UNAVAILABLE`, `503 ATTACHMENT_SCREENING_UNAVAILABLE`. The three `ATTACHMENT_` codes answer an inline attachment, as on `POST /v1/tasks`.
 
 ## Rate limiting and throttling
 
@@ -686,7 +703,7 @@ There is no per-user request-rate or "tasks-per-hour" limiter on task creation. 
 | API Gateway stage throttling | `throttlingRateLimit` 60 req/s, burst 100 | Account/stage-wide (not per user) | `429 Too Many Requests` (API Gateway, no body envelope) |
 | WAF rate-based rule | 1,000 requests / 5 min | Per source IP | `403` (blocked by WAF) |
 | Per-task nudge limit | Default 10/min | Per task (`POST /tasks/{id}/nudge`) | `429 RATE_LIMIT_EXCEEDED` |
-| Application rate limiter (`shared/rate-limit`) | Per-endpoint | Used by `approve`, `deny`, `pending`, `nudge`, `policies` and Linear webhook/fan-out paths — **not** task creation | `429 RATE_LIMIT_EXCEEDED` |
+| Application rate limiter (`shared/rate-limit`) | Per-endpoint | Used by `approve`, `deny`, `pending`, `nudge` and Linear webhook/fan-out paths — **not** task creation | `429 RATE_LIMIT_EXCEEDED` |
 
 **Concurrency (not a rate limit).** Per-user concurrent task count is bounded (configurable, default 10). This is enforced by admission control, not by the create-task endpoint:
 
@@ -709,7 +726,8 @@ There is no per-user request-rate or "tasks-per-hour" limiter on task creation. 
 | `TASK_ALREADY_TERMINAL` | 409 | Cannot cancel a terminal task |
 | `WEBHOOK_ALREADY_REVOKED` | 409 | Webhook is already revoked |
 | `WORKSPACE_SLUG_AMBIGUOUS` | 409 | More than one active Linear workspace registration carries the slug (`DELETE /v1/linear/workspaces/{slug}`). Nothing is removed, and the message names the `linear_workspace_id` of each. The [Linear setup guide](/sample-autonomous-cloud-coding-agents/using/linear-setup-guide#manual-fallback) gives the steps |
-| `REPO_NOT_ONBOARDED` | 422 | Repository not registered (onboard via CDK, not runtime API) |
+| `ENDPOINT_REMOVED` | 410 | The endpoint was removed, and the message says where its data is found now ([`GET /v1/repos/{repo_id}/policies`](#get-repo-policies)) |
+| `REPO_NOT_ONBOARDED` | 422 | Repository not registered (register it with `bgagent repo onboard` or a Blueprint; the REST API has no onboarding endpoint) |
 | `REPO_NOT_FOUND_OR_NO_ACCESS` | 422 | Repo onboarded but credentials cannot reach it |
 | `PR_NOT_FOUND_OR_CLOSED` | 422 | PR does not exist, is closed, or is inaccessible |
 | `PR_FROM_FORK` | 422 | PR comes from a fork: its branch is not in the onboarded repository |

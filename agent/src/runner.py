@@ -63,6 +63,22 @@ def _screened_text(value: Any) -> str:
     return scan_tool_output(str(_map_strings(value, _screened))).redacted_content
 
 
+def _screened_input(tool_input: Any) -> Any:
+    """Return the input of a tool call as it is logged and recorded, screened.
+
+    The two steps of ``_screened_text``, with the shape of the input kept: each
+    string in it is screened, so that the trajectory shows the arguments of a
+    call as an object. Where the scanner then finds more in the text of the
+    whole (a key and its value are two strings), that text takes the place of
+    the input. In both cases the ``str()`` of the result is the text that
+    ``_screened_text`` returns for a dict: what the task's event holds.
+    """
+    screened = _map_strings(tool_input, _screened)
+    whole = str(screened)
+    text = scan_tool_output(whole).redacted_content
+    return screened if text == whole else text
+
+
 def _format_tool_result(block) -> tuple[str, str]:
     """Extract status label and content string from a ToolResultBlock.
 
@@ -82,12 +98,13 @@ def _result_error_text(message: Any) -> str:
     refused ends a run that way, under subtype "success". The error subtypes
     (turn limit, budget, error during execution) send no ``result``. Their
     reason is in ``errors`` and follows the wrapper that the error classifier
-    keys on. A reason is the CLI's own account of what failed and may quote a
-    command or a URL, so it is screened before it reaches the task record.
+    keys on. Either text is the CLI's own account of what failed and may quote a
+    command or a URL, so it is screened before it reaches the log and the task
+    record.
     """
     text = str(getattr(message, "result", None) or "").strip()
     if text:
-        return text
+        return _screened(text)
     subtype = getattr(message, "subtype", "unknown")
     text = f"Agent session error (subtype={subtype!r})"
     # Not for the turn limit: its reason repeats the subtype, and the pipeline
@@ -183,8 +200,14 @@ def _setup_agent_env(config: TaskConfig) -> None:
     os.environ["CLAUDE_CODE_MODEL_CATALOG"] = "off"
     os.environ["AWS_REGION"] = config.aws_region
     os.environ["ANTHROPIC_MODEL"] = config.anthropic_model
-    os.environ["GITHUB_TOKEN"] = config.github_token
-    os.environ["GH_TOKEN"] = config.github_token
+    # A task that has no token, as one without a repository, gets neither
+    # variable: resolve_github_token caches the token in GITHUB_TOKEN, and the
+    # CLI and every command the agent starts inherit this environment.
+    for name in ("GITHUB_TOKEN", "GH_TOKEN"):
+        if config.github_token:
+            os.environ[name] = config.github_token
+        else:
+            os.environ.pop(name, None)
 
     _setup_bedrock_cost_attribution(config)
     # DO NOT set ANTHROPIC_LOG — any logging level causes the CLI to write to
@@ -337,8 +360,12 @@ _NO_CLARIFICATION_WORKFLOW_IDS = frozenset(
 # only an auto-APPROVE list — per the Agent SDK docs it does NOT restrict the
 # surface; unlisted tools fall through to ``permission_mode``, and under
 # ``bypassPermissions`` they are simply allowed. ``disallowed_tools`` is the
-# only hard lock (it removes the tool from the model's context even under
-# bypass), so the block must live there, not in the allow-list.
+# hard lock (it removes the tool from the model's context even under bypass,
+# also when the task's ``tools`` list names it), so the block must live there,
+# not in the allow-list.
+# ``_resolve_disallowed_tools`` extends this list, per task, with those of
+# ``Bash``, ``Write``, ``Edit`` and ``NotebookEdit`` that the task's tool list
+# withholds.
 # ``Workflow`` (background multi-agent orchestration) is the one that bit us;
 # ``Task``/``Agent`` are the sub-agent spawners (name varies by CLI version, so
 # block both); ``Monitor`` streams a background command's output mid-turn;
@@ -366,30 +393,74 @@ _DISALLOWED_TOOLS = [
 ]
 
 
+def _tool_of(entry: str) -> str:
+    """The tool a tool-list entry names: ``Bash`` for ``Bash`` and for ``Bash(git status:*)``."""
+    return entry.split("(", 1)[0]
+
+
 def _resolve_allowed_tools(config: TaskConfig) -> list[str]:
     """Resolve the SDK ``allowed_tools`` (auto-approve) list for a task.
 
     - The resolved workflow's ``agent_config.allowed_tools`` (threaded onto
       ``config.allowed_tools``) is passed to the SDK verbatim. An empty list —
-      legacy/batch callers that never resolved a workflow — falls back to the
-      built-in full surface.
-    - ``Write``/``Edit`` are dropped whenever ``config.read_only`` is true.
+      a config built without a workflow; the list of a workflow file has at
+      least one entry — falls back to the built-in full surface.
+    - ``Write``/``Edit`` entries are dropped whenever ``config.read_only`` is true.
 
-    IMPORTANT: this list only governs auto-approval, NOT the reachable surface.
-    Per the Agent SDK, a tool omitted here is not blocked — it falls through to
-    ``permission_mode`` (``bypassPermissions`` ⇒ allowed). The actual surface
-    lock is ``_DISALLOWED_TOOLS`` passed to ``disallowed_tools``. NOTE the Cedar
-    PreToolUse hooks are NOT a backstop for an unknown tool name: the engine
-    default-permits on no-match (``policy.py``), so it only denies the specific
-    actions it has ``forbid`` rules for (e.g. Write/Edit under read_only) —
-    ``Workflow``/``Task``/``Agent`` match nothing and would be allowed. So
-    ``disallowed_tools`` is the ONLY thing keeping them out; do not rely on this
-    allow-list, nor on Cedar, to remove a tool from the surface.
+    IMPORTANT: to the SDK this list only governs auto-approval, NOT the reachable
+    surface: a tool omitted here is not blocked — it falls through to
+    ``permission_mode`` (``bypassPermissions`` ⇒ allowed). The surface is
+    locked by the two lists built from this one: ``tools``, built by
+    ``_resolve_tools`` (the built-in tools this list names, and no other), and
+    ``disallowed_tools``, built by ``_resolve_disallowed_tools``:
+    ``_DISALLOWED_TOOLS`` for every task, plus each of ``Bash``, ``Write`` and
+    ``Edit`` that this list does not name, and ``NotebookEdit`` along with
+    ``Edit``. NOTE the Cedar PreToolUse hooks are NOT a backstop for an unknown
+    tool name: the engine default-permits on no-match (``policy.py``), so it
+    only denies the specific actions it has ``forbid`` rules for (e.g.
+    Write/Edit under read_only) — ``Workflow``/``Task``/``Agent`` match nothing
+    and would be allowed. So ``disallowed_tools`` is the ONLY thing keeping them
+    out of a session whose list names them; do not rely on this allow-list, nor
+    on Cedar, to remove a tool from the surface.
     """
     tools = list(config.allowed_tools) if config.allowed_tools else list(_FULL_TOOL_SURFACE)
     if config.read_only:
-        tools = [t for t in tools if t not in _WRITE_TOOLS]
+        tools = [t for t in tools if _tool_of(t) not in _WRITE_TOOLS]
     return tools
+
+
+def _resolve_tools(allowed_tools: list[str]) -> list[str]:
+    """Resolve the SDK ``tools`` list for a task: the built-in tools its session has.
+
+    The tool that each entry of ``allowed_tools`` (the list
+    ``_resolve_allowed_tools`` returned) names, once. The CLI takes names here
+    and ignores one it does not know: an entry with a specifier would name no
+    tool. A session has no built-in tool outside this list. The tools of an MCP
+    server are not built-in tools and are not limited by it; the tools that list
+    and read a server's resources (``ListMcpResourcesTool``,
+    ``ReadMcpResourceTool``, ``ReadMcpResourceDirTool``) are built-in, so a
+    session has them only where the list names them.
+    """
+    return list(dict.fromkeys(_tool_of(entry) for entry in allowed_tools))
+
+
+def _resolve_disallowed_tools(allowed_tools: list[str]) -> list[str]:
+    """Resolve the SDK ``disallowed_tools`` list for a task: what its session is not given.
+
+    ``_DISALLOWED_TOOLS``, plus each of ``Bash``, ``Write`` and ``Edit`` that
+    ``allowed_tools`` (the list ``_resolve_allowed_tools`` returned) does not
+    name, plus ``NotebookEdit`` when ``Edit`` is not named: ``NotebookEdit``
+    goes with ``Edit``, and an entry of its own does not keep it.
+
+    The CLI withholds these whatever ``tools`` (``_resolve_tools``) says: from
+    a list that names one of them, and from a list that it reads as its default
+    set and not as names (``default``).
+    """
+    named = {_tool_of(entry) for entry in allowed_tools}
+    withheld = [tool for tool in ("Bash", "Write", "Edit") if tool not in named]
+    if "Edit" in withheld:
+        withheld.append("NotebookEdit")
+    return [*_DISALLOWED_TOOLS, *withheld]
 
 
 def _resolve_setting_sources(config: TaskConfig) -> list[Literal["user", "project", "local"]]:
@@ -473,16 +544,17 @@ def _log_claude_cli_version() -> None:
     log("AGENT", f"claude CLI: {cli_path.stdout.strip()} version={cli_ver.stdout.strip()}")
 
 
-def _register_gateway_server(mcp_servers: dict[str, Any]) -> None:
+def _register_gateway_server(mcp_servers: dict[str, Any], task_repo: str) -> None:
     """Register the AgentCore Gateway bridge into ``mcp_servers`` if enabled.
 
     Mutates ``mcp_servers`` in place, adding the bridge under
     :data:`GATEWAY_SERVER_NAME` when :func:`build_gateway_server` returns a
-    server (feature deployed + SDK present). A no-op otherwise. Extracted from
+    server (feature deployed + SDK present) for ``task_repo``, the repository
+    of the task. A no-op otherwise, also for a task without one. Extracted from
     ``run_agent`` so the registration wiring is unit-testable without driving
     the whole SDK session (the #641 P1 review flagged this path as untested).
     """
-    gateway_server = build_gateway_server()
+    gateway_server = build_gateway_server(task_repo)
     if gateway_server is not None:
         mcp_servers[GATEWAY_SERVER_NAME] = gateway_server
         log("AGENT", "AgentCore Gateway tool bridge registered (mcp__abca_gateway__*)")
@@ -527,6 +599,7 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
 
     # SDK tool surface — see _resolve_allowed_tools for the policy.
     allowed_tools = _resolve_allowed_tools(config)
+    tools = _resolve_tools(allowed_tools)
 
     # Create trajectory writer and Cedar policy engine with hook matchers.
     # ``trace=config.trace`` is load-bearing: this writer emits the turn /
@@ -583,18 +656,22 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
     # SigV4-signed bridge to the Gateway's read-only tools when the feature is
     # deployed (ABCA_TOOL_GATEWAY_URL set via --context enableToolGateway=true).
     # Offered regardless of read_only — the tool is itself read-only. No-op when
-    # the URL is unset or the SDK is unavailable.
-    _register_gateway_server(mcp_servers)
+    # the URL is unset, the task has no repository or the SDK is unavailable.
+    _register_gateway_server(mcp_servers, config.repo_url)
 
     options = ClaudeAgentOptions(
         model=config.anthropic_model,
         system_prompt=system_prompt,
+        # The built-in tools of the session: those the task's tool list names.
+        tools=tools,
         allowed_tools=allowed_tools,
         # Hard surface lock (NOT allowed_tools — that is auto-approve only). Keeps
         # off-session/defer vectors out of the model's context even under
         # bypassPermissions, so a one-shot headless task cannot launch detached
-        # work it has no supervisor to await. See _DISALLOWED_TOOLS.
-        disallowed_tools=list(_DISALLOWED_TOOLS),
+        # work it has no supervisor to await, and keeps out those of Bash, Write,
+        # Edit and NotebookEdit that the task's tool list withholds. See
+        # _resolve_disallowed_tools.
+        disallowed_tools=_resolve_disallowed_tools(allowed_tools),
         permission_mode="bypassPermissions",
         cwd=cwd,
         max_turns=config.max_turns,
@@ -657,13 +734,14 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
 
                 for block in message.content:
                     if isinstance(block, ThinkingBlock):
-                        log("THINK", truncate(block.thinking, 200))
+                        log("THINK", truncate(_screened(block.thinking), 200))
                         turn_thinking += block.thinking + "\n"
                     elif isinstance(block, TextBlock):
-                        print(block.text, flush=True)
+                        print(_screened(block.text), flush=True)
                         turn_text += block.text + "\n"
                     elif isinstance(block, ToolUseBlock):
                         tool_input = block.input
+                        screened_input = _screened_input(tool_input)
                         # Clarify-before-spend (UX #4): the agent called the
                         # request_clarification tool → capture its question. This
                         # is the deterministic hold signal (a tool call, not a
@@ -678,22 +756,28 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
                             result.clarification_question = (
                                 q or result.clarification_question or " "
                             )
-                            log("TOOL", f"request_clarification: {truncate(q, 300)}")
+                            log("TOOL", f"request_clarification: {truncate(_screened(q), 300)}")
                         elif block.name == "Bash":
                             cmd = tool_input.get("command", "")
-                            log("TOOL", f"Bash: {truncate(cmd, 300)}")
+                            log("TOOL", f"Bash: {truncate(_screened(cmd), 300)}")
                         elif block.name in ("Read", "Glob", "Grep"):
-                            log("TOOL", f"{block.name}: {truncate(str(tool_input))}")
+                            log("TOOL", f"{block.name}: {truncate(str(screened_input))}")
                         elif block.name in ("Write", "Edit"):
                             path = tool_input.get("file_path", "")
-                            log("TOOL", f"{block.name}: {path}")
+                            log("TOOL", f"{block.name}: {_screened(str(path))}")
                         else:
-                            log("TOOL", f"{block.name}: {truncate(str(tool_input))}")
-                        turn_tool_calls.append({"name": block.name, "input": tool_input})
+                            log("TOOL", f"{block.name}: {truncate(str(screened_input))}")
+                        turn_tool_calls.append({"name": block.name, "input": screened_input})
                         # Track for later correlation with ToolResultBlocks in UserMessages
                         tool_use_id = getattr(block, "id", "") or getattr(block, "tool_use_id", "")
                         if tool_use_id:
                             tool_use_id_to_name[tool_use_id] = block.name
+
+                # The trajectory and the events record the same text, screened
+                # before either writer cuts it: a credential cut in two is not
+                # recognised.
+                turn_thinking = _screened(turn_thinking.strip())
+                turn_text = _screened(turn_text.strip())
 
                 # Write trajectory event for this message. The results of its
                 # tool calls are not known yet: write_tool_result records each
@@ -701,25 +785,24 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
                 trajectory.write_turn(
                     turn=result.turns,
                     model=message.model,
-                    thinking=turn_thinking.strip(),
-                    text=turn_text.strip(),
+                    thinking=turn_thinking,
+                    text=turn_text,
                     tool_calls=turn_tool_calls,
                     tool_results=[],
                 )
 
-                # Write progress events for this message. The text is screened before the
-                # writer cuts it to a preview: a credential cut in two is not recognised.
+                # Write progress events for this message.
                 progress.write_agent_turn(
                     turn=result.turns,
                     model=message.model,
-                    thinking=_screened(turn_thinking.strip()),
-                    text=_screened(turn_text.strip()),
+                    thinking=turn_thinking,
+                    text=turn_text,
                     tool_calls_count=len(turn_tool_calls),
                 )
                 for tc in turn_tool_calls:
                     progress.write_agent_tool_call(
                         tool_name=tc["name"],
-                        tool_input=_screened_text(tc.get("input", "")),
+                        tool_input=str(tc["input"]),
                         turn=result.turns,
                     )
                 # Tool result events are written from the UserMessage branch
@@ -750,7 +833,7 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
                     result.error = err_text
                     result.status = "error"
                 elif subtype == "error" and err_payload:
-                    result.error = str(err_payload)
+                    result.error = _screened(str(err_payload))
                     log("ERROR", result.error)
 
                 # Capture token usage from ResultMessage
@@ -786,7 +869,7 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
                     # so the dashboard + ``bgagent status`` see them
                     # (stdout-only logs route to runtime-DEFAULT, not
                     # the group TaskDashboard reads).
-                    log_error_cw(str(message.result), task_id=config.task_id or None)
+                    log_error_cw(_screened(str(message.result)), task_id=config.task_id or None)
 
                 # Write trajectory result summary (use effective status after is_error remap)
                 trajectory.write_result(
@@ -853,15 +936,15 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
                 )
 
     except Exception as e:
+        # The text of an exception may quote a command or a URL.
+        err_text = _screened(str(e))
         # Mirror the SDK-loop crash to APPLICATION_LOGS so operators
         # see it on the dashboard widget + ``bgagent status`` and not
         # just on the runtime-DEFAULT stream.
         log_error_cw(
-            f"Exception during Claude session: {type(e).__name__}: {e}",
+            f"Exception during Claude session: {type(e).__name__}: {err_text}",
             task_id=config.task_id or None,
         )
-        # The text of an exception may quote a command or a URL.
-        err_text = _screened(str(e))
         progress.write_agent_error(error_type=type(e).__name__, message=err_text)
         if result.status == "unknown":
             result.status = "error"

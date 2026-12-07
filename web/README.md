@@ -38,6 +38,10 @@ mise //web:dev:live
 # open http://localhost:5173 (use "localhost", not 127.0.0.1: it must match the redirect)
 ```
 
+`operatorConsoleDevOrigins` takes loopback origins only, separated by commas:
+`http://localhost`, `http://127.0.0.1` or `http://[::1]`, each with an optional
+port. Any other value fails synthesis, also when the console is not deployed.
+
 `dev:live` downloads your console's `config.json` (public identifiers only: API
 URL, user pool and app client ids, login domain) into the git-ignored
 `web/.config.local.json`, and the dev server serves it as `/config.json`. The

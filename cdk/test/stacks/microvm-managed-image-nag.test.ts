@@ -27,6 +27,25 @@ const configurations = [false, true].flatMap(enableLinearIdentityVault =>
   [false, true].flatMap(extraWildcard =>
     [false, true].map(microvmNested => ({ enableLinearIdentityVault, extraWildcard, microvmNested }))));
 
+/** The secret and vault prefixes the stack exempts on an overflow policy of each of the two roles, as it grants them. */
+const EXEMPT = {
+  orchestrator: [
+    'arn:aws:secretsmanager:us-west-2:123456789012:secret:bgagent-jira-oauth-*',
+    'arn:aws:secretsmanager:us-west-2:123456789012:secret:bgagent-linear-oauth-*',
+    'arn:aws:bedrock-agentcore:us-west-2:123456789012:token-vault/default/oauth2credentialprovider/bgagent-linear-oauth-*',
+    'arn:aws:secretsmanager:us-west-2:123456789012:secret:bedrock-agentcore-identity!default/oauth2/bgagent-linear-oauth-*',
+  ],
+  reconciler: [
+    'arn:aws:bedrock-agentcore:us-west-2:123456789012:token-vault/default/oauth2credentialprovider/bgagent-linear-oauth-*',
+    'arn:aws:secretsmanager:us-west-2:123456789012:secret:bedrock-agentcore-identity!default/oauth2/bgagent-linear-oauth-*',
+  ],
+};
+/** The same grant in any partition, in any Region and in any account, and with a `?` (in IAM, any one character) in the partition and in the Region. */
+const widened = (arn: string) => [
+  arn.replace('arn:aws:', 'arn:*:'), arn.replace(':us-west-2:', ':*:'), arn.replace(':123456789012:', ':*:'),
+  arn.replace('arn:aws:', 'arn:aw?:'), arn.replace(':us-west-2:', ':us-west-?:'),
+];
+
 describe.each(configurations)('managed MicroVM security checks (vault=$enableLinearIdentityVault, extra wildcard=$extraWildcard, nested=$microvmNested)', ({ enableLinearIdentityVault, extraWildcard, microvmNested }) => {
   let errors: string[];
 
@@ -55,8 +74,8 @@ describe.each(configurations)('managed MicroVM security checks (vault=$enableLin
     });
     const stack = app.node.findChild('backgroundagent-dev');
     const orchestrator = stack.node.findChild('TaskOrchestrator') as TaskOrchestrator;
+    const reconciler = stack.node.findChild('OrchestrationReconciler') as OrchestrationReconciler;
     if (enableLinearIdentityVault) {
-      const reconciler = stack.node.findChild('OrchestrationReconciler') as OrchestrationReconciler;
       // Bundled policies can overflow at different boundaries from unit-test
       // policies. Exercise the documented exceptions on both owning roles.
       for (const role of [orchestrator.fn.role, reconciler.fn.role]) {
@@ -76,11 +95,21 @@ describe.each(configurations)('managed MicroVM security checks (vault=$enableLin
     }
     if (extraWildcard) {
       // Model a future overflow document without relying on the policy
-      // splitter placing an extra statement in a particular document.
+      // splitter placing an extra statement in a particular document. Each
+      // role's document also holds its exempted grants, as made and widened.
       new ManagedPolicy(orchestrator.fn.role as Role, 'OverflowPolicy999', {
         statements: [new PolicyStatement({
           actions: ['ssm:GetParameter'],
           resources: ['arn:aws:ssm:us-west-2:123456789012:parameter/unrelated-*'],
+        }), new PolicyStatement({
+          actions: ['secretsmanager:GetSecretValue'],
+          resources: EXEMPT.orchestrator.flatMap(arn => [arn, ...widened(arn)]),
+        })],
+      });
+      new ManagedPolicy(reconciler.fn.role as Role, 'OverflowPolicy999', {
+        statements: [new PolicyStatement({
+          actions: ['secretsmanager:GetSecretValue'],
+          resources: EXEMPT.reconciler.flatMap(arn => [arn, ...widened(arn)]),
         })],
       });
     }
@@ -91,9 +120,12 @@ describe.each(configurations)('managed MicroVM security checks (vault=$enableLin
       .map(message => String(message.entry.data));
   }, 60_000);
 
-  test('accepts documented Jira access while still reporting unrelated wildcard grants', () => {
-    expect(errors).toEqual(extraWildcard
-      ? [expect.stringMatching(/AwsSolutions-IAM5.*parameter\/unrelated-\*/)]
-      : []);
+  test('accepts the documented prefixes where the partition, Region and account carry no wildcard, and reports every other wildcard grant', () => {
+    const reported = extraWildcard
+      ? ['arn:aws:ssm:us-west-2:123456789012:parameter/unrelated-*', ...[...EXEMPT.orchestrator, ...EXEMPT.reconciler].flatMap(widened)]
+      : [];
+    // One error per finding; its text starts with the rule and the resource.
+    expect(errors.map(error => error.replace(/\]: .*$/s, ']')).sort())
+      .toEqual(reported.map(resource => `AwsSolutions-IAM5[Resource::${resource}]`).sort());
   });
 });

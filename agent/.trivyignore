@@ -29,6 +29,9 @@ CVE-2025-47273 exp:2026-12-16
 # Replacing npm's bundled tar with tar 8.0.5 makes `npm install` fail. npm extracts packages
 # from the registry with it, after the integrity check against the lockfile or the registry's
 # published hash. Remove these with the npm release that bundles tar 8.
+# Two more node-tar 7.5.22 advisories (published 2026-12-03), same package, same reason and expiry as above.
+CVE-2026-140230 exp:2026-12-16
+CVE-2026-140231 exp:2026-12-16
 CVE-2026-140234 exp:2026-12-16
 CVE-2026-140235 exp:2026-12-16
 CVE-2026-140236 exp:2026-12-16
@@ -46,3 +49,7 @@ CVE-2026-140249 exp:2026-12-16
 CVE-2026-140250 exp:2026-12-16
 CVE-2026-140251 exp:2026-12-16
 CVE-2026-140252 exp:2026-12-16
+# One more node-tar 7.5.22 advisory (GHSA-9239-v992-p74f, unbounded memory allocation that bypasses
+# maxDecompressionRatio; published on 2026-12-05), same package, same reason and expiry as above.
+# On 2026-12-07 npm 12.2.3, still the latest release, declares tar ^7.5.22; the fix is in tar 8.0.0.
+CVE-2026-140229 exp:2026-12-16

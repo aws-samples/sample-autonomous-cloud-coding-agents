@@ -154,6 +154,10 @@ export async function runPlatformDoctor(
   checks.push(await checkGithubToken(region, githubTokenSecretArn));
   const activeRepoResult = await loadActiveRepos(region, repoTableName);
   checks.push(checkActiveRepos(repoTableName, activeRepoResult));
+  // One warning per record the listing left out, with the line the other commands write to stderr.
+  for (const detail of activeRepoResult.skipped) {
+    checks.push({ id: 'repo_record_readable', label: 'Repository record readable', status: 'warn', detail });
+  }
   checks.push(await checkBedrockModel(region, DEFAULT_BEDROCK_MODEL_ID));
   checks.push(await checkBedrockInferenceProfile(region, DEFAULT_BEDROCK_MODEL_ID, bedrockGeoRegion));
   checks.push(await checkGrantedModelProfiles(region, bedrockModelIds, bedrockGeoRegion));
@@ -292,11 +296,10 @@ async function countActiveWorkspaces(
 /**
  * Report project mappings that do not record which workspace owns them.
  *
- * The mapping table is keyed on the project id alone, so a row with no
- * `linear_workspace_id` gives the webhook path nothing to check a body-supplied
- * `projectId` against. Those rows are the population that must be backfilled before
- * the enforcement path can move from warning to rejecting — this check is how an
- * operator knows whether that work is finished.
+ * The mapping table is keyed on the project id alone. The label trigger and the
+ * agent session serve a row with no `linear_workspace_id` while one workspace is
+ * active and refuse it when more are; `bgagent linear onboard-project` records the
+ * owner. This check reports the rows that are left.
  */
 export async function checkLinearProjectWorkspaces(
   region: string,
@@ -356,17 +359,16 @@ export async function checkLinearProjectWorkspaces(
     const unbackedSummary = `${unbacked.length} of ${active.length} active Linear project mapping(s) do not `
       + 'record an owning workspace, so a webhook naming them cannot be checked against the workspace that '
       + `signed it: ${projectIds}.`;
-    // How serious this is depends on how many tenants share the stack. With one, there is
-    // no other tenant to reach. With several, the webhook path admits these rows with only
-    // a warning, so any active workspace can name one and steer a task at its repository.
+    // With one active workspace these rows still start tasks; with several, the label
+    // trigger and the agent session refuse them until they are backfilled.
     const workspaces = registryTableName ? await countActiveWorkspaces(ddb, registryTableName) : undefined;
     if (workspaces !== undefined && workspaces > 1) {
       return {
         id,
         label,
         status: 'fail',
-        detail: `${unbackedSummary} ${workspaces} workspaces are active, so any of them can name these `
-          + `projects. Fix now: ${remedy}.`,
+        detail: `${unbackedSummary} ${workspaces} workspaces are active, so these projects start no `
+          + `new task. Fix now: ${remedy}.`,
       };
     }
     return {
@@ -573,15 +575,17 @@ async function checkGithubToken(
 async function loadActiveRepos(
   region: string,
   repoTableName: string | null,
-): Promise<{ readonly repos: RepoConfigRow[]; readonly error?: string }> {
-  if (!repoTableName) return { repos: [] };
+): Promise<{ readonly repos: RepoConfigRow[]; readonly skipped: readonly string[]; readonly error?: string }> {
+  const skipped: string[] = [];
+  if (!repoTableName) return { repos: [], skipped };
   try {
     return {
-      repos: (await listRepoConfigs(region, repoTableName))
+      repos: (await listRepoConfigs(region, repoTableName, (line) => { skipped.push(line); }))
         .filter((repo) => repo.status === 'active'),
+      skipped,
     };
   } catch (err) {
-    return { repos: [], error: err instanceof Error ? err.message : String(err) };
+    return { repos: [], skipped, error: err instanceof Error ? err.message : String(err) };
   }
 }
 
@@ -607,7 +611,7 @@ function checkActiveRepos(
     id,
     label,
     status: 'fail',
-    detail: 'No active repos in RepoTable. Register a Blueprint and redeploy.',
+    detail: 'No active repos in RepoTable. Run `bgagent repo onboard <owner/repo>`, or register a Blueprint and redeploy.',
   };
 }
 

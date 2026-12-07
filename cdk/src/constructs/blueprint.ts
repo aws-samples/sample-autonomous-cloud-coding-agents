@@ -17,7 +17,7 @@
  *  SOFTWARE.
  */
 
-import { Annotations, Duration, Token } from 'aws-cdk-lib';
+import { Duration, Token } from 'aws-cdk-lib';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as cr from 'aws-cdk-lib/custom-resources';
@@ -27,6 +27,8 @@ import { Construct, IValidation } from 'constructs';
 // the construct layer stays decoupled from runtime-side types.
 import sharedConstants from '../../../contracts/constants.json';
 import { parseRef } from '../handlers/shared/registry/ref';
+import type { RepoConfig } from '../handlers/shared/repo-config';
+import { MAX_MAX_TURNS, MIN_MAX_TURNS } from '../handlers/shared/validation';
 import {
   BEDROCK_GEO_REGION_CONTEXT_KEY,
   BEDROCK_MODELS_CONTEXT_KEY,
@@ -63,6 +65,33 @@ const REPO_CONFIG_CR_TIMEOUT_MINUTES = 5;
 
 /** TTL (days) applied to a RepoConfig row on blueprint delete before cleanup. */
 const REMOVED_REPO_TTL_DAYS = 30;
+
+/** A per-repository setting of a RepoTable row: every attribute of the record but its key, its status and its two timestamps. */
+type SettingColumn = Exclude<keyof RepoConfig, 'repo' | 'status' | 'onboarded_at' | 'updated_at'>;
+
+/**
+ * Every setting column, for the delete, which removes them all. The record's type keys the
+ * list: a column that is added to RepoConfig and not named here fails the compile.
+ */
+const SETTING_COLUMNS = Object.keys({
+  compute_type: true,
+  runtime_arn: true,
+  model_id: true,
+  max_turns: true,
+  max_budget_usd: true,
+  memory_token_budget: true,
+  system_prompt_overrides: true,
+  github_token_secret_arn: true,
+  poll_interval_ms: true,
+  build_command: true,
+  lint_command: true,
+  egress_allowlist: true,
+  cedar_policies: true,
+  approval_gate_cap: true,
+  mcp_servers: true,
+  cedar_policy_modules: true,
+  skills: true,
+} satisfies Record<SettingColumn, true>);
 
 /**
  * Properties for the Blueprint construct.
@@ -111,6 +140,9 @@ export interface BlueprintProps {
 
     /**
      * Default turn limit for tasks against this repo.
+     *
+     * Must be an integer in ``[1, 500]``, the range the task-submit path enforces
+     * for a per-task ``max_turns``; any other value fails at synth.
      */
     readonly maxTurns?: number;
 
@@ -229,6 +261,11 @@ export interface BlueprintProps {
    * ``registry://kind/namespace/name@constraint`` ref, validated at synth. The
    * orchestrator resolves the refs at task start and threads the resolved bundle
    * into the agent payload; an unresolvable ref fails the task (fail-closed).
+   *
+   * Each deploy removes the record's MCP servers when ``mcpServers`` lists none
+   * (left out, or ``[]``), and its skills when ``skills`` lists none. It removes
+   * the record's policy modules only when ``cedarPolicyModules`` is declared as
+   * ``[]``: left out, the record keeps the modules it holds.
    */
   readonly assets?: {
     /** MCP servers merged into the agent's ``.mcp.json`` (PR 2). */
@@ -244,13 +281,15 @@ export interface BlueprintProps {
  * CDK construct that registers a repository with the platform by writing
  * a RepoConfig record to the shared RepoTable via a custom resource.
  *
- * Create: PutItem with status='active' and all config fields. Update: UpdateItem,
- * which SETs the fields a Blueprint declares and REMOVEs only per-repo **asset
- * refs** it no longer declares. Other dropped overrides are carried forward, not
- * cleared: `onUpdate` runs on every deploy and `bgagent repo onboard --model` is a
- * sanctioned second writer of the same row (ADR-017), so a blanket clear deleted an
- * operator's CLI pin on unrelated redeploys.
- * Delete: UpdateItem to set status='removed' and TTL for eventual cleanup.
+ * Create and Update: one UpdateItem that sets status='active', updated_at, onboarded_at
+ * (only if the row has none) and the fields the Blueprint declares, and removes ttl. It
+ * also removes the MCP servers or the skills when the Blueprint lists none of them, and
+ * the policy modules when it declares them as []. Every other attribute stays as it is,
+ * because `bgagent repo onboard` writes the same row (ADR-017).
+ * Delete: UpdateItem that sets status='removed' and a TTL for eventual cleanup, and removes
+ * every setting column: a repository that is declared again starts from what the new Blueprint
+ * declares. The row keeps repo, status, ttl, updated_at, onboarded_at and the last_cli_change
+ * of `bgagent repo onboard` and `bgagent repo offboard`.
  *
  * NOTE: Timestamps (onboarded_at, updated_at) are captured at CDK synth time,
  * not CloudFormation deploy time. This is an inherent limitation of AwsCustomResource
@@ -258,103 +297,42 @@ export interface BlueprintProps {
  * a full custom resource Lambda would be needed.
  */
 export class Blueprint extends Construct {
-  /**
-   * Domains from the networking.egressAllowlist prop, exposed for aggregation
-   * into the platform-wide DNS Firewall allowlist.
-   */
-  public readonly egressAllowlist: readonly string[];
-
-  /**
-   * Cedar policies from the security.cedarPolicies prop, exposed for inspection.
-   */
-  public readonly cedarPolicies: readonly string[];
-
-  /**
-   * Cedar HITL: per-task approval-gate cap from the security.approvalGateCap
-   * prop, exposed for inspection. Undefined when the blueprint did not
-   * configure an override — the submit path then falls back to the
-   * platform default of 50.
-   */
-  public readonly approvalGateCap?: number;
-
-  /**
-   * Per-repo cost budget in USD from the agent.maxBudgetUsd prop (#748),
-   * exposed for inspection. Undefined when the blueprint did not configure
-   * one — there is no platform default, so unset means unlimited.
-   */
-  public readonly maxBudgetUsd?: number;
-
-  /**
-   * Per-repo memory token budget from the agent.memoryTokenBudget prop (#447),
-   * exposed for inspection. Undefined when the blueprint did not configure one.
-   */
-  public readonly memoryTokenBudget?: number;
-
-  /**
-   * Registry ``registry://`` refs for MCP servers (#246), exposed for inspection.
-   */
-  public readonly mcpServerRefs: readonly string[];
-
-  /** Registry ``registry://`` refs for Cedar policy modules (#246). */
-  public readonly cedarPolicyModuleRefs: readonly string[];
-
-  /** Registry ``registry://`` refs for skills (#246). */
-  public readonly skillRefs: readonly string[];
-
   constructor(scope: Construct, id: string, props: BlueprintProps) {
     super(scope, id);
 
-    this.egressAllowlist = [...(props.networking?.egressAllowlist ?? [])];
-    this.cedarPolicies = [...(props.security?.cedarPolicies ?? [])];
-    this.approvalGateCap = props.security?.approvalGateCap;
+    const egressAllowlist = [...(props.networking?.egressAllowlist ?? [])];
+    const cedarPolicies = [...(props.security?.cedarPolicies ?? [])];
+    const approvalGateCap = props.security?.approvalGateCap;
     const { maxBudgetUsd, memoryTokenBudget } = props.agent ?? {};
-    this.maxBudgetUsd = maxBudgetUsd;
-    this.memoryTokenBudget = memoryTokenBudget;
-    this.mcpServerRefs = [...(props.assets?.mcpServers ?? [])];
-    this.cedarPolicyModuleRefs = [...(props.assets?.cedarPolicyModules ?? [])];
-    this.skillRefs = [...(props.assets?.skills ?? [])];
-
-    // Chunk 7c: emit a synth-time info annotation when the blueprint did
-    // not configure an override so operators see a signal that this repo
-    // will rely on the platform-default cap (50). Without this, the only
-    // way to notice the default was in effect was to inspect the TaskRecord
-    // at runtime — the default is a silent fallback at the handler layer.
-    if (this.approvalGateCap === undefined) {
-      Annotations.of(this).addInfo(
-        `security.approvalGateCap not configured for '${props.repo}'; `
-        + 'submit-time resolution will fall back to the platform default of 50. '
-        + 'Set security.approvalGateCap on the Blueprint to override.',
-      );
-    }
+    const assets = props.assets ?? {};
+    const mcpServerRefs = [...(assets.mcpServers ?? [])];
+    const cedarPolicyModuleRefs = [...(assets.cedarPolicyModules ?? [])];
+    const skillRefs = [...(assets.skills ?? [])];
 
     // Validate repo format at construct time
     this.node.addValidation(new RepoFormatValidation(props.repo));
-    this.node.addValidation(new DomainFormatValidation(this.egressAllowlist));
-    this.node.addValidation(new ApprovalGateCapValidation(this.approvalGateCap));
-    this.node.addValidation(new MaxBudgetUsdValidation(this.maxBudgetUsd));
-    this.node.addValidation(new MemoryTokenBudgetValidation(this.memoryTokenBudget));
-    this.node.addValidation(new RegistryRefValidation('assets.mcpServers', this.mcpServerRefs, 'mcp_server'));
-    this.node.addValidation(new RegistryRefValidation('assets.cedarPolicyModules', this.cedarPolicyModuleRefs, 'cedar_policy_module'));
-    this.node.addValidation(new RegistryRefValidation('assets.skills', this.skillRefs, 'skill'));
+    this.node.addValidation(new DomainFormatValidation(egressAllowlist));
+    this.node.addValidation(new ApprovalGateCapValidation(approvalGateCap));
+    this.node.addValidation(new MaxTurnsValidation(props.agent?.maxTurns));
+    this.node.addValidation(new MaxBudgetUsdValidation(maxBudgetUsd));
+    this.node.addValidation(new MemoryTokenBudgetValidation(memoryTokenBudget));
+    this.node.addValidation(new RegistryRefValidation('assets.mcpServers', mcpServerRefs, 'mcp_server'));
+    this.node.addValidation(new RegistryRefValidation('assets.cedarPolicyModules', cedarPolicyModuleRefs, 'cedar_policy_module'));
+    this.node.addValidation(new RegistryRefValidation('assets.skills', skillRefs, 'skill'));
 
     const now = new Date().toISOString();
 
-    // Build the DynamoDB item for PutItem
-    const item: Record<string, unknown> = {
-      repo: { S: props.repo },
-      status: { S: 'active' },
-      onboarded_at: { S: now },
-      updated_at: { S: now },
-    };
+    // What the Blueprint declares, by RepoTable column.
+    const overrides: Partial<Record<SettingColumn, unknown>> = {};
 
     if (props.compute?.type) {
-      item.compute_type = { S: props.compute.type };
+      overrides.compute_type = { S: props.compute.type };
     }
     if (props.compute?.runtimeArn) {
-      item.runtime_arn = { S: props.compute.runtimeArn };
+      overrides.runtime_arn = { S: props.compute.runtimeArn };
     }
     if (props.agent?.modelId) {
-      item.model_id = { S: props.agent.modelId };
+      overrides.model_id = { S: props.agent.modelId };
       // Registered next to the write, so that a model is checked exactly when it is
       // written and a Blueprint that pins none does not read the model context.
       this.node.addValidation(new ModelIdValidation(
@@ -364,76 +342,75 @@ export class Blueprint extends Construct {
       ));
     }
     if (props.agent?.maxTurns !== undefined) {
-      item.max_turns = { N: String(props.agent.maxTurns) };
+      overrides.max_turns = { N: String(props.agent.maxTurns) };
     }
-    if (this.maxBudgetUsd !== undefined) {
-      item.max_budget_usd = { N: String(this.maxBudgetUsd) };
+    if (maxBudgetUsd !== undefined) {
+      overrides.max_budget_usd = { N: String(maxBudgetUsd) };
     }
-    if (this.memoryTokenBudget !== undefined) {
-      item.memory_token_budget = { N: String(this.memoryTokenBudget) };
+    if (memoryTokenBudget !== undefined) {
+      overrides.memory_token_budget = { N: String(memoryTokenBudget) };
     }
     if (props.agent?.systemPromptOverrides) {
-      item.system_prompt_overrides = { S: props.agent.systemPromptOverrides };
+      overrides.system_prompt_overrides = { S: props.agent.systemPromptOverrides };
     }
     if (props.credentials?.githubTokenSecretArn) {
-      item.github_token_secret_arn = { S: props.credentials.githubTokenSecretArn };
+      overrides.github_token_secret_arn = { S: props.credentials.githubTokenSecretArn };
     }
     if (props.pipeline?.pollIntervalMs !== undefined) {
-      item.poll_interval_ms = { N: String(props.pipeline.pollIntervalMs) };
+      overrides.poll_interval_ms = { N: String(props.pipeline.pollIntervalMs) };
     }
     if (props.pipeline?.buildCommand) {
-      item.build_command = { S: props.pipeline.buildCommand };
+      overrides.build_command = { S: props.pipeline.buildCommand };
     }
     if (props.pipeline?.lintCommand) {
-      item.lint_command = { S: props.pipeline.lintCommand };
+      overrides.lint_command = { S: props.pipeline.lintCommand };
     }
-    if (this.egressAllowlist.length > 0) {
-      item.egress_allowlist = { L: this.egressAllowlist.map(d => ({ S: d })) };
+    if (egressAllowlist.length > 0) {
+      overrides.egress_allowlist = { L: egressAllowlist.map(d => ({ S: d })) };
     }
-    if (this.cedarPolicies.length > 0) {
-      item.cedar_policies = { L: this.cedarPolicies.map(p => ({ S: p })) };
+    if (cedarPolicies.length > 0) {
+      overrides.cedar_policies = { L: cedarPolicies.map(p => ({ S: p })) };
     }
-    if (this.approvalGateCap !== undefined) {
-      item.approval_gate_cap = { N: String(this.approvalGateCap) };
+    if (approvalGateCap !== undefined) {
+      overrides.approval_gate_cap = { N: String(approvalGateCap) };
     }
-    if (this.mcpServerRefs.length > 0) {
-      item.mcp_servers = { L: this.mcpServerRefs.map(r => ({ S: r })) };
+    if (mcpServerRefs.length > 0) {
+      overrides.mcp_servers = { L: mcpServerRefs.map(r => ({ S: r })) };
     }
-    if (this.cedarPolicyModuleRefs.length > 0) {
-      item.cedar_policy_modules = { L: this.cedarPolicyModuleRefs.map(r => ({ S: r })) };
+    if (cedarPolicyModuleRefs.length > 0) {
+      overrides.cedar_policy_modules = { L: cedarPolicyModuleRefs.map(r => ({ S: r })) };
     }
-    if (this.skillRefs.length > 0) {
-      item.skills = { L: this.skillRefs.map(r => ({ S: r })) };
+    if (skillRefs.length > 0) {
+      overrides.skills = { L: skillRefs.map(r => ({ S: r })) };
     }
+
+    const declared = Object.keys(overrides) as SettingColumn[];
+    // ttl, so that a row an offboard left does not expire; the MCP servers or the skills when the Blueprint lists none of them; the policy modules only when declared as [].
+    const removed = ['ttl', ...Object.entries({
+      mcp_servers: mcpServerRefs,
+      cedar_policy_modules: assets.cedarPolicyModules,
+      skills: skillRefs,
+    }).filter(([, refs]) => refs?.length === 0).map(([column]) => column)];
 
     new cr.AwsCustomResource(this, 'RepoConfigCR', {
       timeout: Duration.minutes(REPO_CONFIG_CR_TIMEOUT_MINUTES),
-      onCreate: {
-        service: 'DynamoDB',
-        action: 'putItem',
-        parameters: {
-          TableName: props.repoTable.tableName,
-          Item: item,
-        },
-        physicalResourceId: cr.PhysicalResourceId.of(`blueprint-${props.repo}`),
-      },
+      // No onCreate: AwsCustomResource then makes this call for the create event too.
       onUpdate: {
         service: 'DynamoDB',
         action: 'updateItem',
         parameters: {
           TableName: props.repoTable.tableName,
           Key: { repo: { S: props.repo } },
-          UpdateExpression: `SET #status = :active, #updated = :now${this.buildUpdateFields(props)}${this.buildRemoveClause()}`,
-          ExpressionAttributeNames: {
-            '#status': 'status',
-            '#updated': 'updated_at',
-            ...this.buildExpressionNames(props),
-            ...this.buildRemoveNames(),
-          },
+          UpdateExpression: 'SET #status = :active, #updated_at = :now, #onboarded_at = if_not_exists(#onboarded_at, :now)'
+            + declared.map(column => `, #${column} = :${column}`).join('')
+            + ` REMOVE ${removed.map(column => `#${column}`).join(', ')}`,
+          ExpressionAttributeNames: Object.fromEntries(
+            ['status', 'updated_at', 'onboarded_at', ...declared, ...removed].map(column => [`#${column}`, column]),
+          ),
           ExpressionAttributeValues: {
             ':active': { S: 'active' },
-            ':now': { S: new Date().toISOString() },
-            ...this.buildExpressionValues(props),
+            ':now': { S: now },
+            ...Object.fromEntries(declared.map(column => [`:${column}`, overrides[column]])),
           },
         },
         physicalResourceId: cr.PhysicalResourceId.of(`blueprint-${props.repo}`),
@@ -444,11 +421,12 @@ export class Blueprint extends Construct {
         parameters: {
           TableName: props.repoTable.tableName,
           Key: { repo: { S: props.repo } },
-          UpdateExpression: 'SET #status = :removed, #updated = :now, #ttl = :ttl',
+          UpdateExpression: `SET #status = :removed, #updated = :now, #ttl = :ttl REMOVE ${SETTING_COLUMNS.map(column => `#${column}`).join(', ')}`,
           ExpressionAttributeNames: {
             '#status': 'status',
             '#updated': 'updated_at',
             '#ttl': 'ttl',
+            ...Object.fromEntries(SETTING_COLUMNS.map(column => [`#${column}`, column])),
           },
           ExpressionAttributeValues: {
             ':removed': { S: 'removed' },
@@ -459,103 +437,11 @@ export class Blueprint extends Construct {
       },
       policy: cr.AwsCustomResourcePolicy.fromStatements([
         new iam.PolicyStatement({
-          actions: ['dynamodb:PutItem', 'dynamodb:UpdateItem'],
+          actions: ['dynamodb:UpdateItem'],
           resources: [props.repoTable.tableArn],
         }),
       ]),
     });
-  }
-
-  private buildUpdateFields(props: BlueprintProps): string {
-    const fields: string[] = [];
-    if (props.compute?.type) fields.push(', #compute_type = :compute_type');
-    if (props.compute?.runtimeArn) fields.push(', #runtime_arn = :runtime_arn');
-    if (props.agent?.modelId) fields.push(', #model_id = :model_id');
-    if (props.agent?.maxTurns !== undefined) fields.push(', #max_turns = :max_turns');
-    if (this.maxBudgetUsd !== undefined) fields.push(', #max_budget_usd = :max_budget_usd');
-    if (this.memoryTokenBudget !== undefined) fields.push(', #memory_token_budget = :memory_token_budget');
-    if (props.agent?.systemPromptOverrides) fields.push(', #system_prompt_overrides = :system_prompt_overrides');
-    if (props.credentials?.githubTokenSecretArn) fields.push(', #github_token_secret_arn = :github_token_secret_arn');
-    if (props.pipeline?.pollIntervalMs !== undefined) fields.push(', #poll_interval_ms = :poll_interval_ms');
-    if (props.pipeline?.buildCommand) fields.push(', #build_command = :build_command');
-    if (props.pipeline?.lintCommand) fields.push(', #lint_command = :lint_command');
-    if (this.egressAllowlist.length > 0) fields.push(', #egress_allowlist = :egress_allowlist');
-    if (this.cedarPolicies.length > 0) fields.push(', #cedar_policies = :cedar_policies');
-    if (this.approvalGateCap !== undefined) fields.push(', #approval_gate_cap = :approval_gate_cap');
-    // Registry asset refs (#246) — must mirror onCreate's item, else a redeploy
-    // of an already-onboarded repo silently drops asset-ref changes.
-    if (this.mcpServerRefs.length > 0) fields.push(', #mcp_servers = :mcp_servers');
-    if (this.cedarPolicyModuleRefs.length > 0) fields.push(', #cedar_policy_modules = :cedar_policy_modules');
-    if (this.skillRefs.length > 0) fields.push(', #skills = :skills');
-    return fields.join('');
-  }
-
-  private buildExpressionNames(props: BlueprintProps): Record<string, string> {
-    const names: Record<string, string> = {};
-    if (props.compute?.type) names['#compute_type'] = 'compute_type';
-    if (props.compute?.runtimeArn) names['#runtime_arn'] = 'runtime_arn';
-    if (props.agent?.modelId) names['#model_id'] = 'model_id';
-    if (props.agent?.maxTurns !== undefined) names['#max_turns'] = 'max_turns';
-    if (this.maxBudgetUsd !== undefined) names['#max_budget_usd'] = 'max_budget_usd';
-    if (this.memoryTokenBudget !== undefined) names['#memory_token_budget'] = 'memory_token_budget';
-    if (props.agent?.systemPromptOverrides) names['#system_prompt_overrides'] = 'system_prompt_overrides';
-    if (props.credentials?.githubTokenSecretArn) names['#github_token_secret_arn'] = 'github_token_secret_arn';
-    if (props.pipeline?.pollIntervalMs !== undefined) names['#poll_interval_ms'] = 'poll_interval_ms';
-    if (props.pipeline?.buildCommand) names['#build_command'] = 'build_command';
-    if (props.pipeline?.lintCommand) names['#lint_command'] = 'lint_command';
-    if (this.egressAllowlist.length > 0) names['#egress_allowlist'] = 'egress_allowlist';
-    if (this.cedarPolicies.length > 0) names['#cedar_policies'] = 'cedar_policies';
-    if (this.approvalGateCap !== undefined) names['#approval_gate_cap'] = 'approval_gate_cap';
-    if (this.mcpServerRefs.length > 0) names['#mcp_servers'] = 'mcp_servers';
-    if (this.cedarPolicyModuleRefs.length > 0) names['#cedar_policy_modules'] = 'cedar_policy_modules';
-    if (this.skillRefs.length > 0) names['#skills'] = 'skills';
-    return names;
-  }
-
-  private buildExpressionValues(props: BlueprintProps): Record<string, unknown> {
-    const values: Record<string, unknown> = {};
-    if (props.compute?.type) values[':compute_type'] = { S: props.compute.type };
-    if (props.compute?.runtimeArn) values[':runtime_arn'] = { S: props.compute.runtimeArn };
-    if (props.agent?.modelId) values[':model_id'] = { S: props.agent.modelId };
-    if (props.agent?.maxTurns !== undefined) values[':max_turns'] = { N: String(props.agent.maxTurns) };
-    if (this.maxBudgetUsd !== undefined) values[':max_budget_usd'] = { N: String(this.maxBudgetUsd) };
-    if (this.memoryTokenBudget !== undefined) values[':memory_token_budget'] = { N: String(this.memoryTokenBudget) };
-    if (props.agent?.systemPromptOverrides) values[':system_prompt_overrides'] = { S: props.agent.systemPromptOverrides };
-    if (props.credentials?.githubTokenSecretArn) values[':github_token_secret_arn'] = { S: props.credentials.githubTokenSecretArn };
-    if (props.pipeline?.pollIntervalMs !== undefined) values[':poll_interval_ms'] = { N: String(props.pipeline.pollIntervalMs) };
-    if (props.pipeline?.buildCommand) values[':build_command'] = { S: props.pipeline.buildCommand };
-    if (props.pipeline?.lintCommand) values[':lint_command'] = { S: props.pipeline.lintCommand };
-    if (this.egressAllowlist.length > 0) values[':egress_allowlist'] = { L: this.egressAllowlist.map(d => ({ S: d })) };
-    if (this.cedarPolicies.length > 0) values[':cedar_policies'] = { L: this.cedarPolicies.map(p => ({ S: p })) };
-    if (this.approvalGateCap !== undefined) values[':approval_gate_cap'] = { N: String(this.approvalGateCap) };
-    if (this.mcpServerRefs.length > 0) values[':mcp_servers'] = { L: this.mcpServerRefs.map(r => ({ S: r })) };
-    if (this.cedarPolicyModuleRefs.length > 0) values[':cedar_policy_modules'] = { L: this.cedarPolicyModuleRefs.map(r => ({ S: r })) };
-    if (this.skillRefs.length > 0) values[':skills'] = { L: this.skillRefs.map(r => ({ S: r })) };
-    return values;
-  }
-
-  /** Registry asset fields that are now empty must be REMOVEd on update, not
-   *  just omitted from SET — otherwise a redeploy that cleared the last
-   *  mcp_server/cedar_policy_module/skill leaves the stale DDB refs active and
-   *  operators can't detach a pinned asset through the Blueprint API (#246). */
-  private emptyAssetFields(): string[] {
-    const empty: string[] = [];
-    if (this.mcpServerRefs.length === 0) empty.push('mcp_servers');
-    if (this.cedarPolicyModuleRefs.length === 0) empty.push('cedar_policy_modules');
-    if (this.skillRefs.length === 0) empty.push('skills');
-    return empty;
-  }
-
-  private buildRemoveClause(): string {
-    const fields = this.emptyAssetFields();
-    return fields.length > 0 ? ` REMOVE ${fields.map(f => `#${f}`).join(', ')}` : '';
-  }
-
-  private buildRemoveNames(): Record<string, string> {
-    const names: Record<string, string> = {};
-    const fields = this.emptyAssetFields();
-    for (const f of fields) names[`#${f}`] = f;
-    return names;
   }
 }
 
@@ -612,6 +498,24 @@ class ApprovalGateCapValidation implements IValidation {
         `Invalid security.approvalGateCap: ${this.cap}. ` +
         `Must be between ${APPROVAL_GATE_CAP_MIN} and ${APPROVAL_GATE_CAP_MAX}.`,
       ];
+    }
+    return [];
+  }
+}
+
+/**
+ * The range is the one the task-submit path enforces for a per-task ``max_turns``, so
+ * that a per-repo default cannot be a value a per-task override would be refused for.
+ */
+class MaxTurnsValidation implements IValidation {
+  constructor(private readonly turns: number | undefined) {}
+
+  public validate(): string[] {
+    if (this.turns === undefined) {
+      return [];
+    }
+    if (!Number.isInteger(this.turns) || this.turns < MIN_MAX_TURNS || this.turns > MAX_MAX_TURNS) {
+      return [`Invalid agent.maxTurns: ${this.turns}. Must be an integer between ${MIN_MAX_TURNS} and ${MAX_MAX_TURNS}.`];
     }
     return [];
   }

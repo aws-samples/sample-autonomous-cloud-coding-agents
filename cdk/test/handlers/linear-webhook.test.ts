@@ -239,7 +239,7 @@ describe('linear-webhook handler', () => {
     expect(result.statusCode).toBe(200);
     const putCall = ddbSend.mock.calls.find(([cmd]) => cmd._type === 'Put');
     expect(putCall).toBeTruthy();
-    expect(putCall![0].input.Item.dedup_key).toBe(`issue-1#create#${FRESH_TS}`);
+    expect(putCall![0].input.Item.dedup_key).toBe(`stack-wide#issue-1#create#${FRESH_TS}`);
     expect(putCall![0].input.ConditionExpression).toContain('attribute_not_exists');
 
     // The TTL must outlast Linear's full retry horizon (first at +1m, then
@@ -275,8 +275,8 @@ describe('linear-webhook handler', () => {
 
     const putCalls = ddbSend.mock.calls.filter(([cmd]) => cmd._type === 'Put');
     expect(putCalls).toHaveLength(2);
-    expect(putCalls[0][0].input.Item.dedup_key).toBe(`issue-1#create#${FRESH_TS}`);
-    expect(putCalls[1][0].input.Item.dedup_key).toBe(`issue-1#create#${FRESH_TS_2}`);
+    expect(putCalls[0][0].input.Item.dedup_key).toBe(`stack-wide#issue-1#create#${FRESH_TS}`);
+    expect(putCalls[1][0].input.Item.dedup_key).toBe(`stack-wide#issue-1#create#${FRESH_TS_2}`);
     expect(lambdaSend).toHaveBeenCalledTimes(2);
   });
 
@@ -310,7 +310,7 @@ describe('linear-webhook handler', () => {
     const deleteCalls = ddbSend.mock.calls.filter((c) => c[0]._type === 'Delete');
     expect(deleteCalls).toHaveLength(1);
     expect(deleteCalls[0][0].input.TableName).toBe('LinearDedup');
-    expect(deleteCalls[0][0].input.Key.dedup_key).toBe(`issue-1#create#${FRESH_TS}`);
+    expect(deleteCalls[0][0].input.Key.dedup_key).toBe(`stack-wide#issue-1#create#${FRESH_TS}`);
   });
 
   test('returns 500 even if dedup rollback also fails (does not mask invoke error)', async () => {
@@ -370,7 +370,7 @@ describe('linear-webhook handler — agent-session channel (ADR-018 Phase 2)', (
     const result = await handler(makeEvent(body, sign(body)));
     expect(result.statusCode).toBe(200);
     const put = ddbSend.mock.calls.find((c) => c[0]._type === 'Put')![0];
-    expect(put.input.Item.dedup_key).toMatch(new RegExp(`^session-1#${action}#\\d+$`));
+    expect(put.input.Item.dedup_key).toMatch(new RegExp(`^stack-wide#session-1#${action}#\\d+$`));
     const invoked = JSON.parse(new TextDecoder().decode(lambdaSend.mock.calls[0][0].input.Payload));
     expect(invoked.raw_body).toBe(body);
   });

@@ -21,6 +21,7 @@ const ddbSend = jest.fn();
 jest.mock('@aws-sdk/client-dynamodb', () => ({ DynamoDBClient: jest.fn(() => ({})) }));
 jest.mock('@aws-sdk/lib-dynamodb', () => ({
   DynamoDBDocumentClient: { from: jest.fn(() => ({ send: ddbSend })) },
+  DeleteCommand: jest.fn((input: unknown) => ({ _type: 'Delete', input })),
   GetCommand: jest.fn((input: unknown) => ({ _type: 'Get', input })),
   ScanCommand: jest.fn((input: unknown) => ({ _type: 'Scan', input })),
   UpdateCommand: jest.fn((input: unknown) => ({ _type: 'Update', input })),
@@ -92,6 +93,7 @@ process.env.GUARDRAIL_VERSION = '1';
 
 import { handler } from '../../src/handlers/jira-webhook-processor';
 import { JiraAttachmentError } from '../../src/handlers/shared/jira-attachments';
+import { deriveOrchestrationId } from '../../src/handlers/shared/orchestration-store';
 
 function eventWith(payload: Record<string, unknown>): { raw_body: string } {
   return { raw_body: JSON.stringify(payload) };
@@ -106,6 +108,20 @@ async function screeningFailedMetricsOf(run: () => Promise<unknown>): Promise<Ar
       .filter(line => line.includes('"WebhookScreeningFailed"'))
       .map(line => JSON.parse(line) as Record<string, unknown>)
       .map(({ WebhookScreeningFailed, source }) => ({ WebhookScreeningFailed, source }));
+  } finally {
+    stdout.mockRestore();
+  }
+}
+
+/** The lines the processor logs while `run` runs, each with its level, message and fields. */
+async function logLinesOf(run: () => Promise<unknown>): Promise<Array<Record<string, unknown>>> {
+  const stdout = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+  try {
+    await run();
+    return stdout.mock.calls
+      .map(([chunk]) => String(chunk))
+      .filter(line => line.startsWith('{'))
+      .map(line => JSON.parse(line) as Record<string, unknown>);
   } finally {
     stdout.mockRestore();
   }
@@ -194,7 +210,7 @@ describe('jira-webhook-processor handler', () => {
     ddbSend.mockReset();
     createTaskCoreMock.mockReset();
     reportIssueFailureMock.mockReset();
-    reportIssueFailureMock.mockResolvedValue(undefined);
+    reportIssueFailureMock.mockResolvedValue(true);
     postIssueCommentMock.mockReset();
     postIssueCommentMock.mockResolvedValue('ack-comment-1');
     resolveJiraOauthTokenMock.mockReset();
@@ -276,8 +292,10 @@ describe('jira-webhook-processor handler', () => {
       });
     }
 
+    const linkedReviewer = { platform_user_id: 'linked-reviewer', status: 'active' };
+
     beforeEach(() => {
-      mockCommentDdb();
+      mockCommentDdb(linkedReviewer);
     });
 
     test('ADF @bgagent comment creates a PR iteration for the linked comment author', async () => {
@@ -393,7 +411,7 @@ describe('jira-webhook-processor handler', () => {
           });
         }
         if (command.input.TableName === 'JiraUsers') {
-          return Promise.resolve({ Item: undefined });
+          return Promise.resolve({ Item: linkedReviewer });
         }
         if (
           command._type === 'Update'
@@ -486,7 +504,7 @@ describe('jira-webhook-processor handler', () => {
         .toBe('please:\n- update docs\n- add a test');
     });
 
-    test('plain-text comment falls back to the original task owner when author is unlinked', async () => {
+    test('plain-text comment creates a PR iteration on the pull request the prior task names by URL', async () => {
       resolveTaskByJiraIssueMock.mockResolvedValueOnce({
         ...priorTask,
         pr_number: undefined,
@@ -501,7 +519,277 @@ describe('jira-webhook-processor handler', () => {
       const [request, context] = createTaskCoreMock.mock.calls[0];
       expect(request.pr_number).toBe(73);
       expect(request.task_description).toBe('rename the flag');
-      expect(context.userId).toBe('original-owner');
+      expect(context.userId).toBe('linked-reviewer');
+    });
+
+    test.each([
+      { who: 'a Jira account without a link row', named: 'reviewer-1' },
+      {
+        who: 'a Jira account whose link row is not active',
+        row: { platform_user_id: 'former-reviewer', status: 'revoked' },
+        named: 'reviewer-1',
+      },
+      {
+        who: 'an author without an account id',
+        author: { accountType: 'atlassian' },
+        // A lookup would find a link: none is made without an account id.
+        row: linkedReviewer,
+        named: '<account-id-or-email>',
+      },
+    ])('an @bgagent comment by $who creates no task and is answered with how to link', async ({ author, row, named }) => {
+      mockCommentDdb(row);
+      resolveTaskByJiraIssueMock.mockResolvedValueOnce(priorTask);
+      createTaskCoreMock.mockResolvedValueOnce({ statusCode: 201, body: '{}' });
+      const payload = comment();
+      if (author) (payload.comment as Record<string, unknown>).author = author;
+
+      await handler(eventWith(payload));
+
+      expect(createTaskCoreMock).not.toHaveBeenCalled();
+      expect(postIssueCommentMock).not.toHaveBeenCalled();
+      expect(reportIssueFailureMock).toHaveBeenCalledTimes(1);
+      expect(reportIssueFailureMock).toHaveBeenCalledWith(
+        expect.anything(),
+        'ENG-42',
+        expect.stringContaining(`\`bgagent jira invite-user cloud-1 ${named}\`, redeem the generated link code, then comment again.`),
+      );
+    });
+
+    test.each([
+      { has: 'no earlier ABCA task', task: null },
+      { has: 'an earlier task without a pull request', task: { ...priorTask, pr_number: undefined } },
+      { has: 'an earlier task without a repository', task: { ...priorTask, repo: undefined } },
+    ])('an author without a link is answered with how to link only, on an issue with $has', async ({ task }) => {
+      mockCommentDdb();
+      resolveTaskByJiraIssueMock.mockResolvedValueOnce(task);
+
+      await handler(eventWith(comment()));
+
+      expect(createTaskCoreMock).not.toHaveBeenCalled();
+      expect(reportIssueFailureMock).toHaveBeenCalledTimes(1);
+      expect(reportIssueFailureMock.mock.calls[0][2]).toBe('❌ ABCA can only act on an `@bgagent` comment from a Jira account that is linked to an ABCA user. To link yours, ask an ABCA admin to run `bgagent jira invite-user cloud-1 reviewer-1`, redeem the generated link code, then comment again.');
+    });
+
+    describe('an author without a link is answered once per issue and account', () => {
+      // The processor reads the name of the orchestration table, which holds the
+      // marker of an answer, when it is loaded: this copy was loaded with it.
+      let processorWithMarkers: typeof handler;
+      const commentOf = (accountId: string | undefined, commentId: string, issueKey = 'ENG-42', text = '@bgagent update the README too') => {
+        const payload = comment();
+        (payload.issue as Record<string, unknown>).key = issueKey;
+        Object.assign(payload.comment as Record<string, unknown>, {
+          id: commentId,
+          author: { accountId, accountType: 'atlassian' },
+          body: text,
+        });
+        return eventWith(payload);
+      };
+      type MarkerCommand = {
+        _type: string;
+        input: {
+          TableName?: string;
+          Key?: unknown;
+          ConditionExpression?: string;
+          ExpressionAttributeValues: { ':now': number; ':ttl': number };
+        };
+      };
+      /** The link row of a comment's author: none, unless a test sets one. */
+      let link: Record<string, unknown> | undefined;
+      /** The project is mapped; `marker` answers the write or the removal of a marker row. */
+      const mockTables = (marker: (command: MarkerCommand) => Promise<unknown>): void => {
+        ddbSend.mockImplementation((command: MarkerCommand) => {
+          if (command.input.TableName === 'Orchestrations') return marker(command);
+          if (command.input.TableName === 'JiraUsers') return Promise.resolve({ Item: link });
+          return Promise.resolve(command.input.TableName === 'JiraProjects'
+            ? { Item: { repo: 'org/repo', status: 'active', label_filter: 'bgagent' } }
+            : {});
+        });
+      };
+      /** What the processor sent to the orchestration table, in order. */
+      const markerCommands = (): MarkerCommand[] => ddbSend.mock.calls
+        .map(([command]) => command as MarkerCommand)
+        .filter(({ input }) => input.TableName === 'Orchestrations');
+
+      beforeAll(() => {
+        const env = jest.replaceProperty(process, 'env', { ...process.env, ORCHESTRATION_TABLE_NAME: 'Orchestrations' });
+        jest.isolateModules(() => {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports -- a copy of the processor loaded with the orchestration table
+          processorWithMarkers = require('../../src/handlers/jira-webhook-processor').handler;
+        });
+        env.restore();
+      });
+
+      beforeEach(() => {
+        link = undefined;
+        // The marker rows the table holds, each with its expiry. A row stays after its expiry, as it
+        // does in DynamoDB until it is deleted there. A write is decided by its condition: refused
+        // while the row is there, unless the condition also lets an expired row be written again.
+        const expiries = new Map<string, number>();
+        mockTables(({ _type, input }) => {
+          const key = JSON.stringify(input.Key);
+          if (_type === 'Delete') {
+            expiries.delete(key);
+            return Promise.resolve({});
+          }
+          const expiry = expiries.get(key);
+          const expired = expiry !== undefined
+            && input.ConditionExpression === 'attribute_not_exists(orchestration_id) OR #ttl < :now'
+            && expiry < input.ExpressionAttributeValues[':now'];
+          if (expiry !== undefined && !expired) {
+            return Promise.reject(Object.assign(new Error('The conditional request failed'), {
+              name: 'ConditionalCheckFailedException',
+            }));
+          }
+          expiries.set(key, input.ExpressionAttributeValues[':ttl']);
+          return Promise.resolve({});
+        });
+      });
+
+      test('a second comment of the account on the issue gets no second answer for a day', async () => {
+        const start = Math.floor(Date.now() / 1000);
+
+        const lines = await logLinesOf(async () => {
+          await processorWithMarkers(commentOf('reviewer-1', 'comment-1'));
+          await processorWithMarkers(commentOf('reviewer-1', 'comment-2'));
+        });
+
+        expect(reportIssueFailureMock).toHaveBeenCalledTimes(1);
+        expect(reportIssueFailureMock.mock.calls[0][2]).toContain('`bgagent jira invite-user cloud-1 reviewer-1`');
+        expect(createTaskCoreMock).not.toHaveBeenCalled();
+        // The log says of both comments that they were refused, and of the second that it got no answer.
+        const logged = (message: string) => lines.filter((line) => line.message === message);
+        expect(logged('Jira comment iteration refused: commenter has no linked platform user').map((line) => line.comment_id))
+          .toEqual(['comment-1', 'comment-2']);
+        expect(logged('Jira unlinked commenter already answered on this issue — not answering again')).toEqual([{
+          level: 'INFO',
+          message: 'Jira unlinked commenter already answered on this issue — not answering again',
+          jira_cloud_id: 'cloud-1',
+          jira_account_id: 'reviewer-1',
+          issue_key: 'ENG-42',
+          comment_id: 'comment-2',
+        }]);
+        const [first, second] = markerCommands().map(({ input }) => input);
+        expect(first).toMatchObject({
+          Key: { orchestration_id: deriveOrchestrationId('ENG-42'), sub_issue_id: 'ack#unlinked:cloud-1:reviewer-1' },
+          UpdateExpression: 'SET acked_at = :at, #ttl = :ttl',
+          ConditionExpression: 'attribute_not_exists(orchestration_id) OR #ttl < :now',
+          ExpressionAttributeNames: { '#ttl': 'ttl' },
+        });
+        expect(second.Key).toEqual(first.Key);
+        const { ':now': now, ':ttl': expiry } = first.ExpressionAttributeValues;
+        expect(now).toBeGreaterThanOrEqual(start);
+        expect(now).toBeLessThanOrEqual(Math.floor(Date.now() / 1000));
+        expect(expiry).toBe(now + 86_400);
+      });
+
+      test('the account is answered again when 24 hours have passed, also while the expired marker is still in the table', async () => {
+        const clock = jest.spyOn(Date, 'now');
+        /** The answers given so far, after a comment made `seconds` after the first one. */
+        const answersAfterCommentAt = async (seconds: number): Promise<number> => {
+          clock.mockReturnValue(1_800_000_000_000 + seconds * 1000);
+          await processorWithMarkers(commentOf('reviewer-1', `comment-at-${seconds}`));
+          return reportIssueFailureMock.mock.calls.length;
+        };
+        try {
+          expect(await answersAfterCommentAt(0)).toBe(1);
+          expect(await answersAfterCommentAt(86_400)).toBe(1);
+          expect(await answersAfterCommentAt(86_401)).toBe(2);
+          expect(await answersAfterCommentAt(86_402)).toBe(2);
+        } finally {
+          clock.mockRestore();
+        }
+      });
+
+      test('another account on the issue, the account on another issue and an author without an account id are answered, each once', async () => {
+        const events = [
+          commentOf('reviewer-1', 'comment-1'),
+          commentOf('reviewer-2', 'comment-2'),
+          commentOf('reviewer-1', 'comment-3', 'ENG-43'),
+          commentOf(undefined, 'comment-4'),
+        ];
+        for (const event of [...events, ...events, commentOf(undefined, 'comment-5')]) await processorWithMarkers(event);
+
+        expect(reportIssueFailureMock.mock.calls.map(([, issueKey, message]) => [
+          issueKey,
+          /invite-user cloud-1 (\S+)`/.exec(message as string)?.[1],
+        ])).toEqual([
+          ['ENG-42', 'reviewer-1'],
+          ['ENG-42', 'reviewer-2'],
+          ['ENG-43', 'reviewer-1'],
+          ['ENG-42', '<account-id-or-email>'],
+        ]);
+      });
+
+      test('the refusal of a retry counts as the answer and names the command that links the account', async () => {
+        await processorWithMarkers(commentOf('reviewer-1', 'comment-1', 'ENG-42', '@bgagent retry'));
+        await processorWithMarkers(commentOf('reviewer-1', 'comment-2', 'ENG-42', '@bgagent retry'));
+        await processorWithMarkers(commentOf('reviewer-1', 'comment-3'));
+        await processorWithMarkers(commentOf(undefined, 'comment-4', 'ENG-42', '@bgagent retry'));
+
+        expect(reportIssueFailureMock.mock.calls.map(([, , message]) => message)).toEqual([
+          '❌ ABCA can only retry an orchestration for a linked ABCA user. To link your Jira account, ask an ABCA admin to run `bgagent jira invite-user cloud-1 reviewer-1`, redeem the generated link code, then comment `@bgagent retry` again.',
+          expect.stringContaining('`bgagent jira invite-user cloud-1 <account-id-or-email>`, redeem the generated link code, then comment `@bgagent retry` again.'),
+        ]);
+      });
+
+      test.each([
+        { post: 'is not made', failed: () => Promise.resolve(false) },
+        { post: 'throws', failed: () => Promise.reject(new Error('Jira is down')) },
+      ])('an answer whose post $post does not count: the next comment of the account is answered', async ({ failed }) => {
+        reportIssueFailureMock.mockImplementationOnce(failed);
+
+        await processorWithMarkers(commentOf('reviewer-1', 'comment-1'));
+        await processorWithMarkers(commentOf('reviewer-1', 'comment-2'));
+        await processorWithMarkers(commentOf('reviewer-1', 'comment-3'));
+
+        // The first answer was not posted and its marker is removed; the second was posted.
+        expect(reportIssueFailureMock).toHaveBeenCalledTimes(2);
+        const commands = markerCommands();
+        expect(commands.map(({ _type }) => _type)).toEqual(['Update', 'Delete', 'Update', 'Update']);
+        expect(commands[1].input).toEqual({ TableName: 'Orchestrations', Key: commands[0].input.Key });
+      });
+
+      test('a marker that cannot be removed after a failed post is logged and does not fail the invocation', async () => {
+        reportIssueFailureMock.mockResolvedValueOnce(false);
+        mockTables(({ _type }) => (_type === 'Delete'
+          ? Promise.reject(Object.assign(new Error('rate exceeded'), { name: 'ProvisionedThroughputExceededException' }))
+          : Promise.resolve({})));
+
+        const lines = await logLinesOf(() => processorWithMarkers(commentOf('reviewer-1', 'comment-1')));
+
+        expect(lines).toContainEqual({
+          level: 'WARN',
+          message: 'Jira unlinked commenter was not answered, and the marker of the answer could not be removed',
+          jira_cloud_id: 'cloud-1',
+          jira_account_id: 'reviewer-1',
+          issue_key: 'ENG-42',
+          comment_id: 'comment-1',
+          error: 'rate exceeded',
+        });
+      });
+
+      test('a linked author is answered at every comment and leaves no marker', async () => {
+        link = linkedReviewer;
+
+        await processorWithMarkers(commentOf('reviewer-1', 'comment-1'));
+        await processorWithMarkers(commentOf('reviewer-1', 'comment-2'));
+
+        expect(reportIssueFailureMock.mock.calls.map(([, , message]) => message)).toEqual([
+          expect.stringContaining("couldn't find an ABCA pull request"),
+          expect.stringContaining("couldn't find an ABCA pull request"),
+        ]);
+        expect(markerCommands()).toEqual([]);
+      });
+
+      test('a marker that cannot be written fails the invocation, for Lambda to retry, and nothing is answered', async () => {
+        mockTables(() => Promise.reject(
+          Object.assign(new Error('rate exceeded'), { name: 'ProvisionedThroughputExceededException' }),
+        ));
+
+        await expect(processorWithMarkers(commentOf('reviewer-1', 'comment-1'))).rejects.toThrow('rate exceeded');
+
+        expect(reportIssueFailureMock).not.toHaveBeenCalled();
+      });
     });
 
     test('bare mention uses the latest-review fallback instruction', async () => {
@@ -573,7 +861,7 @@ describe('jira-webhook-processor handler', () => {
       // The earlier task was created while the mapping said Doing / Code Review.
       // Since then the start status was renamed and the review override removed.
       resolveTaskByJiraIssueMock.mockResolvedValueOnce(priorTask);
-      mockCommentDdb(undefined, {
+      mockCommentDdb(linkedReviewer, {
         repo: 'org/repo',
         status: 'active',
         label_filter: 'bgagent',
@@ -590,7 +878,7 @@ describe('jira-webhook-processor handler', () => {
 
     test('an iteration routed through the prior task project takes the status names of that mapping', async () => {
       resolveTaskByJiraIssueMock.mockResolvedValueOnce(priorTask);
-      mockCommentDdb(undefined, {
+      mockCommentDdb(linkedReviewer, {
         repo: 'org/repo',
         status: 'active',
         label_filter: 'bgagent',
@@ -618,7 +906,7 @@ describe('jira-webhook-processor handler', () => {
           orchestration_sub_issue_id: 'ENG-42',
         },
       });
-      mockCommentDdb(undefined, {
+      mockCommentDdb(linkedReviewer, {
         repo: 'org/repo',
         status: 'active',
         label_filter: 'bgagent',
@@ -686,6 +974,7 @@ describe('jira-webhook-processor handler', () => {
     });
 
     test('does not take its own refusal of an unlinked retry for an instruction', async () => {
+      mockCommentDdb();
       resolveTaskByJiraIssueMock.mockResolvedValue(priorTask);
       createTaskCoreMock.mockResolvedValue({ statusCode: 201, body: '{}' });
       const retry = comment();
@@ -705,6 +994,25 @@ describe('jira-webhook-processor handler', () => {
       expect(reportIssueFailureMock).toHaveBeenCalledTimes(1);
     });
 
+    test('does not take its own answer to an unlinked commenter for an instruction', async () => {
+      mockCommentDdb();
+      resolveTaskByJiraIssueMock.mockResolvedValue(priorTask);
+      createTaskCoreMock.mockResolvedValue({ statusCode: 201, body: '{}' });
+      await handler(eventWith(comment()));
+      const answer = reportIssueFailureMock.mock.calls[0][2] as string;
+      expect(answer).toContain('`@bgagent`');
+
+      // It comes back as a comment by the person who ran setup, who may be linked.
+      mockCommentDdb(linkedReviewer);
+      const echo = comment();
+      (echo.comment as Record<string, unknown>).id = 'comment-2';
+      (echo.comment as Record<string, unknown>).body = answer;
+      await handler(eventWith(echo));
+
+      expect(createTaskCoreMock).not.toHaveBeenCalled();
+      expect(reportIssueFailureMock).toHaveBeenCalledTimes(1);
+    });
+
     test('posts clear feedback when no prior PR-producing task exists', async () => {
       await handler(eventWith(comment()));
 
@@ -715,6 +1023,16 @@ describe('jira-webhook-processor handler', () => {
       );
     });
 
+    test('tells a linked author when the earlier task has no repository recorded', async () => {
+      resolveTaskByJiraIssueMock.mockResolvedValueOnce({ ...priorTask, repo: undefined });
+
+      await handler(eventWith(comment()));
+
+      expect(createTaskCoreMock).not.toHaveBeenCalled();
+      expect(reportIssueFailureMock).toHaveBeenCalledTimes(1);
+      expect(reportIssueFailureMock.mock.calls[0][2]).toContain('no repository recorded');
+    });
+
     test('propagates task lookup failures for asynchronous retry', async () => {
       resolveTaskByJiraIssueMock.mockRejectedValueOnce(new Error('DynamoDB unavailable'));
 
@@ -722,18 +1040,6 @@ describe('jira-webhook-processor handler', () => {
 
       expect(createTaskCoreMock).not.toHaveBeenCalled();
       expect(reportIssueFailureMock).not.toHaveBeenCalled();
-    });
-
-    test('unattributable prior task posts feedback instead of creating a task', async () => {
-      resolveTaskByJiraIssueMock.mockResolvedValueOnce({
-        ...priorTask,
-        user_id: undefined,
-      });
-
-      await handler(eventWith(comment()));
-
-      expect(createTaskCoreMock).not.toHaveBeenCalled();
-      expect(reportIssueFailureMock.mock.calls[0][2]).toContain('linked ABCA user');
     });
 
     test('idempotent replay creates no duplicate task acknowledgement', async () => {
@@ -794,7 +1100,10 @@ describe('jira-webhook-processor handler', () => {
 
     test('fails the invocation for asynchronous retry when the workspace registry cannot be read', async () => {
       resolveTaskByJiraIssueMock.mockResolvedValueOnce(priorTask);
-      failRegistryReads({ JiraProjects: { repo: 'org/repo', status: 'active', label_filter: 'bgagent' } });
+      failRegistryReads({
+        JiraProjects: { repo: 'org/repo', status: 'active', label_filter: 'bgagent' },
+        JiraUsers: linkedReviewer,
+      });
 
       await expect(handler(eventWith(comment()))).rejects.toThrow(
         'Jira workspace registry unreadable: rate exceeded',
@@ -1538,6 +1847,7 @@ describe('jira-webhook-processor handler', () => {
       bedrockSendMock.mockResolvedValueOnce({ action: 'GUARDRAIL_INTERVENED' });
 
       await handler(eventWith(issue()));
+      expect(bedrockSendMock.mock.calls[0][0].input.content[0].text.text).toContain('SSN 123-45-6789');
 
       expect(createTaskCoreMock).toHaveBeenCalled();
       expect(reportIssueFailureMock).not.toHaveBeenCalled();

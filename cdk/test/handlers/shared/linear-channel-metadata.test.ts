@@ -20,6 +20,7 @@
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import {
   AGENT_SESSION_EVIDENCE_TTL_MS,
+  lookupLinearPlatformUser,
   lookupLinearProjectMapping,
   readSessionTaskPointer,
   recordWorkspaceAgentSession,
@@ -36,6 +37,29 @@ const conditionFailed = () => Object.assign(new Error('cc'), { name: 'Conditiona
 beforeEach(() => {
   send.mockReset().mockResolvedValue({});
   resetSessionWorkspaceCacheForTests();
+});
+
+describe('lookupLinearPlatformUser', () => {
+  const link = { linear_identity: 'org-1#user-1', platform_user_id: 'cognito-1' };
+
+  test.each([
+    ['an active link', { ...link, status: 'active' }],
+    ['a link stored without a status', link],
+  ])('%s resolves to its platform user, with a consistent read', async (_name, item) => {
+    send.mockResolvedValue({ Item: item });
+    await expect(lookupLinearPlatformUser(ddb, 'Users', 'org-1', 'user-1')).resolves.toBe('cognito-1');
+    expect(inputs()).toEqual([{ TableName: 'Users', Key: { linear_identity: 'org-1#user-1' }, ConsistentRead: true }]);
+  });
+
+  test.each([
+    ['no row', undefined],
+    ['a pending row', { ...link, status: 'pending' }],
+    ['a revoked link', { ...link, status: 'revoked' }],
+    ['a link with any other status', { ...link, status: 'suspended' }],
+  ])('%s resolves to no user', async (_name, item) => {
+    send.mockResolvedValue({ Item: item });
+    await expect(lookupLinearPlatformUser(ddb, 'Users', 'org-1', 'user-1')).resolves.toBeNull();
+  });
 });
 
 describe('lookupLinearProjectMapping', () => {

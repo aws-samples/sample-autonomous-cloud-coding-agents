@@ -32,6 +32,7 @@ const PLATFORM = {
   githubTokenSecretArn: 'arn:aws:secretsmanager:us-east-1:123456789012:secret:GitHubTokenSecret-AbCdEf',
   bedrockGeoRegion: null,
 };
+const CALLER = 'arn:aws:sts::123456789012:assumed-role/Admin/alice';
 const BLUEPRINT_ARN = 'arn:aws:secretsmanager:us-east-1:123456789012:secret:AcmeRepoToken-XyZ123';
 /** The shipped default without its geography (no geography name holds a dot). */
 const BARE_DEFAULT_MODEL = PLATFORM_REPO_DEFAULTS.model_id.slice(PLATFORM_REPO_DEFAULTS.model_id.indexOf('.') + 1);
@@ -156,6 +157,15 @@ describe('formatRepoConfigForDisplay', () => {
     );
     expect(JSON.stringify(display)).not.toContain(BLUEPRINT_ARN);
   });
+
+  test('carries the last change made with the CLI as the row holds it, and not among the overrides', () => {
+    const change = { by: CALLER, at: '2026-11-28T10:00:00.000Z', set: ['max_turns'], unset: ['model_id'] };
+    const display = formatRepoConfigForDisplay({ repo: 'acme/foo', status: 'active', max_turns: 150, last_cli_change: change }, PLATFORM);
+
+    // `repo show --output json` prints the display.
+    expect(JSON.parse(JSON.stringify(display)).last_cli_change).toEqual(change);
+    expect(display.blueprint_overrides).toEqual({ max_turns: 150 });
+  });
 });
 
 describe('buildRepoShowLines', () => {
@@ -220,6 +230,15 @@ describe('buildRepoShowLines', () => {
     expect(PLATFORM_REPO_DEFAULTS.memory_token_budget).toBe(Number(match![1].replace(/_/g, '')));
   });
 
+  test('the advertised default max turns matches the one the orchestrator applies', () => {
+    const validationTs = fs.readFileSync(
+      path.resolve(__dirname, '../../../cdk/src/handlers/shared/validation.ts'), 'utf8',
+    );
+    const match = validationTs.match(/export const DEFAULT_MAX_TURNS = (\d+);/);
+    expect(match).not.toBeNull();
+    expect(PLATFORM_REPO_DEFAULTS.max_turns).toBe(Number(match![1]));
+  });
+
   test('explains platform default github token in text output', () => {
     const display = formatRepoConfigForDisplay(
       { repo: 'awslabs/agent-plugins', status: 'active' },
@@ -261,6 +280,59 @@ describe('buildRepoShowLines', () => {
     expect(lines.find((l) => l.key === 'max_budget_usd')?.text).toBe('5 (per-blueprint override)');
     expect(lines.find((l) => l.key === 'cedar_policies')?.text)
       .toBe('1 policy/policies (per-blueprint override)');
+  });
+
+  test('shows each stored setting that has no platform default, and no setting twice', () => {
+    const stored = {
+      max_turns: 50,
+      build_command: 'npm run build',
+      system_prompt_overrides: 'Prefer small commits.',
+      mcp_servers: ['registry://mcp_server/acme/a@^1.0.0', 'registry://mcp_server/acme/b@^2.0.0'],
+      egress_allowlist: ['example.com'],
+    };
+    const display = formatRepoConfigForDisplay(
+      { repo: 'acme/foo', status: 'active', ...stored, skills: [], github_token_secret_arn: BLUEPRINT_ARN },
+      PLATFORM,
+    );
+    const lines = buildRepoShowLines(display);
+    const text = (key: string) => lines.find((l) => l.key === key)?.text;
+
+    expect(display.blueprint_overrides).toEqual({
+      ...stored,
+      github_token_secret_arn: 'arn:aws:secretsmanager:us-east-1:123456789012:secret:****-XyZ123',
+    });
+    expect(text('build_command')).toBe('npm run build (per-blueprint override)');
+    expect(text('system_prompt_overrides')).toBe('Prefer small commits. (per-blueprint override)');
+    expect(text('mcp_servers'))
+      .toBe('registry://mcp_server/acme/a@^1.0.0, registry://mcp_server/acme/b@^2.0.0 (per-blueprint override)');
+    expect(text('egress_allowlist')).toBe('example.com (per-blueprint override)');
+    expect(text('skills')).toBeUndefined();
+    const keys = lines.map((l) => l.key);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  test.each([
+    ['an onboard that set and unset settings', { set: ['max_turns', 'cedar_policies'], unset: ['model_id'] }, '(repo onboard: set max_turns, cedar_policies; unset model_id)'],
+    ['an onboard that only unset a setting', { set: [], unset: ['model_id'] }, '(repo onboard: unset model_id)'],
+    ['an onboard that named no setting', { set: [], unset: [] }, '(repo onboard)'],
+    ['an offboard', { set: [], unset: [], offboard: true as const }, '(repo offboard)'],
+  ])('shows %s as the last change made with the CLI: when, by whom, the command and its settings', (_change, named, what) => {
+    const display = formatRepoConfigForDisplay(
+      { repo: 'acme/foo', status: 'active', last_cli_change: { by: CALLER, at: '2026-11-28T10:00:00.000Z', ...named } },
+      PLATFORM,
+    );
+    const lines = buildRepoShowLines(display);
+    const index = lines.findIndex((l) => l.key === 'last_cli_change');
+
+    expect(lines[index].text).toBe(`2026-11-28T10:00:00.000Z by ${CALLER} ${what}`);
+    expect(lines[index - 1].key).toBe('updated_at');
+  });
+
+  test('has no line and no JSON key for the last change made with the CLI when the row records none', () => {
+    const display = formatRepoConfigForDisplay({ repo: 'acme/foo', status: 'active' }, PLATFORM);
+
+    expect(buildRepoShowLines(display).map((l) => l.key)).not.toContain('last_cli_change');
+    expect(JSON.parse(JSON.stringify(display))).not.toHaveProperty('last_cli_change');
   });
 
   test('warns when platform stack output is missing', () => {

@@ -38,7 +38,7 @@ mise //cdk:deploy -- --all \
   -c networkTopology=split -c compute_types=agentcore
 ```
 
-Replace the compute list as needed and supply image settings for MicroVM. Persist the selected context in `cdk/cdk.json` for subsequent synth, diff and deploy commands. The split preserves the supported-AZ policy, HTTPS egress, endpoints and DNS observation mode. Configure additional Blueprint domains in `cdk/src/blueprints/definitions.ts`; both stacks consume those inputs before repository resources are constructed.
+Replace the compute list as needed and supply image settings for MicroVM. Persist the selected context in `cdk/cdk.json` for subsequent synth, diff and deploy commands. The split preserves the supported-AZ policy, HTTPS egress and endpoints, and both topologies read the same [DNS firewall setting](#dns-firewall-mode). Configure additional Blueprint domains in `cdk/src/blueprints/definitions.ts`; both stacks consume those inputs before repository resources are constructed.
 
 **Existing inline-to-split migration is deferred.** Do not flip `networkTopology` on an existing inline deployment. An ordinary deploy creates a new VPC and removes old resources; identical logical IDs in different stacks do not preserve physical identity. Keep the existing topology until a separately reviewed migration has established resource-type eligibility, source retention and cleanup behavior, an ownership mapping, physical-ID/data preservation, and rollback on a populated disposable deployment. The `cdk refactor --unstable=refactor` criterion in #852 remains open; it is not waived or satisfied by synthesis tests.
 
@@ -72,7 +72,7 @@ A normal `--all` deployment updates the network first, so removing an AZ can fai
    mise //cdk:deploy -- "$APP_STACK" --exclusively
    ```
 
-5. Copy each removed private-subnet export's exact name from the deployed network outputs. Verify that `list-imports` returns `[]` before changing the network. Any additional consumer stack must also release that export.
+5. Copy each removed private-subnet export's exact name from the deployed network outputs (the row without an export name is `DnsFirewallMode`, the [DNS firewall mode](#dns-firewall-mode)). Verify that `list-imports` returns `[]` before changing the network. Any additional consumer stack must also release that export.
 
    ```bash
    aws cloudformation describe-stacks --stack-name "${APP_STACK}-network" \
@@ -91,6 +91,20 @@ A normal `--all` deployment updates the network first, so removing an AZ can fai
 To restore the previous three-zone layout, restore its AZ list and reservation count, then deploy the network before the application (`--all` uses this order). The network must recreate the third subnet and export before the application imports it again. Keep active plus reserved slots constant during this recovery too.
 
 Local synthesis tests verify the import ordering and unchanged remaining subnet properties for all three backends. This procedure still requires a disposable AWS rehearsal before a production network update.
+
+### DNS firewall mode
+
+The Route 53 Resolver DNS Firewall of the agent VPC allows a lookup of a name on its allowlist. By default it logs a lookup of any other name and lets it through (rule action `ALERT`). With the context key `dnsFirewallEnforce=true` it blocks that lookup: the resolver answers with no data (`BLOCK`, response `NODATA`). The key takes `true` or `false`, and `cdk/cdk.json` holds it as `false`; without the key the firewall logs as well, and any other value fails synthesis.
+
+- **Every synthesis reads the key**, in both network topologies. `cdk/cdk.json` holds it in its `context`, as `false`. To block on every synth, diff and deploy, change that value to `true`. The test `the shipped cdk.json holds the key as false` in `cdk/test/constructs/dns-firewall.test.ts` pins the shipped value: change its expectation as well, or `mise //cdk:test`, and with it `mise run build`, fails on that test (`mise //cdk:deploy` and `bgagent setup` run no test). To block on one run, pass `-c dnsFirewallEnforce=true` (`--context dnsFirewallEnforce=true` to `bgagent setup`). The command line decides over `cdk/cdk.json`, and that file decides over `cdk/cdk.context.json` and `~/.cdk.json`, so the key has no effect there. A deploy for which neither the command line nor `cdk/cdk.json` says `true` sets the rule for names off the allowlist back to `ALERT`.
+- **The stack shows the mode.** The stack that holds the firewall has the output `DnsFirewallMode`, `ALERT` or `BLOCK`: the application stack in the inline topology, `${stackName}-network` in the split topology. `cdk diff` lists the output when a deploy would change the mode, `cdk deploy` prints it, and `bgagent platform outputs` reads it from the deployed stack (with `--stack-name <stackName>-network` in the split topology).
+- **The allowlist** holds the platform baseline (GitHub, npm, PyPI and `*.amazonaws.com`), the `networking.egressAllowlist` domains of the Blueprints and, where the tracker is deployed, the tracker hosts the agent calls: `api.linear.app` for Linear, `api.atlassian.com` and `*.webtrigger.atlassian.app` for Jira. Switching Linear or Jira on or off therefore changes the additional domain list, which the split topology keeps in `${stackName}-network`.
+- **Blocking covers resolution by name** through the VPC resolver, for every compute backend and for the MicroVM image build. It does not cover a connection to an IP address, and the allowlist keeps `*.amazonaws.com`, `github.com` and `*.githubusercontent.com`. The firewall fails open (`FirewallFailOpen: ENABLED`) in both modes.
+- **The `WebFetch` tool resolves through the same firewall.** With the key set to `true`, a fetch needs every name it looks up on the allowlist; the query log of a task that fetches a page shows them. The `knowledge/web-research-v1` workflow works through `WebFetch`.
+- **Redirected names.** With the key set to `true`, a name resolves only when it and every name its answer redirects through (a CNAME chain) are on a list: the rules inspect the whole chain. For example, the baseline lists `files.pythonhosted.org`, which answers through a `fastly.net` name that the baseline does not list: add that name before setting the key to `true`.
+- **Read the query log before setting the key to `true`.** In the log group of the query logging configuration `agent-dns-query-log`, an entry whose `firewall_rule_action` is `ALERT` is a lookup that blocking refuses. Read the log of a period that covers the usual tasks and, with the Lambda MicroVMs backend, an image build. Add the exact names it shows, each without a final dot, to a Blueprint's `networking.egressAllowlist` in `cdk/src/blueprints/definitions.ts`. Where an entry's `query_name` is already on a list, the names to add are the CNAME targets among its `answers`.
+
+Blocking is covered by synthesis tests only and has not been exercised on a deployed stack: try it on a test deployment first. Design: [COMPUTE.md](/sample-autonomous-cloud-coding-agents/architecture/compute#dns-firewall).
 
 ### Lambda MicroVMs backend (experimental)
 
@@ -136,7 +150,7 @@ Without a [deployment profile](#deployment-profiles), AWS Agent Registry is enab
 cdk deploy --context enableAgentRegistry=false
 ```
 
-Blueprints without `registry://` asset references continue to work. A remaining registry reference fails task startup rather than silently skipping the asset.
+Repositories whose record holds no `registry://` asset reference continue to work. A remaining registry reference fails task startup rather than silently skipping the asset. What counts is the record, which `bgagent repo show <owner/repo>` prints, not the Blueprint. For a repository that a Blueprint declares, each deploy removes the record's MCP servers when the Blueprint lists none (the list is left out, or declared as `[]`), and likewise its skills. It removes the record's policy modules only when the Blueprint declares `assets: { cedarPolicyModules: [] }`; where that list is left out, the record keeps them. Without a deploy, `bgagent repo onboard <owner/repo> --unset <column>` (`mcp_servers`, `skills` or `cedar_policy_modules`) removes a list from any repository's record; for a `cedar_policy_modules` list that holds entries, add `--allow-drop`.
 
 The string form is case-sensitive: use lowercase `true` or `false`. Any other value fails synthesis with an actionable validation error.
 
@@ -202,7 +216,7 @@ Six features are optional and can be enabled independently ([ADR-024](/sample-au
 | AWS Agent Registry (`agentRegistry`) | `enableAgentRegistry` | 2 (plus nested stacks) | AWS Agent Registry |
 | Tool Gateway (`toolGateway`, experimental) | `enableToolGateway` | ~7 | AgentCore Gateway |
 
-Linear and Jira share the stranded-orchestration sweep and the iteration heartbeat, so enabling both costs slightly less than the sum. The minimal profile deploys about 317 root resources; the legacy topology deploys about 463.
+Linear and Jira share the stranded-orchestration sweep and the iteration heartbeat, so enabling both costs slightly less than the sum. The minimal profile deploys about 294 root resources; the legacy topology deploys about 438.
 
 ### Choosing features with `bgagent setup`
 
@@ -237,6 +251,7 @@ The wizard works in this order:
    - While deploying, it shows a progress bar and one line per component (Networking, Task API, Agent runtime, each enabled feature), with a check mark as each finishes. Raw CDK output goes to `~/.bgagent/logs/<stack>/setup-deploy.log`.
    - Your confirmation replaces CDK's own IAM approval prompt; the change summary says how many IAM roles and policies are included.
    - On success it configures the CLI from the stack outputs and prints next steps, in the same command form you launched setup with. A new installation lists storing a GitHub token, creating a user, signing in and onboarding a repository. Any Slack, Linear or Jira feature added by this run lists its own setup command. If the CLI was previously signed in to another stack's user pool, the cached tokens are removed; run `bgagent login` again. On failure it names the failed component and CloudFormation's reason, and keeps your selection so you can rerun.
+   - A new deployment has no monthly budget: until `bgagent budget set` gives a user or a team one (with `--hard-stop` it refuses new tasks at 100%; without it, it only alerts), spend is bounded by the per-user concurrency cap on active tasks, the turn limit of each task and a task's own budget where one is set (`--max-budget` of `bgagent submit` or `bgagent repo onboard`, or a Blueprint's `agent.maxBudgetUsd`); see [Setting up cost controls](/sample-autonomous-cloud-coding-agents/getting-started/cost-attribution#setting-up-cost-controls).
 
 `--no-deploy` writes the profile without a diff. If it removes a stateful feature from an existing stack, it asks for the same data-loss confirmation, because the next `mise //cdk:deploy` applies the removal with no wizard in the loop.
 
@@ -304,7 +319,7 @@ mise //cdk:deploy -- --all -c operatorConsole=true
 
 `--all` is required because the app now has more than one stack. The deploy task builds the bundle (`mise //web:bundle`) first. Open the `ConsoleUrl` stack output and sign in with the same Cognito user as the `bgagent` CLI.
 
-The static app shell is public, like any single-page app on a CDN. It holds no data or secrets. Every request for data goes to the REST API, which requires a Cognito ID token. The console stack also deploys a small console-only API for the issue picker. It lists the open issues of onboarded repositories, using the stored GitHub token on the server side; the browser never receives the token. That API requires a Cognito ID token on every route, and its CORS rules allow only the console's own address. To sign in from a local `vite` dev server against a deployed stack, add `-c operatorConsoleDevOrigins=http://localhost:5173`. Bootstrap policy bundle 1.8.0 or later is required for the managed-login domain; `mise //cdk:preflight` reports a stale bundle.
+The static app shell is public, like any single-page app on a CDN. It holds no data or secrets. Every request for data goes to the REST API, which requires a Cognito ID token. The console stack also deploys a small console-only API for the issue picker. It lists the open issues of onboarded repositories, using the stored GitHub token on the server side; the browser never receives the token. That API requires a Cognito ID token on every route, and its CORS rules allow only the console's own address. To sign in from a local `vite` dev server against a deployed stack, add `-c operatorConsoleDevOrigins=http://localhost:5173`. The key takes loopback origins only, separated by commas: `http://localhost`, `http://127.0.0.1` or `http://[::1]`, each with an optional port. Any other value fails synthesis, also when the console is not deployed. Bootstrap policy bundle 1.8.0 or later is required for the managed-login domain; `mise //cdk:preflight` reports a stale bundle.
 
 ## Bedrock inference geography
 
@@ -573,6 +588,69 @@ Delete every other numbered version. Always pass `--guardrail-version`: without 
 aws bedrock delete-guardrail --guardrail-identifier <guardrail-id> --guardrail-version <n>
 ```
 
+### Behavior changes on upgrade (#1103)
+
+**Affects:** an existing stack on its first deploy of a version that includes [#1103](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/1103). A checkout includes it when `cdk/cdk.json` holds the key `dnsFirewallEnforce`. A stack that still has the output `CedarWasmLayerArn` has not taken the update.
+
+That version changes what some requests, commands and settings do. It removes or replaces no table, bucket, secret, key, user pool, queue or log group.
+
+#### Before the upgrade
+
+- **Find the callers that name a repository and no `workflow_ref`.** `POST /v1/tasks` and `POST /v1/webhooks/tasks` run `default/agent-v1` for such a request. From this version on, a repository that a task of `default/agent-v1` or `knowledge/web-research-v1` names is cloned for the agent to read: the agent has no Bash, Write, Edit or NotebookEdit tool, and the platform runs no build and opens no pull request. The task ends `COMPLETED` with its answer as an object in the artifacts bucket, kept for 7 days; `artifact_uri` is the object's `s3://` URI ([Workflows](/sample-autonomous-cloud-coding-agents/using/workflows)). Before, such a task could change files and open a pull request. A caller that wants a pull request sends `workflow_ref: coding/new-task-v1`. `bgagent submit --repo`, the console, Slack, Linear and Jira send a coding workflow already.
+
+  The task table shows who is affected: the tasks of the two workflows that name a repository. A row with a `pr_url` got a pull request this way, `channel_source` says whether the request came through the API (`api`) or a webhook (`webhook`), and `user_id` is the user the task belongs to. For a webhook request, `user_id` is the user who created the webhook and `channel_metadata.webhook_id` is the webhook's id; that user sees its name with `bgagent webhook list`. The table keeps a finished task for 90 days by default.
+
+  ```bash
+  aws dynamodb scan --table-name <TaskTableName stack output> \
+    --filter-expression 'attribute_exists(repo) AND resolved_workflow.id IN (:wf1, :wf2)' \
+    --expression-attribute-values '{":wf1": {"S": "default/agent-v1"}, ":wf2": {"S": "knowledge/web-research-v1"}}' \
+    --projection-expression 'created_at, channel_source, user_id, repo, pr_url, task_id, channel_metadata.webhook_id' \
+    --query 'Items[].[created_at.S, channel_source.S, user_id.S, repo.S, pr_url.S, task_id.S, channel_metadata.M.webhook_id.S]' --output text
+  ```
+
+  The output shows `None` where a row has no `pr_url` or no webhook id. A user sees `resolved_workflow`, `repo`, `pr_url` and `channel_source` of their own tasks with `bgagent list --limit <n> --output json`.
+- **Linear with more than one workspace: run `bgagent platform doctor`.** After the upgrade, a project whose mapping records no workspace creates no task while more than one workspace is active. The doctor's check `Linear project → workspace binding` fails for such mappings and names them. Run `bgagent linear onboard-project <uuid> --repo <owner/repo> --label <its trigger label>` for each.
+- **Jira: link the accounts of the people who comment.** An `@bgagent` comment starts an iteration only when its author's Jira account has an active link to an ABCA user ([Link your Jira identity](/sample-autonomous-cloud-coding-agents/using/jira-setup-guide#6-link-your-jira-identity)). Before, the comment of an author without a link ran as the owner of the earlier task. Such an author now gets one answer per issue in 24 hours, with the `bgagent jira invite-user <cloud-id> <account-id>` command for an admin to run.
+- **Scripts that call `bgagent`.** `bgagent policies` is removed. So are `--client-secret` and `--webhook-secret` of `bgagent linear setup`, `--client-secret` of `bgagent jira setup` and `--shared-secret` of `bgagent jira app-setup`: a command line that passes one ends with `error: unknown option` before the command reads or writes anything. The commands ask for these secrets at masked prompts, and with piped stdin each prompt reads the next line.
+- **Operator IAM for three commands**, where the operator's policy names single actions:
+  - `bgagent repo onboard` calls `dynamodb:UpdateItem` on the table of the `RepoTableName` output, where it called `dynamodb:PutItem`.
+  - `bgagent repo onboard` and `bgagent repo offboard` call STS `GetCallerIdentity` before they write. The call needs no permission, but the STS endpoint has to be reachable. `repo offboard` no longer calls `dynamodb:GetItem`.
+  - `bgagent admin delete-user` now also needs `cognito-idp:AdminDisableUser` on the user pool, `cloudformation:DescribeStacks` on the stack, `dynamodb:Query` on the `PlatformUserIndex` of the user-mapping tables and `dynamodb:UpdateItem` on those tables. It reads the stack's outputs also when the CLI is configured: for a stack that is not named `backgroundagent-dev`, pass `--stack-name`.
+- **Repositories with a GitHub token secret of their own** (`github_token_secret_arn`; `bgagent repo list --output json` shows which records hold one). The agent clones and pushes with the platform's token, so pre-flight now checks access with that token. A task fails pre-flight when the platform's token cannot see the repository or lacks the permission its workflow needs; the detail starts with `The platform's GitHub token, which the agent uses`. A repository on an AgentCore runtime of its own is still checked with its own token.
+- **Blueprints and context.** Synthesis now fails for a Blueprint whose `agent.maxTurns` is not an integer from 1 to 500, and for an entry of `operatorConsoleDevOrigins` that is not a loopback origin ([Optional operator console](#optional-operator-console)). A Blueprint that leaves `assets.cedarPolicyModules` out no longer detaches the record's policy modules: declare the list as `[]` for that ([Optional Agent Registry](#optional-agent-registry)).
+- **A checkout that changes or adds workflow files under `agent/workflows/`.** `agent_config.allowed_tools` is now the complete list of a session's built-in tools: a session has no built-in tool that the list does not name. A file with an empty list fails validation, and its tasks fail before the agent starts. Name every built-in tool the workflow uses; `agent/workflows/coding/new-task-v1.yaml` shows the list of a coding workflow. The tools of MCP servers are not limited by the list.
+- **Webhook callers that upload attachments.** `POST /v1/webhooks/tasks` answers `400 VALIDATION_ERROR` for an attachment without `data` and without `url`, where it answered 202 with upload instructions. Send the content inline or as an attachment of type `url`.
+- **Review the change set** with `mise //cdk:diff`, or in the change list that `bgagent setup` writes to `~/.bgagent/logs/<stack>/setup-changes.log`. This change deletes the function of the policy listing with its role, the Cedar layer with the output `CedarWasmLayerArn`, one Cognito authorizer for each of Slack, Linear and Jira that is deployed and, in some configurations that have the AgentCore backend and the Linear vault, one overflow policy of the runtime role. The API gets a new deployment. Of the IAM changes, three add access; the others remove or narrow a grant:
+  - Each link function gains `cognito-idp:AdminGetUser` on the user pool (see **Account links** below).
+  - The function of `POST /v1/webhooks/tasks` gains `s3:PutObject` and `s3:DeleteObject` on the objects under `attachments/` of the attachments bucket, where it stores an inline attachment.
+  - The stranded-orchestration sweep gains, where Jira is deployed, read access to the Jira workspace registry table, and `secretsmanager:GetSecretValue` and `secretsmanager:PutSecretValue` on the `bgagent-jira-oauth-*` secrets. With the Linear vault it also gains the grants that mint a workspace's token: `bedrock-agentcore:GetWorkloadAccessTokenForUserId` and `bedrock-agentcore:GetResourceOauth2Token`, and `secretsmanager:GetSecretValue` on the secrets of the vault's Linear providers.
+
+#### During the update
+
+- **Running tasks.** A task that is running keeps the agent image it started with, and its orchestration ends on the function version it started on. What this section says about the agent and about the stop of a cancelled task holds for tasks that start after the update.
+- **New AgentCore sessions.** The orchestrator now invokes AgentCore without a user id. Its role keeps `bedrock-agentcore:InvokeAgentRuntimeForUser`, which a session started by the earlier version of the function needs, so the role allows a session that either version starts while the stack updates. This follows from the synthesized template and has not been observed on a deployed stack.
+- **Webhook deliveries.** The dedup keys of the Linear and Jira receivers now start with the tenant, so the rows written before the deploy match nothing. A delivery that was received before the deploy and arrives again after it is dispatched once more while the receiver still admits it: within 60 seconds of its timestamp on Linear, one hour on Jira, eight hours for a Jira event without a timestamp. Task creation answers a repeated trigger that carries an idempotency key with the task it created the first time.
+- **Jira epics.** At its first run after the deploy, the stranded-orchestration sweep settles each Jira epic that ended in the last seven days and was never settled: it writes the epic's final panel. An older epic stays as it is.
+
+#### After the upgrade
+
+- **`GET /v1/repos/{repo_id}/policies` is a stub.** From this update on, without a further deploy, it answers 410 with the error code `ENDPOINT_REMOVED` and a message that says where the rules are, and 401 without a valid token. This follows from the synthesized template and has not been observed on a deployed stack. An older CLI prints that message for `bgagent policies`. The ids of the built-in rules are under [Rule ids](/sample-autonomous-cloud-coding-agents/using/approval-gates-cedar-hitl#rule-ids) in the user guide. A repository's own rules are named on the approval requests they raise (`bgagent pending`), and `bgagent repo show <owner/repo> --output json` prints their text.
+- **Account links.** `POST /v1/slack/link`, `/v1/linear/link` and `/v1/jira/link` redeem a code once: of several requests with one code, one links and the others get 404. A caller whose Cognito user is disabled or deleted gets `403 FORBIDDEN` (`Your account is not active.`), and the code is not used up. For this check each link function gains `cognito-idp:AdminGetUser` on the user pool and the variable `USER_POOL_ID`.
+- **Removing a user.** `bgagent admin delete-user` disables the Cognito user, ends the user's Slack, Linear and Jira links, then deletes the user. When the links cannot be ended, the user stays disabled and is not deleted: run the command again. `bgagent admin revoke-links <email-or-user-id>` ends the links alone. A link that was ended resolves no user.
+- **Registry.** `POST /v1/registry/records` answers 400 for a policy module that holds no `permit` or `forbid` statement or is larger than 65,536 bytes.
+- **Repository records.** `bgagent repo onboard` changes the settings its flags name and keeps every other setting of the record; `--unset <column>` removes one. `bgagent repo offboard` and the removal of a Blueprint remove the per-repo settings from the record, which stays, marked `removed`, until it expires: a repository that is onboarded or declared again starts from what that command or Blueprint names. The same holds for the record of a repository that a deploy takes from a Blueprint by giving the Blueprint another repository: it is marked `removed`, as before, and now loses its settings as well ([Blueprint construct](/sample-autonomous-cloud-coding-agents/architecture/repo-onboarding#blueprint-construct)).
+- **Records removed before the upgrade.** A record that was removed before the upgrade, or by the upgrade deploy itself, keeps its settings until it expires, and its repository gets them back when it is onboarded or declared again in that time. To clear such a record, run `bgagent repo offboard <owner/repo>` on it again with the CLI of this version; its 30 days start again. `bgagent repo list --status removed` lists these records. For a repository that is active again, `bgagent repo show <owner/repo>` shows what came back, and `bgagent repo onboard <owner/repo> --unset <column>` removes a setting (with `--allow-drop` for stored Cedar rules or policy modules).
+- **Stored limits.** When a task starts, the `max_turns` of its repository's record is held to the range 1 to 500 and the `max_budget_usd` to 0.01 to 100. A stored value that is no positive number counts as not set: a task that names no limit of its own then runs with the platform's default turn limit and without a budget cap. The orchestrator logs `clamped to safe range` or `is not a positive number` with the column's name.
+- **DNS firewall.** `cdk/cdk.json` holds `dnsFirewallEnforce` as `false`, so the rule for a name off the allowlist stays `ALERT`, and the stack output `DnsFirewallMode` shows the mode. The first deploy adds that output and, where Linear or Jira is deployed, the tracker hosts to the additional domain list; in the split topology both are an update of `${stackName}-network`. A checkout that keeps its own context in `cdk/cdk.json` can get a merge conflict in that file when it takes this version: keep its keys and the new one. See [DNS firewall mode](#dns-firewall-mode).
+- **Slack.** A mention or direct message with a file starts no task. The bot answers in the thread and names `bgagent submit --attachment`.
+- **Linear.** A deployment's preview is posted on the Linear issue of the task that opened the pull request; a pull request that no Linear task opened gets no comment on Linear. A workspace's OAuth token is renewed once less than 12 of its 24 hours remain, where it was the last 60 seconds, so a refresh token that Linear rejects is noticed up to 12 hours earlier.
+- **A cancelled task.** A cancel that writes only the task's status, as the Slack button does, now stops the AgentCore session or ECS task at the orchestrator's next poll, 30 seconds by default.
+- **Agent tools.** A session has the built-in tools that its workflow's `allowed_tools` names and no other. No shipped workflow names `ToolSearch`, `EnterWorktree`, `ExitWorktree`, `ListAgents` or `ReportFindings`, so no session has them any more.
+- **Agent environment.** A task without a repository runs without `GITHUB_TOKEN` and `GH_TOKEN`. The commands that the agent of a Linear or Jira task starts no longer find `LINEAR_API_TOKEN`, `JIRA_API_TOKEN` or the `JIRA_APP_ACTOR_*` variables in their environment.
+- **Approvals.** A task that pre-approves `rule:force_push_any` (`--pre-approve`, or `initial_approvals` of the API) is asked for approval before a forced push to main unless it also names `rule:force_push_main`.
+- **A repository's own Cedar rules.** A rule that Cedar cannot evaluate fails the task before its agent starts, with `Cedar probe failed` in the error. The check now covers more cases: it also evaluates a notebook edit, and it evaluates a rule on file writes or on commands where a rule on the tool itself denies first. A rule under which tasks started before can therefore fail them.
+- **Credentials in what a task writes.** The agent's secret screen now covers what the runner writes of a turn (the model's thinking and text and its tool inputs, in the events, the trajectory and the log lines), the approval preview (`tool_input_preview` of `GET /v1/pending`), the task's `error_message` and the delivered answer. A marker, `[REDACTED-<KIND>]` or `***`, stands in place of text that the screen takes for a credential.
+
 ### AgentCore unsupported Availability Zones
 
 **Affects:** Fresh deploys in accounts whose default Availability Zones don't line up with the zones AgentCore supports for the region.
@@ -622,6 +700,10 @@ Auto-pin selects two supported zones; an explicit override uses all the zones su
 aws ec2 describe-subnets --filters "Name=vpc-id,Values=<vpc-id>" \
   --query 'Subnets[].[SubnetId,AvailabilityZone,AvailabilityZoneId]' --output text
 ```
+
+### Teardown deletes the repository records
+
+Deleting the stack deletes its repository table, and with it the records that the Blueprints and `bgagent repo onboard` wrote. To keep a copy, run `bgagent repo list --output json` before the teardown. It prints every setting of each record, the text of its Cedar rules included, except the ARN of a repository's own GitHub token secret (`github_token_secret_arn`), which it masks, as `bgagent repo show` does: keep that ARN where the rule files are kept. A stack deployed afterwards starts with an empty table. Its Blueprints write what they declare again; what `bgagent repo onboard` set has to be set again from the copy. Because the table has point-in-time recovery enabled, DynamoDB keeps a [system backup](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/PointInTimeRecovery_Howitworks.html#howitworks-pitr-deleting-table) of it for 35 days after the deletion; restoring that backup creates a table that no stack uses.
 
 ### Teardown blocked by AgentCore network interfaces
 
@@ -681,19 +763,18 @@ Fastest, scriptable, no console access required. Replace `<vpc-id>` with the age
 
 #### Option B: Two-phase deploy (comment-out / re-add)
 
-1. In `cdk/src/stacks/agent.ts`, comment out the `DnsFirewall` construct instantiation (~line 197):
+1. In `cdk/src/stacks/agent.ts`, comment out the `DnsFirewall` construct instantiation:
    ```typescript
    // new DnsFirewall(this, 'DnsFirewall', {
    //   vpc: agentVpc.vpc,
    //   additionalAllowedDomains: additionalDomains,
-   //   observationMode: true,
    // });
    ```
 2. Deploy: `mise //cdk:deploy` — this deletes the query log config, association, firewall rules, and related resources
 3. Uncomment the `DnsFirewall` block
 4. Deploy again: `mise //cdk:deploy` — resources are recreated cleanly without tags
 
-Option B is more disruptive (two deploys, brief DNS logging gap) but requires no AWS API access beyond `cdk deploy`.
+Option B is more disruptive (two deploys, a brief gap in DNS logging and, with `dnsFirewallEnforce=true`, in blocking) but requires no AWS API access beyond `cdk deploy`.
 
 #### Option C: Manual disassociation via AWS Console
 

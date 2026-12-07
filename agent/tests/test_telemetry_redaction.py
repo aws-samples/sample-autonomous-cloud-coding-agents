@@ -13,7 +13,7 @@ The new implementation routes ``error`` values through
 
 from __future__ import annotations
 
-from telemetry import _metrics_payload_for_logging
+from telemetry import _metrics_payload_for_logging, print_metrics
 
 
 class TestErrorScanning:
@@ -80,3 +80,43 @@ class TestNonErrorFieldsUntouched:
         # type so downstream log queries can still filter on them.
         out = _metrics_payload_for_logging({"error": 127})
         assert out["error"] == 127
+
+
+class TestAnswerLeftOut:
+    ANSWER = "It is in src/login.py"
+
+    def test_answer_text_is_not_part_of_the_payload(self) -> None:
+        out = _metrics_payload_for_logging(
+            {"status": "success", "code_changed": False, "answer_text": self.ANSWER}
+        )
+        assert out == {"status": "success", "code_changed": False}
+
+    def test_event_is_sent_and_printed_without_the_answer(self, monkeypatch, capsys) -> None:
+        sent: list[tuple[str, str, str]] = []
+        monkeypatch.setenv("LOG_GROUP_NAME", "/made-up/group")
+        monkeypatch.setattr("telemetry.put_log_event", lambda *args: sent.append(args))
+        print_metrics({"task_id": "t-1", "status": "success", "answer_text": self.ANSWER})
+        event = '{"event": "METRICS_REPORT", "task_id": "t-1", "status": "success"}'
+        assert sent == [("/made-up/group", "metrics/t-1", event)]
+        assert capsys.readouterr().out.splitlines()[0] == event
+
+
+class TestValueOfACredentialTheProcessHolds:
+    # No pattern knows the form of this value: the process holds it, as it holds
+    # the token of the task's issue tracker.
+    HELD = "made-up-value-0123456789"
+
+    def test_replaced_in_the_error_and_in_every_other_string(self, monkeypatch) -> None:
+        monkeypatch.setenv("LINEAR_API_TOKEN", self.HELD)
+        out = _metrics_payload_for_logging(
+            {
+                "error": f"the tracker answered 401 to {self.HELD}",
+                "pr_url": f"https://example.test/o/r/pull/7#{self.HELD}",
+                "tags": ["a", self.HELD],
+            }
+        )
+        assert out == {
+            "error": "the tracker answered 401 to ***",
+            "pr_url": "https://example.test/o/r/pull/7#***",
+            "tags": "['a', '***']",
+        }

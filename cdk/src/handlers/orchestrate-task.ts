@@ -338,12 +338,11 @@ const durableHandler: DurableExecutionHandler<OrchestrateTaskEvent, void> = asyn
       // even a surprise (a non-microvm strategy, a synchronous throw) cannot
       // replace the ORIGINAL failure — which is the one the user needs to see.
       //
-      // Scoped to `lambda-microvm` deliberately. ECS and AgentCore have the same
-      // structural window, but generalising here would issue `StopTask` /
-      // `StopRuntimeSession` calls the ORCHESTRATOR role may not be granted (those
-      // grants live on the cancel Lambda), turning a clean failure into a clean
-      // failure plus a misleading AccessDenied. Widening it is a follow-up that
-      // needs the IAM change reviewed alongside.
+      // Only a MicroVM is reaped here. ECS and AgentCore have the same structural
+      // window. The role would allow a stop there too: it holds `ecs:StopTask` and
+      // `bedrock-agentcore:StopRuntimeSession` for the backends it starts, and the
+      // finalize step stops the session of a cancelled task with them. Reaping here
+      // on every start failure is a separate change.
       if (startedHandle?.strategyType === 'lambda-microvm' && strategy) {
         try {
           log.warn('Session start failed after the MicroVM was created — terminating the orphan', {
@@ -574,6 +573,18 @@ const durableHandler: DurableExecutionHandler<OrchestrateTaskEvent, void> = asyn
           strategy: microvmStrategy,
           emitEvent: (type, metadata, options) => emitTaskEvent(taskId, type, metadata, correlation, options),
         });
+      } else if (finalPollState.lastStatus === TaskStatus.CANCELLED) {
+        // The cancel may have written the status alone. A session that it
+        // stopped as well is gone, which stopSession accepts. The time limit
+        // keeps an unanswered request from ending the invocation mid-step.
+        const stopTimeoutMs = 25_000;
+        try {
+          await resolveComputeStrategy(blueprintConfig).stopSession(sessionHandle, { abortSignal: AbortSignal.timeout(stopTimeoutMs) });
+        } catch (err) {
+          log.warn('Could not stop the session of the cancelled task', {
+            session_id: sessionHandle.sessionId, error: String(err),
+          });
+        }
       }
     }
     if (!finalized) return;

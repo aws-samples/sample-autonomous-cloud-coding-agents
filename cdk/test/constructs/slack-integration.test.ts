@@ -45,8 +45,14 @@ describe('SlackIntegration construct', () => {
     new SlackIntegration(stack, 'SlackIntegration', {
       api,
       userPool,
+      linkAuthorizer: new apigw.CognitoUserPoolsAuthorizer(stack, 'TestAuthorizer', { cognitoUserPools: [userPool] }),
       taskTable,
       taskEventsTable,
+      // The repo and budget tables are outside the stack.
+      repoTable: dynamodb.Table.fromTableName(stack, 'RepoTable', 'Repos'),
+      budgetTable: dynamodb.Table.fromTableName(stack, 'BudgetTable', 'Budgets'),
+      guardrailId: 'gr-abc123',
+      guardrailVersion: '1',
     });
 
     template = Template.fromStack(stack);
@@ -55,6 +61,19 @@ describe('SlackIntegration construct', () => {
   test('creates three Slack DynamoDB tables (installation + user mapping + channel mapping)', () => {
     // TaskTable + TaskEventsTable + SlackInstallation + SlackUserMapping + SlackChannelMapping = 5
     template.resourceCountIs('AWS::DynamoDB::Table', 5);
+  });
+
+  // The logical IDs of a deployed stack: under another ID or key the table is replaced and its rows are lost.
+  test.each<[string, string, string | undefined, string[]]>([
+    ['SlackIntegrationInstallationTableFEA78EC1', 'team_id', 'ttl', []],
+    ['SlackIntegrationUserMappingTable72394219', 'slack_identity', 'ttl', ['PlatformUserIndex']],
+    ['SlackIntegrationChannelMappingTable498891AF', 'channel_id', undefined, []],
+  ])('table %s: partition key %s, TTL attribute %s, indexes %j, DeletionPolicy Delete', (logicalId, partitionKey, ttlAttribute, indexNames) => {
+    const table = template.toJSON().Resources[logicalId];
+    expect(table).toMatchObject({ Type: 'AWS::DynamoDB::Table', DeletionPolicy: 'Delete' });
+    expect(table.Properties.KeySchema).toEqual([{ AttributeName: partitionKey, KeyType: 'HASH' }]);
+    expect(table.Properties.TimeToLiveSpecification?.AttributeName).toBe(ttlAttribute);
+    expect((table.Properties.GlobalSecondaryIndexes ?? []).map((index: { IndexName: string }) => index.IndexName)).toEqual(indexNames);
   });
 
   test('command processor receives the channel-mapping table env var', () => {
@@ -90,6 +109,34 @@ describe('SlackIntegration construct', () => {
     template.hasResourceProperties('AWS::ApiGateway::Resource', {
       PathPart: 'interactions',
     });
+  });
+
+  test('POST on link is behind the authorizer handed to the construct, the only one in the stack', () => {
+    const authorizers = Object.keys(template.findResources('AWS::ApiGateway::Authorizer'));
+    expect(authorizers).toEqual([expect.stringMatching(/^TestAuthorizer/)]);
+    const resources = Object.keys(template.findResources('AWS::ApiGateway::Resource', { Properties: { PathPart: 'link' } }));
+    expect(resources).toHaveLength(1);
+    template.hasResourceProperties('AWS::ApiGateway::Method', {
+      HttpMethod: 'POST',
+      ResourceId: { Ref: resources[0] },
+      AuthorizationType: 'COGNITO_USER_POOLS',
+      AuthorizerId: { Ref: authorizers[0] },
+    });
+  });
+
+  test('the link function gets the id of the user pool and may read a user of that pool, its only Cognito action', () => {
+    const ofLinkFn = (type: string) => Object.entries(template.findResources(type))
+      .filter(([logicalId]) => logicalId.startsWith('SlackIntegrationSlackLinkFn')).map(([, resource]) => resource);
+    const functions = ofLinkFn('AWS::Lambda::Function');
+    expect(functions).toHaveLength(1);
+    expect(functions[0].Properties.Environment.Variables.USER_POOL_ID).toEqual({ Ref: expect.stringMatching(/^TestUserPool/) });
+    const statements = ofLinkFn('AWS::IAM::Policy')
+      .flatMap((policy) => policy.Properties.PolicyDocument.Statement as Array<{ Action: string | string[] }>);
+    expect(statements.filter((statement) => [statement.Action].flat().some((action) => action.startsWith('cognito-idp:')))).toEqual([{
+      Action: 'cognito-idp:AdminGetUser',
+      Effect: 'Allow',
+      Resource: { 'Fn::GetAtt': [expect.stringMatching(/^TestUserPool/), 'Arn'] },
+    }]);
   });
 
   test('slash command handler has 3-second timeout', () => {

@@ -57,9 +57,10 @@ describe('AgentCoreComputeStrategy', () => {
       const acHandle = handle as Extract<typeof handle, { strategyType: 'agentcore' }>;
       expect(acHandle.runtimeArn).toBe(defaultRuntimeArn);
       expect(mockSend).toHaveBeenCalledTimes(1);
-      // runtimeUserId triggers AgentCore Identity workload-token injection.
+      // The invoke names no user: the agent reads no workload access token from
+      // the runtime and mints its own where it needs one.
       const invokeInput = mockSend.mock.calls[0][0].input;
-      expect(invokeInput.runtimeUserId).toBe('cognito-user-1');
+      expect(invokeInput).not.toHaveProperty('runtimeUserId');
     });
 
     test('uses runtime_arn from blueprintConfig (single source of truth)', async () => {

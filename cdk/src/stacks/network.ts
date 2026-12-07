@@ -37,7 +37,7 @@ export interface NetworkStackProps extends StackProps {
   readonly applicationStackName: string;
   /** Account-specific names selected by the shared AgentCore AZ policy. */
   readonly agentCoreAvailabilityZones?: string[];
-  /** Plain Blueprint configuration, resolved before constructing either stack. */
+  /** Blueprint domains and tracker hosts as plain strings, resolved before constructing either stack. */
   readonly additionalAllowedDomains?: string[];
 }
 
@@ -60,7 +60,6 @@ export class NetworkStack extends Stack implements AgentNetwork {
     new DnsFirewall(this, 'DnsFirewall', {
       vpc: this.vpc,
       additionalAllowedDomains: props.additionalAllowedDomains,
-      observationMode: true,
     });
 
     // Export the complete interface even when a backend does not use every

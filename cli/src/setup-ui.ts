@@ -58,7 +58,7 @@ const COMPONENTS: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['Task data & storage', [
     'TaskTable', 'TaskEventsTable', 'TaskNudgesTable', 'TaskApprovalsTableV2', 'UserConcurrencyTable', 'BudgetTable',
     'WebhookTable', 'ApiKeyTable', 'RepoTable', 'OrchestrationTable', 'TraceArtifactsBucket', 'AttachmentsBucket',
-    'GitHubTokenSecret', 'CedarWasmLayer',
+    'GitHubTokenSecret',
   ]],
   ['Orchestration', [
     'TaskOrchestrator', 'ConcurrencyMaintenance', 'OrchestrationReconciler', 'StrandedOrchestrationReconciler',
