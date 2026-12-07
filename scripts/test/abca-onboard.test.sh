@@ -128,11 +128,38 @@ repo="$TMP/fp-repo"; mkdir -p "$repo"
 fp0="$(cd "$repo" && code_fingerprint)"
 printf '{}' >"$repo/abca.deployment.json"; printf '{}' >"$repo/abca.deployment.backgroundagent-dev-x.json"
 expect_eq "deployment profiles are not part of the fingerprint" "$(cd "$repo" && code_fingerprint)" "$fp0"
-expect_eq "deployment profiles don't block a pull" "$(git -C "$repo" status --porcelain -- . ':(exclude)cdk/cdk.json' ':(exclude)abca.deployment*.json')" ""
+expect_fail "deployment profiles don't block a pull" has_local_changes "$repo"
+printf 'x' >"$repo/other-change"; expect_ok "another untracked file blocks a pull" has_local_changes "$repo"; rm -f "$repo/other-change"
 ln -s "$repo/missing" "$repo/dangling"
-expect_ok "a dangling symlink doesn't stop the fingerprint" eval '(set -e -o pipefail; cd "$repo" && [ -n "$(code_fingerprint)" ])'
+# In a fresh shell with -e and pipefail as the script runs: an `if` or `[ -n "$(…)" ]` would hide the failure.
+# `set --` first: arguments would reach the sourced script's parser.
+out="$(bash -c 'f="$1" d="$2"; set --; source "$f"; set -eo pipefail; cd "$d"; fp="$(code_fingerprint)"; echo "ok:$fp"' _ "$SCRIPT" "$repo" 2>&1)"
+case "$out" in ok:?*) pass ;; *) failt "a dangling symlink stops the fingerprint: $out" ;; esac
 printf 'x' >"$repo/new-file"
 expect_fail "an untracked file changes the fingerprint" test "$(cd "$repo" && code_fingerprint)" = "$fp0"
+
+# --- --yes takes the safe default for confirm_no ---
+AUTO_YES=1; expect_fail "confirm_no under --yes is no" eval 'confirm_no "Install x?" >/dev/null </dev/null'; AUTO_YES=0
+
+# --- fail closed when the stack can't be read ---
+stack_output() { [ "${STUB_OUT_RC:-0}" = 0 ] || return 1; printf '%s' "${STUB_OUT:-}"; }
+STUB_OUT_RC=1
+expect_fail "API check stops when ApiUrl can't be read" eval '(verify_api_gate >/dev/null 2>&1)'
+STUB_OUT_RC=0
+# --- teardown: names outside the bootstrap scope need ABCA's outputs ---
+STACK_NAME=old-name
+STUB_OUT=""; expect_fail "a stack without ABCA outputs is not deleted" eval 'not_abca_stack_problem CREATE_COMPLETE >/dev/null'
+STUB_OUT="x"; expect_ok "a stack with ABCA outputs can be deleted" eval 'not_abca_stack_problem CREATE_COMPLETE >/dev/null'
+STUB_OUT=""; expect_ok "a failed first create (no outputs) can be deleted" eval 'not_abca_stack_problem ROLLBACK_COMPLETE >/dev/null'
+STUB_OUT_RC=1; expect_fail "unreadable outputs stop the teardown" eval 'not_abca_stack_problem UPDATE_COMPLETE >/dev/null'; STUB_OUT_RC=0
+STACK_NAME=backgroundagent-dev-x; expect_ok "names in the bootstrap scope skip the check" eval 'not_abca_stack_problem CREATE_COMPLETE >/dev/null'
+STACK_NAME=backgroundagent-dev
+# --- token check: an AWS error is "can't tell" (2), not "no token" (1) ---
+STUB_OUT=arn:secret
+aws() { printf 'An error occurred (AccessDeniedException)'; return 255; }
+github_token_stored >/dev/null 2>&1; expect_eq "Secrets Manager error is can't-tell" "$?" 2
+STUB_OUT_RC=1; github_token_stored >/dev/null 2>&1; expect_eq "unreadable ARN is can't-tell" "$?" 2; STUB_OUT_RC=0
+unset -f aws stack_output; unset STUB_OUT STUB_OUT_RC
 
 # --- bgagent setup arguments: never --yes or --accept-data-loss; console context only with the console ---
 DIR=/x/abca REGION=us-west-2 STACK_NAME=backgroundagent-dev-t AUTO_YES=1

@@ -393,7 +393,7 @@ ensure_tool() {  # ensure_tool command brew-formula [--cask]
   if confirm_no "Install $formula with Homebrew?"; then  # --yes installs nothing new
     run brew install $cask "$formula"
   else
-    die "$cmd is required"
+    die "$cmd is required: install it (brew install $cask $formula) and re-run$([ "$AUTO_YES" = 1 ] && printf ' (--yes never installs software)')"
   fi
 }
 
@@ -527,6 +527,10 @@ check_deps() {
 }
 
 # ---------- 2. checkout and install ----------
+has_local_changes() {  # has_local_changes DIR → 0 if DIR has changes other than the two files this flow writes
+  [ -n "$(git -C "$1" status --porcelain -- . ':(exclude)cdk/cdk.json' ':(exclude)abca.deployment*.json')" ]
+}
+
 checkout() {
   step "Checkout"
   # rev-parse, not `-d .git`: in a git worktree .git is a file, not a directory.
@@ -537,7 +541,7 @@ checkout() {
     # cdk/cdk.json carries this script's own blueprintRepo setting; it alone does not block a pull.
     # --autostash sets it aside for the pull and re-applies it, even when upstream changed cdk.json.
     # The deployment profile bgagent setup writes (abca.deployment*.json, untracked) doesn't either.
-    if [ -n "$(git -C "$DIR" status --porcelain -- . ':(exclude)cdk/cdk.json' ':(exclude)abca.deployment*.json')" ]; then
+    if has_local_changes "$DIR"; then
       warn "checkout has local changes; not pulling updates"
     elif ! git -C "$DIR" rev-parse --abbrev-ref '@{upstream}' >/dev/null 2>&1; then
       ok "branch has no upstream to pull from; deploying it as it is"
@@ -894,7 +898,7 @@ deploy() {
   step "Deploy"
   confirm_deploy_source
   ensure_aws_session
-  local status; status="$(known_stack_status)"
+  local status console_status=NONE; status="$(known_stack_status)"
   case "$status" in
     ROLLBACK_COMPLETE)  die "stack $STACK_NAME is ROLLBACK_COMPLETE and cannot be updated. Run $(teardown_cmd), then retry." ;;
     *_FAILED)           die "stack $STACK_NAME is $status and needs attention in the CloudFormation console before it can be deployed again (see docs/guides/DEPLOYMENT_GUIDE.md)." ;;
@@ -902,7 +906,7 @@ deploy() {
     *IN_PROGRESS*)      die "stack $STACK_NAME is $status. Wait for it to finish, then re-run." ;;
   esac
   if [ "$CONSOLE" = 1 ]; then
-    local console_status; console_status="$(known_stack_status "$CONSOLE_STACK")"
+    console_status="$(known_stack_status "$CONSOLE_STACK")"
     case "$console_status" in
       ROLLBACK_COMPLETE) die "$CONSOLE_STACK is ROLLBACK_COMPLETE and cannot be updated. Run $(teardown_cmd), then retry." ;;
       *_FAILED)          die "$CONSOLE_STACK is $console_status and needs attention in the CloudFormation console before it can be deployed again." ;;
@@ -949,24 +953,26 @@ deploy() {
   local rc=0
   TMPDIR="$scratch" bgagent "${SETUP_ARGS[@]}" || rc=$?
   rmdir "$scratch" 2>/dev/null || true
-  # 130: you answered no to one of setup's questions (or pressed Ctrl-C); setup deployed nothing.
+  # 130: you answered no to one of setup's questions, which it asks before it deploys anything.
   [ "$rc" != 130 ] || die "deploy cancelled in bgagent setup; nothing was deployed. Re-run when you are ready."
-  [ "$rc" = 0 ] || deploy_failure_message
-  rmdir "$scratch" 2>/dev/null || true
+  [ "$rc" = 0 ] || deploy_failure_message "$console_status"
   CLI_POINTED=1
   SAVED_DEPLOY_DIR="$DIR"; SAVED_ACCOUNT_ID="$ACCOUNT_ID"; SAVED_TARGET="$(deploy_target)"; save_settings
   ok "stack $STACK_NAME deployed$([ "$CONSOLE" = 1 ] && printf ' (+ %s)' "$CONSOLE_STACK")"
 }
 
 # bgagent setup has already printed why it stopped; say what state the stacks are in now.
-deploy_failure_message() {
+deploy_failure_message() {  # deploy_failure_message CONSOLE_STATUS_BEFORE
   local after logs="${BGAGENT_CONFIG_DIR:-$HOME/.bgagent}/logs/$STACK_NAME"
   if [ "$CONSOLE" = 1 ]; then
     local console_after; console_after="$(stack_status "$CONSOLE_STACK")"
-    case "$console_after" in
-      *ROLLBACK_FAILED|*_FAILED) warn "the console stack $CONSOLE_STACK is $console_after; inspect it in the CloudFormation console" ;;
-      *ROLLBACK*) warn "the console stack $CONSOLE_STACK is $console_after (its deploy failed and was rolled back)" ;;
-    esac
+    # Only a change in this run: a rollback left by an earlier run is not this deploy's.
+    if [ "$console_after" != "${1:-}" ]; then
+      case "$console_after" in
+        *_FAILED)   warn "the console stack $CONSOLE_STACK is $console_after; inspect it in the CloudFormation console" ;;
+        *ROLLBACK*) warn "the console stack $CONSOLE_STACK is $console_after (its deploy failed and was rolled back)" ;;
+      esac
+    fi
   fi
   after="$(stack_status)"
   case "$after" in
@@ -1020,7 +1026,10 @@ configure_cli() {
   # Every bgagent command below needs the API URL, Cognito pool/client and Region; read them from the stack.
   local current here
   current="$(cli_api_url)"
-  here="$(stack_output ApiUrl)" || { fail "could not read the stack's ApiUrl (see above)"; return 1; }
+  here="$(stack_output ApiUrl)" || {
+    fail "could not read the stack's ApiUrl (see above)"
+    todo "Point the CLI at this stack:  cd $DIR/cli && node lib/bin/bgagent.js configure --region $REGION --stack-name $STACK_NAME"
+    return 1; }
   if [ -n "$current" ] && [ "${current%/}" != "${here%/}" ]; then
     warn "the bgagent CLI on this Mac points at another deployment: $current"
     warn "re-pointing it signs the CLI out of that one (its login belongs to another user pool)"
@@ -1031,18 +1040,18 @@ configure_cli() {
   CLI_POINTED=1
 }
 
-# 0 when a real token was stored earlier. CDK seeds the secret with a generated placeholder, and
-# `bgagent github set-token` adds a version on top, so a second version means a token is there.
+# 0 when a real token was stored earlier (and you keep it), 1 when none is (or you want a new one),
+# 2 when it can't be told. CDK seeds the secret with a generated placeholder, and `bgagent github
+# set-token` adds a version on top, so a second version means a token is there.
 # Looks at version metadata only; never reads the secret value.
 github_token_stored() {
   local arn versions changed
-  arn="$(stack_output GitHubTokenSecretArn 2>/dev/null || true)"
-  [ -n "$arn" ] && [ "$arn" != "None" ] || return 1
+  arn="$(stack_output GitHubTokenSecretArn)" || { warn "could not read the stack's GitHubTokenSecretArn (see above)"; return 2; }
+  [ -n "$arn" ] && [ "$arn" != "None" ] || { warn "the stack has no GitHubTokenSecretArn output"; return 2; }
   if ! versions="$(aws secretsmanager list-secret-version-ids --secret-id "$arn" --region "$REGION" \
       --query 'length(Versions)' --output text 2>&1)"; then
     warn "could not check whether a GitHub token is already stored: $(printf '%s' "$versions" | tail -n 1)"
-    warn "if you stored one before, answering n below keeps it"
-    return 1
+    return 2
   fi
   [ "${versions:-0}" -gt 1 ] 2>/dev/null || return 1
   changed="$(aws secretsmanager describe-secret --secret-id "$arn" --region "$REGION" \
@@ -1052,7 +1061,16 @@ github_token_stored() {
 
 set_github_token() {
   step "GitHub token → AWS Secrets Manager"
-  if github_token_stored; then ok "kept the stored GitHub token"; return 0; fi
+  local stored=0; github_token_stored || stored=$?
+  case "$stored" in
+    0) ok "kept the stored GitHub token"; return 0 ;;
+    2) # Never answered by --yes: storing replaces a token that may be fine.
+       if confirm_warning "A GitHub token may already be stored. Skip this step and keep whatever is there?"; then
+         todo "Check the GitHub token is stored (store it only if it is missing):  cd $DIR/cli && node lib/bin/bgagent.js github set-token --region $REGION --stack-name $STACK_NAME"
+         warn "skipped; the smoke test below shows whether the token works"
+         return 0
+       fi ;;
+  esac
   printf '  The agent needs a token to clone %s, push a branch and open pull requests.\n' "$TARGET_REPO"
   printf '  It is stored in AWS Secrets Manager; this script never sees or logs it.\n'
   action "create a GitHub token for the agent" \
@@ -1071,7 +1089,7 @@ set_github_token() {
 
 user_status() {  # user_status EMAIL → the Cognito UserStatus, or NONE; fails (with the reason) if it can't tell
   local pool out
-  pool="$(stack_output UserPoolId 2>/dev/null || true)"
+  pool="$(stack_output UserPoolId)" || { printf '  could not read the UserPoolId output of %s (see above)\n' "$STACK_NAME" >&2; return 1; }
   [ -n "$pool" ] && [ "$pool" != None ] || { printf '  no UserPoolId output on %s\n' "$STACK_NAME" >&2; return 1; }
   if out="$(aws cognito-idp admin-get-user --user-pool-id "$pool" --username "$1" --region "$REGION" \
       --query UserStatus --output text 2>&1)"; then printf '%s' "$out"
@@ -1202,7 +1220,7 @@ smoke_test() {
   fi
   fail "the smoke test did not open a pull request$([ "$rc" = 0 ] || printf ' (bgagent exited %s)' "$rc"). Task details:"
   printf '%s\n' "$out" | sed 's/^/    /'
-  todo "Find out why the smoke task failed:  cd $DIR/cli && node lib/bin/bgagent.js list   (then: bgagent status <task-id>)"
+  todo "Find out why the smoke task failed:  cd $DIR/cli && node lib/bin/bgagent.js list   (then: node lib/bin/bgagent.js status <task-id>)"
   return 1
 }
 
@@ -1241,6 +1259,22 @@ EOF
 }
 
 # ---------- teardown ----------
+# Teardown also accepts names outside the bootstrap's backgroundagent-dev* scope, so older
+# deployments can be removed. Delete such a stack only when it carries ABCA's outputs: a typo
+# must not destroy an unrelated stack. A stack whose first create failed has no outputs, and the
+# typed stack name is still required, so those are allowed.
+not_abca_stack_problem() {  # not_abca_stack_problem STATUS → fails, printing why, if STACK_NAME must not be deleted
+  case "$STACK_NAME" in backgroundagent-dev|backgroundagent-dev-*) return 0 ;; esac
+  case "$1" in NONE|ROLLBACK_COMPLETE|DELETE_FAILED|*ROLLBACK_FAILED) return 0 ;; esac
+  local pool api
+  pool="$(stack_output UserPoolId)" && api="$(stack_output ApiUrl)" \
+    || { printf 'could not read the outputs of %s (see above); nothing was deleted' "$STACK_NAME"; return 1; }
+  if [ -z "$pool" ] || [ "$pool" = None ] || [ -z "$api" ] || [ "$api" = None ]; then
+    printf '%s has no UserPoolId and ApiUrl outputs, so it does not look like an ABCA stack; nothing was deleted' "$STACK_NAME"
+    return 1
+  fi
+}
+
 teardown() {
   check_platform
   export PATH="$HOME/.local/share/mise/shims:$PATH"
@@ -1256,20 +1290,7 @@ teardown() {
     warn "deployed under another name? Run the teardown again with --stack-name NAME"
     exit 0
   fi
-  # Teardown also accepts names outside the bootstrap's backgroundagent-dev* scope, so older
-  # deployments can be removed. Delete such a stack only when it carries ABCA's outputs: a typo
-  # must not destroy an unrelated stack.
-  case "$STACK_NAME" in
-    backgroundagent-dev|backgroundagent-dev-*) ;;
-    *)
-      if [ "$status" != NONE ]; then
-        local pool api
-        pool="$(stack_output UserPoolId)" && api="$(stack_output ApiUrl)" \
-          || die "could not read the outputs of $STACK_NAME (see above); nothing was deleted"
-        { [ -n "$pool" ] && [ "$pool" != None ] && [ -n "$api" ] && [ "$api" != None ]; } \
-          || die "$STACK_NAME has no UserPoolId and ApiUrl outputs, so it does not look like an ABCA stack; nothing was deleted"
-      fi ;;
-  esac
+  local problem; problem="$(not_abca_stack_problem "$status")" || die "$problem"
   cat <<EOF
 
   ${B}${R}TEARDOWN${N} — stack ${B}$STACK_NAME${N} (status $status) in ${B}$ACCOUNT_ID${N} / $REGION
