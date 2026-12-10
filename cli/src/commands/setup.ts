@@ -916,11 +916,15 @@ export async function runSetup(opts: SetupOptions, deps: SetupDeps): Promise<voi
 }
 
 /**
- * The command an operator types to run this CLI again: `bgagent` for an installed binary,
- * otherwise `node <script>` relative to the working directory (absolute when it is outside it).
- * The Quick Start runs `node lib/bin/bgagent.js` from `cli/`, where a bare `bgagent` is not found.
+ * The command an operator types to run this CLI again: `bgagent` for an installed binary or
+ * the `bgagent` command `mise run bgagent:install` writes (it sets `BGAGENT_INVOKED_AS=bgagent`,
+ * since it runs `node <checkout>/cli/lib/bin/bgagent.js`), otherwise `node <script>` relative to
+ * the working directory (absolute when it is outside it): `node lib/bin/bgagent.js` from `cli/`.
+ * Only the value `bgagent` is honoured: any other, inherited from wherever, would otherwise
+ * become the command prefix of the next steps setup prints.
  */
-export function cliInvocation(script: string | undefined, cwd: string): string {
+export function cliInvocation(script: string | undefined, cwd: string, invokedAs: string | undefined): string {
+  if (invokedAs === 'bgagent') return 'bgagent';
   if (!script || path.basename(script) === 'bgagent') return 'bgagent';
   const relative = path.relative(cwd, script);
   return `node ${relative && !relative.startsWith('..') && !path.isAbsolute(relative) ? relative : script}`;
@@ -934,7 +938,7 @@ function defaultDeps(): SetupDeps {
   return {
     cwd: process.cwd(),
     interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
-    cliCommand: cliInvocation(process.argv[1], process.cwd()),
+    cliCommand: cliInvocation(process.argv[1], process.cwd(), process.env.BGAGENT_INVOKED_AS),
     screen: { tty: Boolean(process.stdout.isTTY), write: text => { process.stdout.write(text); } },
     describeStack: async (region, stackName) => {
       const cf = makeClient(CloudFormationClient, { region });
