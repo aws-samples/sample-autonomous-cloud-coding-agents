@@ -181,7 +181,7 @@ fi
 # ---------------------------------------------------------------------------
 echo "Building Docker image..."
 # The build context is the repository root: the Dockerfile copies agent/... and contracts/.
-docker build --build-arg CACHE_BUST="$(date +%s)" -f "$SCRIPT_DIR/Dockerfile" -t bgagent-local "$SCRIPT_DIR/.."
+docker build --build-arg APT_REFRESH="$(date -u +%F)" --build-arg CACHE_BUST="$(date +%s)" -f "$SCRIPT_DIR/Dockerfile" -t bgagent-local "$SCRIPT_DIR/.."
 
 # Print image size
 IMAGE_SIZE=$(docker image inspect bgagent-local --format='{{.Size}}')

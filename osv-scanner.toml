@@ -6,3 +6,28 @@
 id = "GHSA-fc5q-39xc-vjpf"
 effectiveUntil = 2026-12-16
 reason = "picomatch regular-expression denial of service on a crafted glob pattern (every release through 4.0.7; reviewed by GitHub on 2026-11-17, and on 2026-11-18 no fixed release exists). Both locked copies, 2.3.2 and 4.0.7, belong to build and test tooling only (jest, vitest, vite, astro, knip, the ESLint stylistic plugin) and are never deployed. They match only patterns from this repository's own configuration, never a pattern from a request."
+
+# css-what, three advisories published on 2026-12-10 (fixed in 8.1.0). The two
+# locked copies, 6.2.2 and 7.0.0, are reached only from the docs package: astro
+# (through svgo and css-select) and markdown-link-check (through cheerio). They
+# parse selectors written in those tools and in this repository's own pages, never
+# a selector from a request, and nothing of them is deployed. On 2026-12-10 no
+# release of cheerio-select (2.1.0, css-what ^6.1.0) or svgo (4.1.0, css-what
+# ^7.0.0) takes 8.x, and 8.x is ESM-only while css-select 5 loads it with
+# `require`. Remove the three entries when they do, or when a `resolutions` pin to
+# 8.1.0 has been shown to build the docs and pass the link check.
+
+[[IgnoredVulns]]
+id = "GHSA-2xp8-p559-r942"
+effectiveUntil = 2026-12-16
+reason = "css-what: a selector nested thousands of levels deep overflows the parser's call stack (fixed in 8.1.0). The locked copies 6.2.2 and 7.0.0 belong to the docs build and link check only (astro through svgo and css-select, markdown-link-check through cheerio), parse no selector from a request and are never deployed. On 2026-12-10 no release of cheerio-select or svgo takes css-what 8.x."
+
+[[IgnoredVulns]]
+id = "GHSA-4x64-245j-54h4"
+effectiveUntil = 2026-12-16
+reason = "css-what: raw rule delimiters in a parsed selector are written back unescaped, so a consumer that puts an untrusted selector into a stylesheet can be made to change other rules (fixed in 8.1.0). The locked copies 6.2.2 and 7.0.0 belong to the docs build and link check only, where every selector comes from this repository or the tools themselves; never deployed. On 2026-12-10 no release of cheerio-select or svgo takes css-what 8.x."
+
+[[IgnoredVulns]]
+id = "GHSA-9j36-46c5-8qff"
+effectiveUntil = 2026-12-16
+reason = "css-what: writing out a deeply nested selector tree exhausts the call stack (fixed in 8.1.0). The locked copies 6.2.2 and 7.0.0 belong to the docs build and link check only, parse no selector from a request and are never deployed. On 2026-12-10 no release of cheerio-select or svgo takes css-what 8.x."
