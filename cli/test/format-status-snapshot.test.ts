@@ -101,6 +101,13 @@ describe('formatStatusSnapshot', () => {
     expect(rendered).toContain('  Queue:         position 2 (est. wait ~10m)');
   });
 
+  test('a completed task that changed nothing says why', () => {
+    const reason = 'No change made: Write `docs/x.env` was denied (not needed).';
+    const task = buildTask({ status: 'COMPLETED', pr_url: null, no_change_reason: reason });
+    expect(formatStatusSnapshot(task, [], NOW)).toContain(`  Result:        ${reason}`);
+    expect(formatStatusSnapshot(buildTask({ status: 'COMPLETED' }), [], NOW)).not.toContain('Result:');
+  });
+
   test('QUEUED task with null position omits the queue line (GSI fail-open)', () => {
     const task = buildTask({ status: 'QUEUED', started_at: null, queue_position: null });
     const rendered = formatStatusSnapshot(task, [], NOW);

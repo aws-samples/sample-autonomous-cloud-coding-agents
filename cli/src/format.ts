@@ -276,6 +276,10 @@ export function formatStatusSnapshot(
   if (reasonLine !== null) {
     lines.push(`  Reason:        ${reasonLine}`);
   }
+  // A completed task that changed nothing on purpose: why, as ``formatTaskDetail`` shows it.
+  if (task.no_change_reason) {
+    lines.push(`  Result:        ${task.no_change_reason}`);
+  }
   if (task.pr_url) {
     lines.push(`  PR:            ${task.pr_url}`);
   }
