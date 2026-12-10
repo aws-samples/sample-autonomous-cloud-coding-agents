@@ -1,0 +1,27 @@
+# Advisories accepted temporarily for package-lock.json. osv-scanner reads this
+# file for lockfiles in this directory. Each entry expires so the scan fails again
+# and the finding is re-reviewed; remove an entry as soon as a fixed release can
+# be taken.
+
+# css-what, three advisories published on 2026-12-10 (fixed in 8.1.0). The locked
+# copy, 6.2.2, is reached through @forge/api -> @forge/manifest -> cheerio ->
+# cheerio-select. The app's own code (src/index.js) imports `api` and `route`
+# from @forge/api and calls no selector parser. On 2026-12-10 the newest
+# cheerio-select (2.1.0) still asks for css-what ^6.1.0. Remove the three entries
+# when @forge/api's tree takes 8.x, or when an `overrides` pin to 8.1.0 has been
+# shown to pass the app's tests.
+
+[[IgnoredVulns]]
+id = "GHSA-2xp8-p559-r942"
+effectiveUntil = 2026-12-16
+reason = "css-what: a selector nested thousands of levels deep overflows the parser's call stack (fixed in 8.1.0). The locked copy 6.2.2 comes in through @forge/api (@forge/manifest, cheerio); the app's own code passes no selector to it. On 2026-12-10 the newest cheerio-select still asks for css-what ^6.1.0."
+
+[[IgnoredVulns]]
+id = "GHSA-4x64-245j-54h4"
+effectiveUntil = 2026-12-16
+reason = "css-what: raw rule delimiters in a parsed selector are written back unescaped (fixed in 8.1.0). The locked copy 6.2.2 comes in through @forge/api (@forge/manifest, cheerio); the app's own code parses no selector and writes no stylesheet. On 2026-12-10 the newest cheerio-select still asks for css-what ^6.1.0."
+
+[[IgnoredVulns]]
+id = "GHSA-9j36-46c5-8qff"
+effectiveUntil = 2026-12-16
+reason = "css-what: writing out a deeply nested selector tree exhausts the call stack (fixed in 8.1.0). The locked copy 6.2.2 comes in through @forge/api (@forge/manifest, cheerio); the app's own code passes no selector to it. On 2026-12-10 the newest cheerio-select still asks for css-what ^6.1.0."
