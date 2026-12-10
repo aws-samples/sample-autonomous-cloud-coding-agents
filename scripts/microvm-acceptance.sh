@@ -18,6 +18,9 @@
 #                         compute_type lambda-microvm. Tasks open real PRs there.
 #   ABCA_ACCEPT_SLEEP_S   Sleep-after for approve/deny/cancel gate tasks (default 60).
 #   ABCA_ACCEPT_TIMEOUT_S Per-wait timeout (default 900).
+#   ABCA_ACCEPT_EXPIRY_WINDOW_S Approval window of the expiry task (default 300). It has
+#                         to end inside the per-wait timeout; the platform default
+#                         of 1800 s does not.
 #   ABCA_ACCEPT_OUT       Results directory (default: a new mktemp dir).
 #   AWS_REGION            Region of the stack (default us-east-1).
 # Prerequisites: `bgagent configure` + `bgagent login` for the target stack, operator
@@ -33,6 +36,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 REPO=${ABCA_ACCEPT_REPO:?set ABCA_ACCEPT_REPO to an owned lambda-microvm test repository}
 SLEEP_S=${ABCA_ACCEPT_SLEEP_S:-60}
 TIMEOUT_S=${ABCA_ACCEPT_TIMEOUT_S:-900}
+EXPIRY_WINDOW_S=${ABCA_ACCEPT_EXPIRY_WINDOW_S:-300}
 OUT=${ABCA_ACCEPT_OUT:-$(mktemp -d -t microvm-acceptance.XXXXXX)}
 export AWS_REGION=${AWS_REGION:-us-east-1}
 RUN=$(date -u +%Y%m%d%H%M%S)
@@ -90,10 +94,12 @@ submit_plain() {
 }
 # Writes a .env file, which the built-in write_env_files soft-deny gates.
 # SLEEP_FLAG=none omits --microvm-sleep-after so the platform default applies.
+# WINDOW_S sets the task's approval window; without it the platform default applies.
 submit_gate() {
-  local sleep_args=(--microvm-sleep-after "$SLEEP_S")
+  local sleep_args=(--microvm-sleep-after "$SLEEP_S") window_args=()
   [[ ${SLEEP_FLAG:-} == none ]] && sleep_args=()
-  bg submit --repo "$REPO" --max-turns 40 --max-budget 3 "${sleep_args[@]}" --output json \
+  [[ -n ${WINDOW_S:-} ]] && window_args=(--approval-timeout "$WINDOW_S")
+  bg submit --repo "$REPO" --max-turns 40 --max-budget 3 "${sleep_args[@]}" "${window_args[@]}" --output json \
     --task "MicroVM acceptance $RUN-$1: create docs/accept-$RUN-$1.env containing EXAMPLE_FLAG=false using your file-write tool (not shell redirection). If that is denied, create docs/accept-$RUN-$1.example with the same content instead. Commit on a new branch named abca-accept-$RUN-$1 and open a pull request. Change nothing else." \
     | jq -r '.task_id'
 }
@@ -157,7 +163,7 @@ scenario_declined() {
 }
 
 # Out-of-the-box timing: no sleep override, so the contract defaults apply
-# (300 s approval window, 60 s sleep-after). The worker must still sleep.
+# (1800 s approval window, 60 s sleep-after). The worker must still sleep.
 scenario_defaults() {
   local id; id=$(SLEEP_FLAG=none submit_gate defaults)
   gate_and_sleep "$id" || { record defaults FAIL "$id" "default gate never reached a suspended approval wait"; return; }
@@ -169,9 +175,10 @@ scenario_defaults() {
 }
 
 # Never answer: the worker must wake before the deadline and the gate must time
-# out, so the gated .env write never runs.
+# out, so the gated .env write never runs. The window is set on the task: the
+# default one is longer than the per-wait timeout.
 scenario_expiry() {
-  local id; id=$(SLEEP_FLAG=none submit_gate expiry)
+  local id; id=$(SLEEP_FLAG=none WINDOW_S=$EXPIRY_WINDOW_S submit_gate expiry)
   gate_and_sleep "$id" || { record expiry FAIL "$id" "never reached a suspended approval wait"; return; }
   local final; final=$(finished "$id") || final=TIMEOUT
   local raw; raw=$(bg events "$id" --all --output json 2>/dev/null)

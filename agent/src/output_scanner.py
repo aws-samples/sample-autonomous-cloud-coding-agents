@@ -94,6 +94,9 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ),
     # Slack tokens (xoxb-, xoxp-, ...)
     ("SLACK_TOKEN", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
+    # Linear personal API keys (lin_api_), OAuth access and refresh tokens
+    # (lin_oauth_, lin_refresh_) and webhook signing secrets (lin_wh_).
+    ("LINEAR_TOKEN", re.compile(r"\blin_(?:api|oauth|refresh|wh)_[A-Za-z0-9]{16,}")),
     # Generic Bearer / token patterns (min 20-char token to avoid false positives
     # on natural English like "bearer of good news")
     ("BEARER_TOKEN", re.compile(r"Bearer\s+[a-zA-Z0-9\-._~+/]{20,}=*", re.IGNORECASE)),
@@ -101,37 +104,67 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     # chars to avoid quadratic backtracking on long alphabetic strings). The
     # user and the password hold no whitespace and no quote, so a URL is not
     # matched up to a ":" and an "@" that merely follow it in the text. The
-    # user holds no "/", may hold an "@" (an e-mail address as login) and may
-    # be empty (redis://:<password>@host); the password holds no "@". The
-    # password has three alternatives: text without "/", text without ":"
-    # (base64 text holds "/" and no ":"), and any other text of up to 256
-    # characters: without that bound, a text that repeats "x://" is scanned
-    # from each one to the end of the run, which is quadratic. The look-ahead
-    # in front of the last two keeps a URL without a password as it is when
-    # its host has a port and the first "@" behind the port begins a path
-    # segment (https://host:8443/@scope/package): there the ":" stands
-    # between the host and the port (1 to 5 digits, also behind the rest of
-    # an IPv6 address, "]:"). It reads from the port to that segment only
-    # while no further ":" comes, which keeps the scan linear as well.
-    # Second form: the user ends in the marker that AWS_KEY has put there.
-    # What follows up to the "@" (the rest of a password, or ":" and a
-    # password or session token) may have any length while it holds no
+    # user holds no ":", "/", "?" or "#", may hold an "@" (an e-mail address
+    # as login) and may be empty (redis://:<password>@host).
+    # The authority of a URL ends at the first "/", "?" or "#" behind "//"
+    # (RFC 3986), and the user part is the text of the authority before its
+    # last "@". Two forms follow from that:
+    # - The "@" stands inside the authority. The password holds no "/", "?"
+    #   and "#" and may hold an "@". Only the user and the password are
+    #   replaced, and the query and the fragment, which can hold a secret as
+    #   well (AWS_SESSION_TOKEN:... in a MongoDB URL): the scheme, the "@",
+    #   the host and the path stay, so a reader still sees where the URL
+    #   points (see _connection_string_marker).
+    # - The "@" stands behind a "/", "?" or "#". It belongs to the path or the
+    #   query, so the text behind it is no host. When the text before it is
+    #   user:password all the same, the password holds such a character (base64
+    #   text holds "/"), and the whole URL is replaced, up to a whitespace, a
+    #   quote or a shell control character, so that a command behind the URL
+    #   stays readable.
+    #   A URL with an ambiguous host:port behaves as on upstream main: the
+    #   whole URL is replaced except for main's "/@" path exemption, and the
+    #   host is kept only when the user part is unambiguous (the "@" inside
+    #   the authority). http://host:8080/users/alice@example.com may be a
+    #   host, a port and a path, but postgres://admin:12/25/2020@db/app has
+    #   the same shape and a password, so it is replaced whole and no false
+    #   host is shown. The exemption is the look-ahead of upstream main: 1 to
+    #   5 digits (also behind the rest of an IPv6 address, "]:"), a "/", at
+    #   most one more run of path without ":" and "@" that ends in "/", and
+    #   the "@" directly behind that "/" (https://host:8443/@scope/package)
+    #   make a path, and the URL stays. It reads from the port to that "@"
+    #   only while no further ":" comes, which keeps the scan linear.
+    #   The password of this form has two alternatives: text without ":"
+    #   (base64 text holds "/" and no ":"), and any other text of up to 256
+    #   characters: without that bound, a text that repeats "x://" is scanned
+    #   from each one to the end of the run, which is quadratic.
+    # Each form has a second variant: the user ends in the marker that AWS_KEY
+    # has put there. What follows up to the "@" (the rest of a password, or ":"
+    # and a password or session token) may have any length while it holds no
     # further ":" and no "["; any other text counts up to 256 characters.
-    # Without this form the rest of such a URL, with any secret in it, would
-    # stay readable. The limit, and the stop at "[" (where the next marker
-    # would begin), keep the scan linear.
+    # Without it the rest of such a URL, with any secret in it, would stay
+    # readable. The limit, and the stop at "[" (where the next marker would
+    # begin), keep the scan linear.
     # The scanner of deny reasons (cdk/src/handlers/shared/deny-reason-scanner.ts)
     # has the same pattern. contracts/secret-scan-vectors.json holds the cases
     # that the tests of both scanners run.
     (
         "CONNECTION_STRING",
         re.compile(
-            r"[a-zA-Z][a-zA-Z0-9+.-]{0,20}://"
-            r"(?:[^\s:/\"']*:" + _NOT_ONLY_A_PLACEHOLDER + r"(?:[^\s@/\"']+"
-            r"|(?!(?:[^\s@/\"']*\]:)?[0-9]{1,5}/(?:[^\s@:\"']*/)?@)"
-            r"(?:[^\s@:\"']+|[^\s@\"']{1,256}))"
-            r"|[^\s:/\"']*\[REDACTED-AWS_KEY\](?::?[^\s@:\"'\[]*|[^\s@\"']{0,256}))"
-            r"@[^\s\"']+"
+            r"(?P<keep>[a-zA-Z][a-zA-Z0-9+.-]{0,20}://)"
+            r"(?:"
+            # the "@" inside the authority
+            r"(?:[^\s:/?#\"']*:" + _NOT_ONLY_A_PLACEHOLDER + r"[^\s/?#\"']+"
+            r"|[^\s:/?#\"']*\[REDACTED-AWS_KEY\][^\s/?#\"']*)"
+            r"@(?=[^\s\"'])(?P<host>[^\s\"'?#]*)(?P<query>[?#][^\s\"']*)?"
+            # the "@" behind a "/", "?" or "#"
+            r"|(?:[^\s:/?#\"']*:"
+            + _NOT_ONLY_A_PLACEHOLDER
+            # upstream main's path exemption: host:port/@segment stays
+            + r"(?!(?:[^\s@/\"']*\]:)?[0-9]{1,5}/(?:[^\s@:\"']*/)?@)"
+            r"(?:[^\s@:\"']+|[^\s@\"']{1,256})"
+            r"|[^\s:/?#\"']*\[REDACTED-AWS_KEY\](?::?[^\s@:\"'\[]*|[^\s@\"']{0,256}))"
+            r"@(?=[^\s\"'])(?P<rest>[^\s\"'\x60;|&<>(){}$\\]*)"
+            r")"
         ),
     ),
     # GitHub App installation tokens of the stateless format that GitHub issues
@@ -159,6 +192,23 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ),
 ]
 
+
+def _connection_string_marker(match: re.Match[str]) -> str:
+    """``scheme://[REDACTED-CONNECTION_STRING]@host/path``, or the marker alone.
+
+    The marker alone stands for the whole URL where the "@" is behind a "/",
+    "?" or "#": the text behind that "@" is no host.
+    """
+    marker = "[REDACTED-CONNECTION_STRING]"
+    if match.group("rest") is not None:
+        return marker
+    query = match.group("query")
+    tail = query[0] + marker if query else ""
+    return f"{match.group('keep')}{marker}@{match.group('host')}{tail}"
+
+
+# What a pattern's match is replaced by, where it is not ``[REDACTED-<label>]``.
+_REPLACEMENTS = {"CONNECTION_STRING": _connection_string_marker}
 
 # ---------------------------------------------------------------------------
 # Public API
@@ -188,7 +238,8 @@ def scan_tool_output(content: str | None) -> ScanResult:
     for label, pattern in _PATTERNS:
         if pattern.search(redacted):
             findings.append(f"{label} detected")
-            redacted = pattern.sub(f"[REDACTED-{label}]", redacted)
+            replace = _REPLACEMENTS.get(label, lambda _m, label=label: f"[REDACTED-{label}]")
+            redacted = pattern.sub(replace, redacted)
 
     elapsed_ms = (time.monotonic() - start) * 1000
     return ScanResult(

@@ -14,7 +14,7 @@ diaries are archived outside the repository.
 ## P3 scope
 
 P3 adds approval-wait sleep and wake for Lambda MicroVM tasks with bounded
-approval windows (default 300 s, ceiling 3,600 s): suspend/resume on the
+approval windows (default 1800 s, ceiling 3,600 s): suspend/resume on the
 `ComputeStrategy` interface, the orchestrator suspend policy, inline wake from
 approve/deny, the original wall-clock deadline across a freeze, declined unsafe
 suspends, credential renewal after wake, image lifecycle-capability checks, the
@@ -70,7 +70,7 @@ only after verifying that image and coordinator together.
 |---|---|
 | Normal task | Repository tools run; terminal status, payload cleanup and worker termination agree. |
 | Approval after sleep | The decision reaches the exact pending tool; verify guest recovery and tool output, not only the Resume API receipt. |
-| Defaults | With no sleep override, a default 300 s gate sleeps after 60 s and the task completes on approval. |
+| Defaults | With no sleep override, a gate with the default 1800 s window sleeps after 60 s and the task completes on approval. |
 | Expiry | An unanswered gate wakes before its deadline, ends `TIMED_OUT`, and the gated tool never runs. |
 | Deny, cancellation | No denied/cancelled tool runs; compute and capacity are cleaned up. |
 | Declined suspend | An external suspend of a working guest is declined; the VM is not terminated and the task completes. |
