@@ -65,7 +65,7 @@ Each provider declares what it supports. Callers branch on capabilities, not on 
 
 ### 4. Credentials: `ScmCredential`, bound to the repo
 
-- **New credential type.** A git-provider credential is a new ADR-016 credential type, `ScmCredential`. In v1 it binds at repo scope: a task uses the one credential of its own repo key. Wider scopes (a namespace or a host) and tasks that span several repos are outside this ADR (§10), and the reference shape below leaves room for them.
+- **New credential type.** A git-provider credential is a new ADR-016 credential type, `ScmCredential`. In v1 it binds at repo scope: a task uses the one credential of its own repo key. Wider scopes (a namespace, a host, a factory or an app installation) and tasks that span several repos are outside this ADR (§10). A factory scope would hold one product's token for every repo in that factory ([#1085](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/1085)), and an installation scope would hold a GitHub App installation that covers many repos (#50), and the reference shape below leaves room for them.
 - **An opaque reference, not an ARN.** The repo row and the orchestrator-to-agent payload carry two fields, `scm_credential_kind` and `scm_credential_ref`. Only the resolver of the given kind interprets the reference. `secrets_manager` is the only kind in v1, and its reference is a secret ARN. The AgentCore Token Vault ([#249](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/249)) and GitHub App installation tokens ([#50](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/50)) would be further kinds, so each adds a kind and does not change the contract this ADR approves.
 - **Fallbacks.** For `github.com` repos only, a row with no `scm_credential_ref` falls back to `github_token_secret_arn` and then to the platform secret. The platform GitHub secret is never a fallback for any other provider, and never for a GitHub Enterprise Server key. A GitHub Enterprise Server repo with no credential of its own fails at blueprint load, before any request to that host. A row that names a credential the platform cannot read fails the task, and the platform secret is not substituted.
 - **Bound to the repo, by something the agent cannot choose.**
@@ -78,7 +78,7 @@ Each provider declares what it supports. Callers branch on capabilities, not on 
 - **Delivery channel.** The ECS and MicroVM payload can sit in S3, where every task's role can read it today (Context). Therefore:
   - The payload carries the reference, which is not a secret.
   - A token or a session credential shall never travel through the shared payload bucket, or through any other channel that a different task's role can read.
-  - The credential reaches the agent only through a channel that just that task can read. Phase 2 cannot ship on a backend until it has one. For ECS and MicroVM that means payload reads become per-task first ([#1015](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/1015) adds signed per-task payload references), or the Phase 2 PR names another channel and shows that no other task's role can read it. For AgentCore the invocation request carries the payload, and the Phase 2 PR confirms that this channel is private to the session.
+  - The credential reaches the agent only through a channel that just that task can read. Phase 2 cannot ship on a backend until it has one. For ECS and MicroVM that means payload reads become per-task first ([#1086](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/1086) adds signed per-task payload references), or the Phase 2 PR names another channel. Either way, the Phase 2 PR includes a test showing that another task's role is denied that channel. For AgentCore the invocation request carries the payload, and the Phase 2 PR confirms that this channel is private to the session.
   - Two candidate mechanisms use that channel. Phase 2 chooses between them:
     - orchestrator-minted session credentials whose `repo` tag the orchestrator sets, with the secret grant conditioned on `secretsmanager:ResourceTag/bgagent:repo` equal to `${aws:PrincipalTag/repo}`, so the agent reads its token itself;
     - the orchestrator resolving the token and delivering the token itself.
@@ -103,6 +103,12 @@ Each provider declares what it supports. Callers branch on capabilities, not on 
 - **GitHub.** A bare `owner/repo` key means github.com, so existing rows need no migration. GitHub Enterprise Server uses `github:<host>/<owner>/<repo>`.
 - **Other providers.** Every other repo uses `<provider>:<host>/<path>`, for example `gitlab:gitlab.com/group/sub/project`.
 - **One spelling per repo.** A key whose prefix is not in the vocabulary fails config load. The host must already be in canonical form, and `providerOfRepoKey` rejects a host that is not, without normalising it. Canonical means ASCII, lower case, no trailing dot, no port, no empty label, and no `www.` prefix. For `github` the host is never `github.com` or one of its aliases, because the bare form is the only spelling for github.com. Without this rule `github:GitHub.com/acme/app` or `github:github.com./acme/app` would be treated as an Enterprise Server key beside the bare `acme/app`, with its own row, memory identity and credential binding. `contracts/repo-keys.json` includes those cases and a key with a port.
+- **Letter case of the path.** GitHub ignores case in owner and repo, but `REPO_PATTERN` (`cdk/src/handlers/shared/validation.ts`) accepts any case. Without a rule, `acme/Web` and `acme/web` would become two rows, two memory identities and two `bgagent:repo` tag values for one repository, and a factory list ([#1085](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/1085)) could list the same repository twice. Therefore:
+  - The canonical spelling of a bare GitHub key is GitHub's `full_name` for the repository, exactly as the API returns it.
+  - Onboarding (operator CLI) reads `full_name` and rejects a key that differs from it, naming the canonical spelling. It also rejects a key that equals an existing row's key ignoring case.
+  - Lookups of a bare GitHub key compare exactly. A task whose key matches a row only ignoring case is rejected with a message naming the stored key, and is not mapped to that row.
+  - Rows that predate this rule keep their key. Preflight, which already reads the repository from `api.github.com`, records a `full_name` mismatch in the preflight event and does not fail the task. The Phase 1a PR reports whether any deployed row is affected.
+  - Each other provider's case rule is fixed in the PR that adds its path grammar (Deferred, below). The host is always lower case.
 - **Memory identity.** The repo key is not used directly as an AgentCore Memory `actorId`. One function, `memoryActorId(key)`, maps a key to a stable ID that matches the `actorId` pattern in Context:
   - A key that already matches the pattern maps to itself, so existing memory records stay reachable. This covers every bare GitHub key made of letters, digits, `-`, `_` and `/`.
   - Any other key maps to `<provider>_<first 32 hex characters of SHA-256(key)>`. This covers every prefixed key and every bare GitHub key with a character outside the pattern, such as the period in `acme/site.js`.
@@ -119,7 +125,9 @@ Each non-GitHub provider is an optional `DeploymentFeatures` key ([ADR-024](./AD
 ### 8. Inbound webhooks for non-GitHub providers
 
 - **GitLab pipeline webhook is in scope for #456.** The first GitLab phase (§10) includes the inbound webhook for pipeline events.
-- **Receiver sharing is deferred.** Whether GitLab and a later Bitbucket provider share one receiver, dedup table and processor is decided in the PR that adds the second provider, with both implementations in view. The stack budget still applies ([ADR-023](./ADR-023-cloudformation-stack-boundaries.md): 490 resources), so the GitLab receiver is built so that it can become the shared one.
+- **Built on the shared intake code.** The GitLab webhook does intake, the same job as the Slack, Jira and Linear receivers. It builds on the shared integration code that [#1104](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/1104) introduces, not on a separate receiver for code hosts only.
+- **One deployment owns each installation.** It follows the rule in [#1085](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/1085) that exactly one deployment owns each webhook installation, so a GitLab project's events are dispatched by one deployment only.
+- **Provider sharing is deferred.** Whether GitLab and a later Bitbucket provider share one route, dedup table and processor is decided in the PR that adds the second provider, with both implementations in view. The stack budget still applies ([ADR-023](./ADR-023-cloudformation-stack-boundaries.md): 490 resources).
 - **GitHub keeps its route.** GitHub keeps its existing route, because installed webhooks point at it.
 - **Deferred.** The route path and the dedup key format are fixed in the implementing PR.
 
@@ -131,6 +139,8 @@ Each non-GitHub provider is an optional `DeploymentFeatures` key ([ADR-024](./AD
 - If the repo key's provider is not an implemented provider id, then the agent shall fail the task before any clone or other repository side effect.
 - If a workflow's `repo_config.provider` is set and differs from the provider derived from the repo key, then the orchestrator shall reject the task at blueprint load, and `build_config` shall raise before clone.
 - The CDK, agent and CLI implementations of `providerOfRepoKey` and `memoryActorId` shall each pass every case in `contracts/repo-keys.json`.
+- If an onboarding request names a bare GitHub key that differs from GitHub's `full_name` for that repository, or equals an existing row's key ignoring case, then onboarding shall reject it and name the canonical spelling.
+- If a task's bare GitHub key matches a repo row only ignoring case, then the platform shall reject the task and shall not map it to that row.
 - Every `memory_actor_id` in `contracts/repo-keys.json` shall match the AgentCore `actorId` pattern.
 - If a GitHub Enterprise Server repo has no credential of its own, then the orchestrator shall fail the task at blueprint load, before any request to that host.
 - The platform GitHub secret shall be used only for requests to `github.com`.
@@ -141,6 +151,7 @@ Each non-GitHub provider is an optional `DeploymentFeatures` key ([ADR-024](./AD
 - When a task targets a non-GitHub provider, the platform shall not send the platform GitHub secret, or any secret that is not tagged for that repo, to that provider's host.
 - The payload shall carry a credential reference and shall not carry a repository token.
 - A repository token or session credential shall not travel through the shared payload bucket, or through any other channel that a different task's role can read.
+- The Phase 2 PR shall include a test showing that a different task's role is denied the per-task credential channel.
 - The agent shall not obtain a repository token through a binding that the agent itself selects.
 - The agent shall not write a repository token to `.git/config`, to a remote URL or to any file in the workspace.
 - The credential helper shall obtain the token from the resolver at each git operation.
@@ -157,7 +168,7 @@ The first GitLab task comes early, so that the interfaces are shaped by what Git
 | Phase | Scope | Behaviour change |
 |---|---|---|
 | 0 | This ADR | none |
-| 1a | Key-derived provider: `providerOfRepoKey` (every prefixed key rejected), `memoryActorId`, `contracts/repo-keys.json`, `git_providers.implemented`, pins removed from the four coding workflows, `pr_number` stored on every PR | none: no prefixed key can be admitted yet, so the new rejection paths have unit tests only |
+| 1a | Key-derived provider: `providerOfRepoKey` (every prefixed key rejected), `memoryActorId`, `contracts/repo-keys.json`, `git_providers.implemented`, pins removed from the four coding workflows, `pr_number` stored on every PR, the GitHub path case rule (§6) | onboarding rejects a bare key that is not GitHub's `full_name`; otherwise none, since no prefixed key can be admitted yet and the new rejection paths have unit tests only |
 | 1b | Handlers: `ScmProvider` for preflight, with GitHub delegating to `preflight.ts` | none |
 | 2 | `ScmCredential`: tagged secrets, per-task channel and grant, reference-only payload, `github.com` scoping of the platform secret, legacy `github_token_secret_arn` read path. Lifts the rejection of `github:<host>/...` keys. Also fixes per-repo GitHub secret readability | per-repo secrets start working; a GitHub Enterprise Server repo with no credential fails early |
 | 3 | First GitLab task on GitLab.com: onboard a project, run `coding/new-task-v1`, open an MR, send a follow-up to that MR. Includes the agent `GitProvider`, the provider-neutral tools and prompts with Cedar rules, GitLab egress and redaction, the `DeploymentFeatures` key and the pipeline webhook. The same workflow runs on GitHub as the comparison | new provider |
@@ -192,7 +203,7 @@ The abstraction is sized for providers that work like GitHub, GitLab and Bitbuck
 
 ## Consequences
 
-- (+) GitHub behaviour is unchanged through Phase 1. No prefixed key can be admitted before Phase 3, so the new rejection rules have unit tests only until then.
+- (+) GitHub behaviour is unchanged through Phase 1, except that onboarding rejects a bare key not spelled as GitHub's `full_name`. No prefixed key can be admitted before Phase 3, so the new rejection rules have unit tests only until then.
 - (+) No stored provider field means no second source of truth and no new field for a hand-written mapper to drop.
 - (+) Each new provider is an implementation plus a capability declaration, not edits at a dozen call sites.
 - (+) Phase 2 also fixes today's broken per-repo GitHub token overrides.
@@ -212,7 +223,9 @@ The abstraction is sized for providers that work like GitHub, GitLab and Bitbuck
 - Issue [#456](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/456): GitLab integration
 - PR [#824](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/824) and its review: Bitbucket provider
 - Issues [#1021](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/1021) (repository onboarding API), [#50](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/50) (GitHub App), [#249](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/249) (Token Vault)
-- PR [#1015](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/1015): signed per-task payload references
+- PR [#1104](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/1104): shared integration code for inbound webhooks
+- Issue [#1085](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/1085): deployments, factories and installation ownership
+- PR [#1086](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/1086): signed per-task payload references (succeeds the closed #1015)
 - [ADR-014](./ADR-014-workflow-driven-tasks.md): workflow `repo_config.provider`
 - [ADR-016](./ADR-016-pluggable-identity-and-auth.md): credential taxonomy
 - [ADR-017](./ADR-017-operator-cli-repo-onboarding.md): operator CLI onboarding
