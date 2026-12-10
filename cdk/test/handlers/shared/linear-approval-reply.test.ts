@@ -286,6 +286,33 @@ test('a high-severity request is not approved by a reply, and can be denied', as
   expect(mockDeny).toHaveBeenCalled();
 });
 
+describe('a reply that is not an answer, under an open notice', () => {
+  const words = async (): Promise<string> => {
+    const body = 'maybe';
+    mockReadComment.mockResolvedValue({ id: 'reply', body, user: { id: 'real-author' }, issue: { id: 'issue' }, parent: { id: root }, noticeUnchanged: true });
+    expect(await handleLinearApprovalReply({ ...event, data: { ...event.data, body } }, deps)).toBe(true);
+    expect(mockApprove).not.toHaveBeenCalled();
+    expect(mockDeny).not.toHaveBeenCalled();
+    return mockPost.mock.calls[0][1].body;
+  };
+
+  test('is told to reply approve or deny', async () => {
+    expect(await words()).toMatch(/reply approve, or deny.*Nothing was decided, and this reply was not passed to the agent\.$/s);
+  });
+
+  test.each([
+    ['has high severity', { severity: 'high' }, 'approved only with bgagent approve'],
+    ['the scan changed', { tool_input_preview: JSON.stringify({ command: 'curl https://u:p@h/x' }) }, 'approve it with bgagent approve'],
+  ])('is not told to reply approve when the request %s', async (_name, row, where) => {
+    approval = { user_id: 'owner', status: 'PENDING', ...row };
+    const body = await words();
+    expect(body).toContain(where);
+    expect(body).toContain('You can deny it here: reply deny, with an optional reason.');
+    expect(body).not.toContain('reply approve');
+    expect(body).toMatch(/Nothing was decided, and this reply was not passed to the agent\.$/);
+  });
+});
+
 test('a reply under a notice that was edited, or was not posted by ABCA, decides nothing', async () => {
   const original = await mockReadComment();
   mockReadComment.mockResolvedValue({ ...original, noticeUnchanged: false });

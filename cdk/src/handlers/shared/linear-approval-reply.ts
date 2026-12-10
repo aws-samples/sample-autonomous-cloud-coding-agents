@@ -66,7 +66,8 @@ export async function handleLinearApprovalReply(
   const thread = await readLinearApprovalThread(deps.ddb, deps.approvalsTable, workspaceId, parentId);
   if (!thread) return false;
   const reply = parseReply(event.data.body);
-  if (!reply && !await isRequestOpen(deps, thread)) return false;
+  const openRequest = reply ? undefined : await readOpenRequest(deps, thread);
+  if (!reply && !openRequest) return false;
   const issueId = event.data.issueId ?? event.data.issue?.id;
   if (issueId !== thread.issueId) return true;
   const ctx = { linearWorkspaceId: workspaceId, registryTableName: deps.registryTable };
@@ -94,7 +95,7 @@ export async function handleLinearApprovalReply(
     }
   };
   if (!reply) {
-    await respond(NOT_AN_ANSWER_MESSAGE);
+    await respond(notAnAnswerMessage(openRequest));
     return true;
   }
   if (!comment.noticeUnchanged) {
@@ -132,15 +133,28 @@ export async function handleLinearApprovalReply(
   return true;
 }
 
-const NOT_AN_ANSWER_MESSAGE = 'This request is waiting for a decision. To decide it, reply approve, or deny with an optional reason '
-  + '(for example "deny use the staging config"). Nothing was decided, and this reply was not passed to the agent.';
+const NOT_DECIDED = 'Nothing was decided, and this reply was not passed to the agent.';
 
-/** Whether the thread's request is still waiting for a decision (read consistently). */
-async function isRequestOpen(deps: ApprovalReplyDependencies, thread: LinearApprovalThread): Promise<boolean> {
+/**
+ * What a reply that is not an answer gets back. A request that cannot be approved
+ * in Linear is not offered "reply approve": that answer would only be refused.
+ */
+function notAnAnswerMessage(request: Record<string, unknown> | undefined): string {
+  const refusal = request ? linearApprovalRefusal(request) : null;
+  return refusal
+    ? `This request is waiting for a decision. ${refusal} You can deny it here: reply deny, with an optional reason. ${NOT_DECIDED}`
+    : 'This request is waiting for a decision. To decide it, reply approve, or deny with an optional reason '
+      + `(for example "deny use the staging config"). ${NOT_DECIDED}`;
+}
+
+/** The thread's request if it is still waiting for a decision (read consistently). */
+async function readOpenRequest(
+  deps: ApprovalReplyDependencies, thread: LinearApprovalThread,
+): Promise<Record<string, unknown> | undefined> {
   const { Item } = await deps.ddb.send(new GetCommand({
     TableName: deps.approvalsTable, Key: { task_id: thread.taskId, request_id: thread.requestId }, ConsistentRead: true,
   }));
-  return Item?.status === 'PENDING';
+  return Item?.status === 'PENDING' ? Item : undefined;
 }
 
 /**
