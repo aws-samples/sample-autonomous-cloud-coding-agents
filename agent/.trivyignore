@@ -30,6 +30,11 @@ CVE-2025-47273 exp:2026-12-16
 # from the registry with it, after the integrity check against the lockfile or the registry's
 # published hash. Remove these with the npm release that bundles tar 8.
 # Two more node-tar 7.5.22 advisories (published 2026-12-03), same package, same reason and expiry as above.
+# Three more (CVE-2026-140118, -140119, -140229; first reported by this scan on 2026-12-10, fixed in tar 8.0.0),
+# same package, same reason and expiry. On 2026-12-10 npm 12.2.3 is still the latest release and declares tar ^7.5.22.
+CVE-2026-140118 exp:2026-12-16
+CVE-2026-140119 exp:2026-12-16
+CVE-2026-140229 exp:2026-12-16
 CVE-2026-140230 exp:2026-12-16
 CVE-2026-140231 exp:2026-12-16
 CVE-2026-140234 exp:2026-12-16
