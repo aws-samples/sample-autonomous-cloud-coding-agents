@@ -423,3 +423,34 @@ def bash_written_paths(command: str) -> list[str]:
         if norm not in out:
             out.append(norm)
     return out
+
+
+# What an agent runs to see the state of the repository. Short on purpose: a
+# command that is not listed counts as acting.
+_LOOK_GIT_SUBCOMMANDS = frozenset({"status", "diff", "log", "show", "rev-parse"})
+_LOOK_COMMANDS = frozenset({"ls", "pwd"})
+# A character that can join, redirect, substitute or continue a command.
+_NOT_ONE_PLAIN_COMMAND = re.compile(r"[;&|<>()`$\\\n\r]")
+
+
+def bash_only_looks(command: str) -> bool:
+    """True when ``command`` is one plain call that only reads the repository's state.
+
+    ``git status`` / ``diff`` / ``log`` / ``show`` / ``rev-parse`` without
+    ``--output``, ``ls`` and ``pwd``, with nothing joined, redirected or
+    substituted. Anything else is False, also when it happens to be harmless:
+    the caller treats False as "the agent went on working".
+    """
+    if _NOT_ONE_PLAIN_COMMAND.search(command):
+        return False
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        return False
+    if not argv:
+        return False
+    if argv[0] in _LOOK_COMMANDS:
+        return True
+    if argv[0] != "git" or not argv[1:] or argv[1] not in _LOOK_GIT_SUBCOMMANDS:
+        return False
+    return not any(arg == "--output" or arg.startswith("--output=") for arg in argv[2:])

@@ -1098,6 +1098,21 @@ class TestTurnCount:
 
         assert run.result.last_tool_use_id == "call_2"
 
+    def test_a_look_after_a_call_does_not_replace_the_last_acting_call(self, monkeypatch):
+        # After a refused call the agent often confirms the tree is clean and stops.
+        run = _run_agent(
+            monkeypatch,
+            _assistant(_bash("call_1", "rm -rf /tmp/x"), answer="msg_1"),
+            _tool_result("call_1", "denied"),
+            _assistant(_bash("call_2", "git status --porcelain"), answer="msg_2"),
+            _tool_result("call_2", ""),
+            _assistant(sdk.TextBlock(text="Stopped."), answer="msg_3"),
+            _result(num_turns=3),
+        )
+
+        assert run.result.last_tool_use_id == "call_2"
+        assert run.result.last_acting_tool_use_id == "call_1"
+
     def test_result_between_two_calls_of_one_answer_starts_no_turn(self, monkeypatch):
         # The CLI runs a tool while the answer that asked for it is still
         # arriving, so the result of the first call can precede the second call.

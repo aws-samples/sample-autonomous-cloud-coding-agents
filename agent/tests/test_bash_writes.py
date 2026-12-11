@@ -8,7 +8,7 @@ import shlex
 
 import pytest
 
-from bash_writes import bash_written_paths
+from bash_writes import bash_only_looks, bash_written_paths
 from policy import Outcome, PolicyEngine
 
 
@@ -237,3 +237,52 @@ def test_a_command_rule_and_a_file_rule_both_count(engine):
     decision = _bash(engine, "git push --force origin feature > push.env")
     assert decision.outcome == Outcome.REQUIRE_APPROVAL
     assert decision.matching_rule_ids == ("force_push_any", "write_env_files")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git status --porcelain",
+        "git status",
+        "git diff --stat",
+        "git diff HEAD -- README.md",
+        "git log --oneline -5",
+        "git show --stat HEAD",
+        "git rev-parse --abbrev-ref HEAD",
+        "ls -la docs",
+        "pwd",
+        "  git status --porcelain  ",
+    ],
+)
+def test_a_plain_look_at_the_repository_only_looks(command):
+    assert bash_only_looks(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "",
+        "git status && rm -rf build",
+        "git status; touch x",
+        "git status | tee out.txt",
+        "git status > out.txt",
+        "git diff --output=patch.diff",
+        "git diff --output patch.diff",
+        "git log --output=log.txt",
+        "git -C other status",
+        "git stash",
+        "git checkout -- README.md",
+        "git commit -m x",
+        "git push",
+        "git status $(touch x)",
+        "git status `touch x`",
+        "git status\ntouch x",
+        "ls 'unbalanced",
+        "cat README.md",
+        "env git status",
+        "bash -c 'git status'",
+        "git",
+    ],
+)
+def test_anything_else_does_not_only_look(command):
+    assert not bash_only_looks(command)

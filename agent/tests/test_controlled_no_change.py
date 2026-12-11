@@ -125,6 +125,42 @@ def test_a_refusal_the_agent_went_on_from_is_not_why_it_stopped():
     ).startswith("No change made: the platform policy blocked Bash `rm -rf /tmp/x`")
 
 
+def test_a_look_at_the_repository_after_the_refusal_is_still_stopping_there():
+    # Seen on a deployed stack: after a denied Write the agent ran
+    # `git status --porcelain` to confirm the tree was clean, and stopped.
+    result = AgentResult(
+        status="success",
+        result_text="The file was not created.",
+        denied_approvals=[{"what": "Write `docs/x.env`", "reason": "no", "tool_use_id": "t1"}],
+        last_tool_use_id="t2",
+        last_acting_tool_use_id="t1",
+    )
+    assert controlled_no_change_reason(
+        result, overall_status="success", pr_url=None, changed=False
+    ).startswith("No change made: Write `docs/x.env` was denied (no).")
+    # It acted after the refusal (t3), then looked: the refusal is not why it stopped.
+    result.last_acting_tool_use_id = "t3"
+    result.last_tool_use_id = "t4"
+    assert (
+        controlled_no_change_reason(result, overall_status="success", pr_url=None, changed=False)
+        == ""
+    )
+
+
+def test_a_refused_look_that_was_the_last_call_still_counts():
+    # A Read that a rule refused is the last call, and an earlier call acted.
+    result = AgentResult(
+        status="success",
+        result_text="Stopped.",
+        denied_approvals=[{"what": "Read `secrets.txt`", "reason": "no", "tool_use_id": "t5"}],
+        last_tool_use_id="t5",
+        last_acting_tool_use_id="t2",
+    )
+    assert controlled_no_change_reason(
+        result, overall_status="success", pr_url=None, changed=False
+    ).startswith("No change made: Read `secrets.txt` was denied")
+
+
 def test_an_orchestration_child_that_changed_nothing_still_fails():
     # The reconciler releases a child's dependents on COMPLETED alone, and they
     # would start from a branch without the child's change.

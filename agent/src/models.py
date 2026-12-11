@@ -390,6 +390,10 @@ class AgentResult(BaseModel):
     # The id of the last tool call the model made. A denial or a block explains
     # an empty result only when it refused this call: the agent stopped there.
     last_tool_use_id: str = ""
+    # The id of the last tool call that was more than a look at the repository
+    # (``runner._only_looks``). An agent that is refused often confirms that the
+    # tree is clean and then stops: that look does not mean it went on working.
+    last_acting_tool_use_id: str = ""
     # Approval gates opened so far this task, which seed a resumed run's engine.
     approval_gate_count: int = 0
     # Approval scopes in force at the end of the run (pre-approvals plus scopes a

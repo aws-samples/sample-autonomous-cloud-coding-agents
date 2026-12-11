@@ -956,8 +956,10 @@ def controlled_no_change_reason(
 
     A person denied what the agent needed, or a platform control blocked it, and the
     agent then (correctly) stopped instead of working around it. That run ended as
-    asked: the delivery gate must not report it as lost work. Only a refusal of the
-    agent's last tool call counts: one it went on from is not why it stopped. A run
+    asked: the delivery gate must not report it as lost work. Only a refusal the
+    agent stopped at counts: one it went on from is not why it stopped. It stopped
+    at a refused call when that call was its last, or when every call after it only
+    looked at the repository (``git status`` to confirm the tree is clean). A run
     that held to ask a question has its own reply (the question), so it gets none.
     ``changed`` is True when a commit landed or the clone holds work that did not:
     that work was lost, whatever stopped the agent.
@@ -968,12 +970,12 @@ def controlled_no_change_reason(
     """
     if needs_input or orchestrated or overall_status != "success" or pr_url or changed:
         return ""
-    last_call = agent_result.last_tool_use_id
-    if not last_call:
+    stopped_at = {agent_result.last_tool_use_id, agent_result.last_acting_tool_use_id} - {""}
+    if not stopped_at:
         return ""
     text = agent_result.result_text or ""
-    denials = [d for d in agent_result.denied_approvals if d.get("tool_use_id") == last_call]
-    blocks = [b for b in agent_result.platform_blocks if b.get("tool_use_id") == last_call]
+    denials = [d for d in agent_result.denied_approvals if d.get("tool_use_id") in stopped_at]
+    blocks = [b for b in agent_result.platform_blocks if b.get("tool_use_id") in stopped_at]
     return declined_no_change_reason(denials, text) or blocked_no_change_reason(blocks, text)
 
 

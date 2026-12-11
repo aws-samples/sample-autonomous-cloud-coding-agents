@@ -31,6 +31,7 @@ import os
 import subprocess
 from typing import Any, Literal
 
+from bash_writes import bash_only_looks
 from clarification_tool import (
     CLARIFICATION_SERVER_NAME,
     CLARIFICATION_TOOL_NAME,
@@ -61,6 +62,25 @@ def _screened_text(value: Any) -> str:
     if isinstance(value, str):
         return _screened(value)
     return scan_tool_output(str(_map_strings(value, _screened))).redacted_content
+
+
+_LOOK_TOOLS = frozenset({"Read", "Glob", "Grep"})
+
+
+def _only_looks(tool_name: str, tool_input: Any) -> bool:
+    """True when a tool call only reads the repository: Read, Glob, Grep, or a
+    Bash command that ``bash_only_looks``."""
+    if tool_name in _LOOK_TOOLS:
+        return True
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    return tool_name == "Bash" and isinstance(command, str) and bash_only_looks(command)
+
+
+def _note_tool_call(result: AgentResult, tool_use_id: str, tool_name: str, tool_input: Any) -> None:
+    """Record the model's last tool call, and its last one that did more than look."""
+    result.last_tool_use_id = tool_use_id
+    if not _only_looks(tool_name, tool_input):
+        result.last_acting_tool_use_id = tool_use_id
 
 
 def _format_tool_result(block) -> tuple[str, str]:
@@ -700,7 +720,7 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
                         tool_use_id = getattr(block, "id", "") or getattr(block, "tool_use_id", "")
                         if tool_use_id:
                             tool_use_id_to_name[tool_use_id] = block.name
-                            result.last_tool_use_id = tool_use_id
+                            _note_tool_call(result, tool_use_id, block.name, tool_input)
 
                 # Write trajectory event for this message. The results of its
                 # tool calls are not known yet: write_tool_result records each
