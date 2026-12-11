@@ -935,12 +935,9 @@ export class AgentStack extends Stack {
       // {user_id, repo, task_id}, and that role carries the tenant-data grants
       // constrained by aws:PrincipalTag conditions. The runtime role keeps only
       // non-tenant / shared access:
-      //   - UserConcurrencyTable: user-scoped counter (agent path does not write
-      //     it today; left here for the reconciler/orchestrator parity).
       //   - GitHub PAT secret: read once at startup, before the agent assumes the
       //     SessionRole.
       //   - CloudWatch Logs + AgentCore Memory: shared/non-tenant.
-      userConcurrencyTable.table.grantReadWriteData(runtime);
       githubTokenSecret.grantRead(runtime);
       applicationLogGroup.grantWrite(runtime);
       agentMemory.grantReadWrite(runtime);

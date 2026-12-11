@@ -834,25 +834,9 @@ describe('EcsAgentCluster construct', () => {
       expect(taskRolePolicies).toHaveLength(1);
 
       const taskRoleStatements = taskRolePolicies[0][1].Properties.PolicyDocument.Statement;
-      // No unconditioned dynamodb item grant on the task role (the only DDB the
-      // task role may touch directly is UserConcurrencyTable — assert that any
-      // DDB statement present is NOT a leading-key-less task-table grant by
-      // checking none grant dynamodb write actions without a condition beyond
-      // the concurrency table). Simplest robust check: the task role carries no
-      // dynamodb:GetItem/Query/BatchWriteItem statement at all for the task
-      // tables — grantReadWriteData on a removed table would have produced one.
-      const ddbItemStatements = taskRoleStatements.filter((s: { Action: string | string[] }) => {
-        const actions = Array.isArray(s.Action) ? s.Action : [s.Action];
-        return actions.some((a: string) =>
-          ['dynamodb:GetItem', 'dynamodb:Query', 'dynamodb:BatchWriteItem'].includes(a),
-        );
-      });
-      // The only permitted DDB item access on the task role is the
-      // UserConcurrencyTable grant. The two task-scoped tables (TaskTable,
-      // TaskEventsTable) must NOT appear — assert no statement references them.
-      const serialized = JSON.stringify(ddbItemStatements);
-      expect(serialized).not.toContain('TaskTable');
-      expect(serialized).not.toContain('TaskEventsTable');
+      // The task role itself holds no DynamoDB action, on any table.
+      expect(taskRoleStatements.flatMap((s: { Action: string | string[] }) => s.Action)
+        .filter((action: string) => action.startsWith('dynamodb:'))).toEqual([]);
 
       // The conditioned (SessionRole) DDB statements still exist — exactly two
       // task-scoped tables, each leading-key gated.
