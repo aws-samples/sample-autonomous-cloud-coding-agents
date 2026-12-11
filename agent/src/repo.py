@@ -513,6 +513,14 @@ def _preflight_push_capability(config: TaskConfig, repo_dir: str, progress: Any)
     and repository-bound workflows that deliver an artifact. A token that may not
     write is fit for them.
     """
+    if config.read_only:
+        # A read-only task never pushes, so the push URL of its clone is one git
+        # cannot push to. Fetching uses the remote's URL and is unchanged.
+        run_cmd(
+            ["git", "remote", "set-url", "--push", "origin", "no_push"],
+            label="disable-remote-push",
+            cwd=repo_dir,
+        )
     if not _task_pushes(config):
         return
 

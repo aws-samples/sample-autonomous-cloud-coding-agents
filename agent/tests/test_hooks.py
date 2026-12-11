@@ -743,7 +743,12 @@ class TestRedactionMarkerGuard:
         assert self.MARKER in output["permissionDecisionReason"]
 
     @pytest.mark.parametrize(
-        "marker", [_SCREENING_ERROR, "[Output redacted: hook error — fail-closed]"]
+        "marker",
+        [
+            _SCREENING_ERROR,
+            "[Output redacted: hook error — fail-closed]",
+            "[Output redacted: not screened beyond the scan limit]",
+        ],
     )
     def test_refuses_the_text_of_an_output_that_was_blanked_as_a_whole(self, marker, tmp_path):
         output = self._decide(
@@ -974,22 +979,25 @@ class TestPostToolUseHook:
             {"type": "text", "text": "clean"},
         ]
 
-    def test_a_string_with_nothing_to_redact_is_passed_on_whole(self, monkeypatch):
-        # The scanner reads only the start of a very long string and returns
-        # that part. Its copy must not replace a string it found nothing in.
+    def test_a_string_longer_than_the_scan_limit_is_cut_where_the_scan_ended(self, monkeypatch):
+        # The scanner reads a string up to its limit. The model is handed that
+        # part and a marker in place of the rest, which the marker guard knows.
         import output_scanner
 
         monkeypatch.setattr(output_scanner, "_MAX_SCAN_LENGTH", 40)
-        hook_input = {
-            "hook_event_name": "PostToolUse",
-            "tool_name": "Bash",
-            "tool_response": {"stdout": "y" * 100, "stderr": "key=AKIAIOSFODNN7EXAMPLE"},
-        }
-        output = _run(post_tool_use_hook(hook_input, "test-long", {}))["hookSpecificOutput"]
-        assert output["updatedToolOutput"] == {
-            "stdout": "y" * 100,
-            "stderr": "key=[REDACTED-AWS_KEY]",
-        }
+        marker = output_scanner._SCAN_LIMIT_MARKER
+        assert hooks._REDACTION_MARKER_RE.fullmatch(marker)
+        for stderr, screened in (
+            ("key=AKIAIOSFODNN7EXAMPLE", "key=[REDACTED-AWS_KEY]"),
+            ("z" * 40, "z" * 40),  # as long as the limit: handed on whole
+        ):
+            hook_input = {
+                "hook_event_name": "PostToolUse",
+                "tool_name": "Bash",
+                "tool_response": {"stdout": "y" * 100, "stderr": stderr},
+            }
+            output = _run(post_tool_use_hook(hook_input, "test-long", {}))["hookSpecificOutput"]
+            assert output["updatedToolOutput"] == {"stdout": "y" * 40 + marker, "stderr": screened}
 
     def test_clean_structured_output_is_not_rewritten(self):
         hook_input = {

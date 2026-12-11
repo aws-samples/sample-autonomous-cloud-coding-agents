@@ -954,6 +954,8 @@ The `--scope` flag controls how long the approval carries forward within the run
 
 Approvals only affect the current task; they do not persist across tasks.
 
+A `bash_pattern:` scope approves a single command with its redirections (`2>&1`, `> out.log`). A command line that chains, pipes or substitutes another command (`;`, `&&`, `||`, `&`, `|`, a line break, `$(...)`, backticks, `<(...)` or `>(...)`, also inside quotes) is judged by the rules as if the scope were not set, and so is a path with a `..` segment under a `write_path:` scope.
+
 ### Denying a gate
 
 ```bash

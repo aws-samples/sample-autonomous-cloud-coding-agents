@@ -166,6 +166,8 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 
 # Scan only the first 5 MB of tool output to bound regex execution time.
 _MAX_SCAN_LENGTH = 5_000_000
+# Stands for the rest of a longer output: that part is not scanned and not returned.
+_SCAN_LIMIT_MARKER = "[Output redacted: not screened beyond the scan limit]"
 
 
 def scan_tool_output(content: str | None) -> ScanResult:
@@ -173,16 +175,19 @@ def scan_tool_output(content: str | None) -> ScanResult:
 
     Non-string values should be converted to ``str`` before calling.
     ``None`` and empty strings short-circuit to a clean result.
-    Content exceeding ``_MAX_SCAN_LENGTH`` is truncated before scanning.
+    Content exceeding ``_MAX_SCAN_LENGTH`` is cut there: ``_SCAN_LIMIT_MARKER``
+    stands for the rest, and the cut is the finding ``SCAN_LIMIT exceeded``.
     """
     if not content:
         return ScanResult(has_sensitive_content=False, redacted_content=content or "")
 
-    if len(content) > _MAX_SCAN_LENGTH:
-        content = content[:_MAX_SCAN_LENGTH]
-
     start = time.monotonic()
     findings: list[str] = []
+    marker = ""
+    if len(content) > _MAX_SCAN_LENGTH:
+        content = content[:_MAX_SCAN_LENGTH]
+        findings.append("SCAN_LIMIT exceeded")
+        marker = _SCAN_LIMIT_MARKER
     redacted = content
 
     for label, pattern in _PATTERNS:
@@ -193,7 +198,7 @@ def scan_tool_output(content: str | None) -> ScanResult:
     elapsed_ms = (time.monotonic() - start) * 1000
     return ScanResult(
         has_sensitive_content=len(findings) > 0,
-        redacted_content=redacted,
+        redacted_content=redacted + marker,
         findings=findings,
         duration_ms=elapsed_ms,
     )

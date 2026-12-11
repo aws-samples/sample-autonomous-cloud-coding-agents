@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
@@ -354,11 +355,17 @@ class ApprovalAllowlist:
             cmd = tool_input.get("command", "")
             # fnmatch semantics documented as Cedar-`like` superset (§5.5).
             if any(fnmatch(cmd, pat) for pat in self._bash_patterns):
-                return True
+                # A bash_pattern scope covers one command. A line that can go on to another is
+                # not covered: one with `;`, `|`, a line break, a backtick, `$(`, `<(`, `>(` or
+                # an `&` that is not part of a redirection (`2>&1`, `&>file`).
+                # ponytail: the raw text is searched, so a quoted `;` or `|` counts as well and
+                # that command is not pre-approved; a shell lexer would tell them apart.
+                return not re.search(r"[;|\n`]|(?<![<>])&(?!>)|\\[<>]&|[$<>]\(", cmd)
         if tool_name in ("Write", "Edit"):
             fp = tool_input.get("file_path", "")
             if any(fnmatch(fp, pat) for pat in self._write_path_patterns):
-                return True
+                # A write_path scope covers no path with a parent-directory (`..`) segment.
+                return ".." not in fp.split("/")
         return False
 
 
