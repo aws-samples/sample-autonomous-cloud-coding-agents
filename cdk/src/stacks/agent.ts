@@ -206,6 +206,7 @@ function linearVaultWorkloadName(stack: Stack): string {
     : LINEAR_VAULT_WORKLOAD_PREFIX;
 }
 
+const RECONCILER_DLQ_ALARM_PERIOD_MINUTES = 5;
 const WEBHOOK_SCREENING_ALARM_PERIOD_MINUTES = 5;
 
 /**
@@ -2254,6 +2255,22 @@ export class AgentStack extends Stack {
       // because the widest inline deployment fills the root stack's resource budget.
       ...webhookScreeningAlarms(concurrencyMaintenance, issueOrchestrationEnabled),
       prOutcomeSweep.errorAlarm,
+      // The other DLQ alarms belong to their constructs. This one is created here, in the maintenance
+      // stack, because the widest inline deployment fills the root stack's resource budget.
+      new cloudwatch.Alarm(concurrencyMaintenance, 'ReconcilerDlqDepthAlarm', {
+        metric: orchestrationReconciler.dlq.metricApproximateNumberOfMessagesVisible({
+          period: Duration.minutes(RECONCILER_DLQ_ALARM_PERIOD_MINUTES),
+          statistic: 'Maximum',
+        }),
+        threshold: 1,
+        evaluationPeriods: 1,
+        comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription:
+          'The dead-letter queue of the orchestration reconciler holds a message: records of the task stream '
+          + 'failed every retry, so an orchestration child may not have been released, or a task\'s cost not '
+          + 'rolled up into its budget. Check the logs of the OrchestrationReconciler function for the error.',
+      }),
     );
 
     // #812: the Linear webhook processor announces a revoked authorization here.

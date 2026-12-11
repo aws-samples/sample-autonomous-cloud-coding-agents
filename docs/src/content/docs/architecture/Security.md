@@ -232,10 +232,12 @@ The platform's memory system ([MEMORY.md](/sample-autonomous-cloud-coding-agents
 
 ### AgentCore Memory
 
-AgentCore Memory has no native backup mechanism. Mitigation:
+AgentCore Memory has no native backup mechanism, and the platform adds none today.
 
-- **Periodic S3 export** - Scheduled Lambda exports memory records per namespace to a versioned S3 bucket (`s3://bgagent-memory-backups/{date}/{namespace}.json`).
-- **Purge mechanism** - Search by namespace and time range, delete via `delete_memory_records`. S3 exports provide pre-poisoning restore capability.
+**Planned, not built:**
+
+- **Periodic S3 export** - A scheduled Lambda would export memory records per namespace to a versioned S3 bucket, one object per date and namespace.
+- **Purge mechanism** - Would search by namespace and time range and delete the records found. The S3 exports would provide pre-poisoning restore capability.
 
 ### Recovery procedures
 
@@ -243,7 +245,7 @@ AgentCore Memory has no native backup mechanism. Mitigation:
 |---|---|---|
 | DynamoDB corruption | Restore from PITR to new table | Minutes to hours |
 | Poisoned memory rule | Query namespace + content search, delete | Minutes |
-| Bulk memory corruption | Restore from S3 export, re-import | Hours |
+| Bulk memory corruption | None today: nothing is exported, so there is nothing to restore from | n/a |
 
 ## Known limitations
 
@@ -251,7 +253,7 @@ AgentCore Memory has no native backup mechanism. Mitigation:
 |---|---|---|
 | Shared GitHub PAT | One token for all repos. No per-user repo scoping. | Planned: GitHub App + AgentCore Token Vault for per-task, repo-scoped tokens |
 | Input-only Bedrock Guardrails | Model output during execution is not screened by Guardrails | PostToolUse hook screens tool outputs for secrets/PII via regex |
-| No memory rollback | 365-day expiration is the only cleanup | S3 exports provide manual restore capability |
+| No memory rollback | 365-day expiration is the only cleanup | None today. The S3 export is planned, not built (see Data protection) |
 | No MFA | Cognito MFA disabled for CLI auth flow | Enable for production deployments |
 | No customer-managed KMS | AWS-managed encryption keys | Add customer-managed KMS if required by compliance |
 | CORS fully open | `ALL_ORIGINS` configured for CLI | Restrict origins for browser clients |
