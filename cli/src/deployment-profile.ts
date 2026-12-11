@@ -190,7 +190,6 @@ export function writeDeploymentProfile(
   return file;
 }
 
-/** Whether `dir` is an ABCA checkout root: it holds `cdk/cdk.json` and `mise.toml`. */
 export function isRepoRoot(dir: string): boolean {
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- literal segments under a directory the operator chose
   return fs.existsSync(path.join(dir, 'cdk', 'cdk.json')) && fs.existsSync(path.join(dir, 'mise.toml'));
