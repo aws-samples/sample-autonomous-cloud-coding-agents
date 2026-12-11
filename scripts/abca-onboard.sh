@@ -202,15 +202,18 @@ _live_progress() {  # _live_progress name log cmd... → runs cmd, showing one s
 }
 
 # ---------- argument parsing ----------
+need_value() {  # need_value "$@" → stops with a clear message if the option has no value
+  [ $# -ge 2 ] || die "$1 needs a value (see --help)"
+}
 while [ $# -gt 0 ]; do
   case "$1" in
-    --dir)        DIR="$2"; shift 2 ;;
-    --profile)    PROFILE="$2"; shift 2 ;;
-    --region)     REGION="$2"; shift 2 ;;
-    --stack-name) STACK_NAME="$2"; shift 2 ;;
-    --repo)       TARGET_REPO="$2"; shift 2 ;;
-    --email)      EMAIL="$2"; shift 2 ;;
-    --container-engine) CONTAINER_ENGINE="$2"; shift 2 ;;
+    --dir)        need_value "$@"; DIR="$2"; shift 2 ;;
+    --profile)    need_value "$@"; PROFILE="$2"; shift 2 ;;
+    --region)     need_value "$@"; REGION="$2"; shift 2 ;;
+    --stack-name) need_value "$@"; STACK_NAME="$2"; shift 2 ;;
+    --repo)       need_value "$@"; TARGET_REPO="$2"; shift 2 ;;
+    --email)      need_value "$@"; EMAIL="$2"; shift 2 ;;
+    --container-engine) need_value "$@"; CONTAINER_ENGINE="$2"; shift 2 ;;
     --verbose)    VERBOSE=1; shift ;;
     --full-build) FULL_BUILD=1; shift ;;
     --dry-run)    DRY_RUN=1; shift ;;
@@ -246,7 +249,10 @@ chmod 700 "$STATE_DIR" "$LOG_DIR" 2>/dev/null || true  # also tightens a directo
 # pid in one atomic step, so there is no moment where the lock exists without an owner.
 LOCK_FILE="$STATE_DIR/lock"
 lock_holder_alive() {  # lock_holder_alive PID → 0 if PID is a running copy of this script
-  [ -n "$1" ] && ps -p "$1" -o command= 2>/dev/null | grep -q 'abca-onboard'
+  [ -n "$1" ] || return 1
+  if ps -p "$$" >/dev/null 2>&1; then ps -p "$1" -o command= 2>/dev/null | grep -q 'abca-onboard'
+  else kill -0 "$1" 2>/dev/null  # no working ps (slim containers, sandboxes): any live pid counts as the holder
+  fi
 }
 take_lock() {
   if ! ln -s "$$" "$LOCK_FILE" 2>/dev/null; then
@@ -294,6 +300,8 @@ teardown_cmd() {
   printf 'cd %q && ./scripts/abca-onboard.sh --teardown --stack-name %s%s%s' "$DIR" "$STACK_NAME" \
     "${PROFILE:+ --profile $PROFILE}" "${REGION:+ --region $REGION}"
 }
+# The CLI command prefix to show people: the path is quoted, so a folder with a space pastes as-is.
+cli_cmd() { printf 'cd %q/cli && node lib/bin/bgagent.js' "$DIR"; }
 TODO_FILE="$LOG_DIR/$RUN_ID-todo.txt"
 
 # Default --dir: the ABCA checkout this is run from (works in git worktrees too), else a fresh clone.
@@ -336,23 +344,25 @@ deploy_target() { printf '%s/%s/%s' "${ACCOUNT_ID:-}" "$REGION" "$STACK_NAME"; }
 same_target_as_last_deploy() { [ -n "$SAVED_TARGET" ] && [ "$SAVED_TARGET" = "$(deploy_target)" ]; }
 
 # ---------- resume: skip slow steps that already succeeded for exactly this code ----------
-code_fingerprint() {  # commit + every local change (tracked and untracked); run inside the checkout
+code_fingerprint() {  # code_fingerprint [STEP] → commit + every local change (tracked and untracked); run inside the checkout
   # Not the deployment profile: it changes what gets deployed, not what gets installed or built,
   # and bgagent setup decides about it itself. `|| true`: an untracked entry shasum can't read (a
   # nested repository, a dangling symlink) must not end the script under set -e and pipefail.
-  { git rev-parse HEAD; git diff HEAD
+  # Not cdk/cdk.json for install: choose_repo edits it after install, and no dependency comes from it.
+  local excl=.; [ "${1:-}" != install ] || excl=':(exclude)cdk/cdk.json'  # "." again is a no-op (no empty arrays: bash 3.2 and set -u)
+  { git rev-parse HEAD; git diff HEAD -- . "$excl"
     git ls-files --others --exclude-standard -z -- . ':(exclude)abca.deployment*.json' | xargs -0 shasum 2>/dev/null || true
   } | shasum -a 256 | cut -c1-16
 }
 
-step_fingerprint() {  # step_fingerprint [EXTRA] → code fingerprint, plus settings that change the step's result
-  if [ -z "${1:-}" ]; then code_fingerprint; else printf '%s|%s' "$(code_fingerprint)" "$1" | shasum -a 256 | cut -c1-16; fi
+step_fingerprint() {  # step_fingerprint STEP [EXTRA] → code fingerprint, plus settings that change the step's result
+  if [ -z "${2:-}" ]; then code_fingerprint "$1"; else printf '%s|%s' "$(code_fingerprint "$1")" "$2" | shasum -a 256 | cut -c1-16; fi
 }
 
 resume_step() {  # resume_step NAME [EXTRA] → 0 (skip it) if NAME succeeded for this exact code (and EXTRA) and you agree
   [ "$DRY_RUN" = 1 ] && return 1
   local line when
-  line="$(grep "^$1|$(step_fingerprint "${2:-}")|" "$PROGRESS_FILE" 2>/dev/null | tail -n 1 || true)"
+  line="$(grep "^$1|$(step_fingerprint "$1" "${2:-}")|" "$PROGRESS_FILE" 2>/dev/null | tail -n 1 || true)"
   [ -n "$line" ] || return 1
   when="$(date -r "${line##*|}" '+%Y-%m-%d %H:%M' 2>/dev/null || echo 'an earlier run')"
   confirm_yes "'$1' already succeeded for this exact code ($when). Skip it?"
@@ -360,7 +370,7 @@ resume_step() {  # resume_step NAME [EXTRA] → 0 (skip it) if NAME succeeded fo
 
 mark_done() {  # mark_done NAME [EXTRA] → remember that NAME succeeded for the current code (and EXTRA)
   [ "$DRY_RUN" = 1 ] && return 0
-  local fp; fp="$(step_fingerprint "${2:-}")"
+  local fp; fp="$(step_fingerprint "$1" "${2:-}")"
   { grep -v "^$1|" "$PROGRESS_FILE" 2>/dev/null || true; printf '%s|%s|%s\n' "$1" "$fp" "$(date +%s)"; } >"$PROGRESS_FILE.tmp"
   mv "$PROGRESS_FILE.tmp" "$PROGRESS_FILE"
 }
@@ -550,7 +560,7 @@ checkout() {
         || die "could not pull the latest changes (see above)."
       # git exits 0 even when re-applying the autostash conflicts, leaving conflict markers behind.
       if [ "$DRY_RUN" = 0 ] && [ -n "$(git -C "$DIR" diff --name-only --diff-filter=U)" ]; then
-        die "the pull succeeded, but your local cdk/cdk.json change conflicts with upstream. Your version is kept in 'git stash list'. Take upstream's version with: git -C $DIR checkout HEAD -- cdk/cdk.json, then re-run (the script sets blueprintRepo again)."
+        die "the pull succeeded, but your local cdk/cdk.json change conflicts with upstream. Your version is kept in 'git stash list'. Take upstream's version with: git -C $(printf %q "$DIR") checkout HEAD -- cdk/cdk.json, then re-run (the script sets blueprintRepo again)."
       fi
     fi
   elif [ -d "$DIR" ] && [ -n "$(ls -A "$DIR" 2>/dev/null)" ]; then
@@ -610,7 +620,8 @@ choose_aws_account() {  # sets PROFILE and REGION; never silently inherits $AWS_
       i=$((i + 1))
     done
     printf '    n) Add a new AWS account\n'
-    choice="$(ask "Choose" "$suggested")"
+    # Asked even under --yes: with no remembered profile, its default would add a new account.
+    choice="$(AUTO_YES=0 ask "Choose" "$suggested")"
     case "$choice" in
       n|N) add_aws_account ;;
       *[!0-9]*|'') die "invalid choice '$choice'" ;;
@@ -656,9 +667,16 @@ ensure_aws_session() {  # re-check before slow AWS steps: sessions can expire du
 }
 
 # "prod"/"prd" anywhere (ProdAdmin, acme-prod, acme-production), but not inside "product"
-# (ProductEngineer). "production" is folded to "prod" first, since it contains "product".
+# (ProductEngineer) or "nonprod"/"non-prod"/"nonprd" (the sandbox accounts this script is for).
+# "production" is folded to "prod" first, since it contains "product". "preprod" still stops.
 looks_like_prod() {  # looks_like_prod LOWERCASE-TEXT → 0 if it looks like production
-  printf '%s' "$1" | sed 's/production/prod/g; s/product//g' | grep -Eq 'prod|prd'
+  printf '%s' "$1" | sed -E 's/production/prod/g; s/non-?pro?d//g; s/product//g' | grep -Eq 'prod|prd'
+}
+
+# The caller ARN without an assumed role's session name: the session is often the person's
+# login (sprodan@…), which says nothing about the account.
+guard_caller() {  # guard_caller ARN → the ARN to match against, minus any role session name
+  case "$1" in *:assumed-role/*/*) printf '%s' "${1%/*}" ;; *) printf '%s' "$1" ;; esac
 }
 
 aws_identity() {
@@ -680,7 +698,7 @@ aws_identity() {
   printf '  Region  : %s\n' "$REGION"
 
   local haystack
-  haystack="$(printf '%s %s %s' "$ACCOUNT_ALIAS" "$CALLER_ARN" "${AWS_PROFILE:-}" | tr '[:upper:]' '[:lower:]')"
+  haystack="$(printf '%s %s %s' "$ACCOUNT_ALIAS" "$(guard_caller "$CALLER_ARN")" "${AWS_PROFILE:-}" | tr '[:upper:]' '[:lower:]')"
   looks_like_prod "$haystack" \
     && die "this looks like a PRODUCTION account or role (matched 'prod'/'prd'/'production'). Use a dedicated sandbox account."
   case "$haystack" in
@@ -808,7 +826,7 @@ choose_repo() {
     # Edit the one key in place instead of re-serialising the file, so the rest keeps the
     # project's formatting and the diff against upstream stays one line.
     run set_blueprint_repo cdk/cdk.json "$TARGET_REPO"
-    ok "set blueprintRepo=$TARGET_REPO in cdk/cdk.json (a local change in your checkout)"
+    [ "$DRY_RUN" = 1 ] || ok "set blueprintRepo=$TARGET_REPO in cdk/cdk.json (a local change in your checkout)"
   fi
 }
 
@@ -1029,13 +1047,13 @@ configure_cli() {
   current="$(cli_api_url)"
   here="$(stack_output ApiUrl)" || {
     fail "could not read the stack's ApiUrl (see above)"
-    todo "Point the CLI at this stack:  cd $DIR/cli && node lib/bin/bgagent.js configure --region $REGION --stack-name $STACK_NAME"
+    todo "Point the CLI at this stack:  $(cli_cmd) configure --region $REGION --stack-name $STACK_NAME"
     return 1; }
   if [ -n "$current" ] && [ "${current%/}" != "${here%/}" ]; then
     warn "the bgagent CLI on this Mac points at another deployment: $current"
     warn "re-pointing it signs the CLI out of that one (its login belongs to another user pool)"
     confirm_warning "Point the CLI at $STACK_NAME instead?" \
-      || { todo "Point the CLI at this stack when you're ready:  cd $DIR/cli && node lib/bin/bgagent.js configure --region $REGION --stack-name $STACK_NAME"; return 0; }
+      || { todo "Point the CLI at this stack when you're ready:  $(cli_cmd) configure --region $REGION --stack-name $STACK_NAME"; return 0; }
   fi
   run bgagent configure --region "$REGION" --stack-name "$STACK_NAME" || return 1
   CLI_POINTED=1
@@ -1068,7 +1086,7 @@ set_github_token() {
     0) ok "kept the stored GitHub token"; return 0 ;;
     2) # Never answered by --yes: storing replaces a token that may be fine.
        if confirm_warning "A GitHub token may already be stored. Skip this step and keep whatever is there?"; then
-         todo "Check the GitHub token is stored (store it only if it is missing):  cd $DIR/cli && node lib/bin/bgagent.js github set-token --region $REGION --stack-name $STACK_NAME"
+         todo "Check the GitHub token is stored (store it only if it is missing):  $(cli_cmd) github set-token --region $REGION --stack-name $STACK_NAME"
          warn "skipped; a task fails at its start if the token is missing or can't push"
          return 0
        fi ;;
@@ -1084,7 +1102,7 @@ set_github_token() {
     "Come back here, answer y below, and paste it at the prompt (it will not be shown)"
   confirm "Ready to store the token now?" || {
     warn "skipped"
-    todo "Store the GitHub token:  cd $DIR/cli && node lib/bin/bgagent.js github set-token --region $REGION --stack-name $STACK_NAME"
+    todo "Store the GitHub token:  $(cli_cmd) github set-token --region $REGION --stack-name $STACK_NAME"
     return 1; }
   run bgagent github set-token --region "$REGION" --stack-name "$STACK_NAME"
 }
@@ -1114,7 +1132,7 @@ create_user_and_login() {
   if [ "$DRY_RUN" = 1 ]; then
     status=NONE
   else
-    status="$(user_status "$EMAIL")" || { todo "Create your user:  cd $DIR/cli && node lib/bin/bgagent.js admin invite-user $EMAIL --region $REGION --stack-name $STACK_NAME"; return 1; }
+    status="$(user_status "$EMAIL")" || { todo "Create your user:  $(cli_cmd) admin invite-user $EMAIL --region $REGION --stack-name $STACK_NAME"; return 1; }
   fi
   case "$status" in
     NONE)
@@ -1131,7 +1149,7 @@ create_user_and_login() {
         # password is lost, so set a new one. It lands in the same file, so the steps below apply.
         warn "$EMAIL was invited but never signed in, and its one-time password file is gone"
         confirm_warning "Set a new password for $EMAIL (written to $invite, never printed)?" \
-          || { todo "Set a password:  cd $DIR/cli && node lib/bin/bgagent.js admin reset-password $EMAIL --region $REGION --stack-name $STACK_NAME"; return 1; }
+          || { todo "Set a password:  $(cli_cmd) admin reset-password $EMAIL --region $REGION --stack-name $STACK_NAME"; return 1; }
         run bgagent admin reset-password "$EMAIL" --region "$REGION" --stack-name "$STACK_NAME" || return 1
         reset=1
       fi ;;
@@ -1141,13 +1159,13 @@ create_user_and_login() {
       [ -f "$invite" ] && todo "Delete the old one-time password file (it no longer works):  rm $invite" ;;
   esac
   if [ "$CLI_POINTED" != 1 ]; then
-    todo "Sign in once the CLI points at this stack:  cd $DIR/cli && node lib/bin/bgagent.js login --username $EMAIL"
+    todo "Sign in once the CLI points at this stack:  $(cli_cmd) login --username $EMAIL"
     return 1
   fi
   [ "$DRY_RUN" = 1 ] && { run bgagent login --username "$EMAIL"; return; }
   if [ -n "$existing" ]; then
     bgagent login --username "$EMAIL" && { ok "signed in as $EMAIL"; return 0; }
-    todo "Finish signing in:  cd $DIR/cli && node lib/bin/bgagent.js login --username $EMAIL  (forgot it? cd $DIR/cli && node lib/bin/bgagent.js admin reset-password $EMAIL --region $REGION --stack-name $STACK_NAME)"
+    todo "Finish signing in:  $(cli_cmd) login --username $EMAIL  (forgot it? $(cli_cmd) admin reset-password $EMAIL --region $REGION --stack-name $STACK_NAME)"
     return 1
   fi
 
@@ -1168,7 +1186,7 @@ create_user_and_login() {
       "${paste_step/one-time password/new password}" \
       "\$ grep 'password:' $invite" \
       "This password was generated for you and is permanent. After signing in, choose your own:" \
-      "\$ cd $DIR/cli && node lib/bin/bgagent.js change-password" \
+      "\$ $(cli_cmd) change-password" \
       "Then delete the file."
   else
     action "sign in for the first time and choose your password" \
@@ -1200,7 +1218,7 @@ create_user_and_login() {
     confirm_yes "Try again?" || break
   done
   [ -n "$copied" ] && { printf '' | pbcopy; CLEAR_CLIPBOARD=0; }
-  todo "Finish signing in:  cd $DIR/cli && node lib/bin/bgagent.js login --username $EMAIL"
+  todo "Finish signing in:  $(cli_cmd) login --username $EMAIL"
   return 1
 }
 
@@ -1222,7 +1240,7 @@ smoke_test() {
   fi
   fail "the smoke test did not open a pull request$([ "$rc" = 0 ] || printf ' (bgagent exited %s)' "$rc"). Task details:"
   printf '%s\n' "$out" | sed 's/^/    /'
-  todo "Find out why the smoke task failed:  cd $DIR/cli && node lib/bin/bgagent.js list   (then: node lib/bin/bgagent.js status <task-id>)"
+  todo "Find out why the smoke task failed:  $(cli_cmd) list   (then: node lib/bin/bgagent.js status <task-id>)"
   return 1
 }
 
@@ -1246,7 +1264,7 @@ next_steps() {
   fi
   action "give the agent its first task" \
     "Describe the work in words and wait for the pull request:" \
-    "\$ cd $DIR/cli && node lib/bin/bgagent.js submit --repo $TARGET_REPO --task \"Describe the change\" --wait" \
+    "\$ $(cli_cmd) submit --repo $TARGET_REPO --task \"Describe the change\" --wait" \
     "Or hand it a GitHub issue (forks often have Issues turned off; enable them in the repo settings):" \
     "\$ node lib/bin/bgagent.js submit --repo $TARGET_REPO --issue 1 --wait" \
     "Check on running tasks any time:" \

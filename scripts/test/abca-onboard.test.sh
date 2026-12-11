@@ -24,13 +24,18 @@ source "$SCRIPT"
 set +e  # the script turns on -e; the tests check exit codes themselves
 
 # --- production guard ---
-for name in prod prd production acme-production productionadmin awsreservedsso_prodadmin_abc acmeprod teamprod proddeployrole product-prod; do
+for name in prod prd production acme-production productionadmin awsreservedsso_prodadmin_abc acmeprod teamprod proddeployrole product-prod preprod nonprod-and-prod; do
   expect_ok "looks_like_prod '$name'" looks_like_prod "$name"
 done
 # Substring match on purpose (errs towards stopping): "reproducer" is blocked too.
-for name in productengineer product-team "admin/dev-user abca-111122223333" sandbox-dev; do
+for name in productengineer product-team "admin/dev-user abca-111122223333" sandbox-dev nonprod non-prod nonprd acme-nonprod-sandbox nonproduction; do
   expect_fail "looks_like_prod '$name' should be allowed" looks_like_prod "$name"
 done
+# The role session name (often a login) is not matched; the role name is.
+expect_eq "session name dropped" "$(guard_caller 'arn:aws:sts::111122223333:assumed-role/Dev/sprodan@example.com')" \
+  'arn:aws:sts::111122223333:assumed-role/Dev'
+expect_eq "IAM user kept" "$(guard_caller 'arn:aws:iam::111122223333:user/ci')" 'arn:aws:iam::111122223333:user/ci'
+expect_ok "a prod role still stops" looks_like_prod "$(guard_caller 'arn:aws:sts::111122223333:assumed-role/ProdAdmin/me' | tr '[:upper:]' '[:lower:]')"
 
 # --- stack name: only names the least-privilege bootstrap allows ---
 out="$(bash "$SCRIPT" --stack-name my-stack --no-aws 2>&1)"; code=$?
@@ -45,6 +50,9 @@ expect_eq "teardown: an older script's name is still removable" "$(stack_name_pr
 case "$(stack_name_problem bad_name 1)" in *"not a valid CloudFormation stack name"*) pass ;; *) failt "teardown still checks the CloudFormation pattern" ;; esac
 out="$(bash "$SCRIPT" --bogus 2>&1)"; code=$?
 expect_eq "unknown option exits 1" "$code" 1
+out="$(bash "$SCRIPT" --profile 2>&1)"; code=$?
+expect_eq "option without its value exits 1" "$code" 1
+case "$out" in *"--profile needs a value"*) pass ;; *) failt "option without its value: $out" ;; esac
 out="$(bash "$SCRIPT" --help)"; code=$?
 expect_eq "--help exits 0" "$code" 0
 case "$out" in *"--teardown"*"Requires the macOS default bash"*) pass ;; *) failt "--help prints the whole header" ;; esac
@@ -100,9 +108,12 @@ wait "$holder"
 expect_fail "lock removed on exit" test -L "$d/lock"
 ln -s 999999 "$d/lock"
 expect_eq "stale lock taken over" "$(bash "$d/abca-onboard-child.sh" 2>&1)" took
-sleep 30 & other=$!; ln -s "$other" "$d/lock"
-expect_eq "pid reused by another program: taken over" "$(bash "$d/abca-onboard-child.sh" 2>&1)" took
-kill "$other" 2>/dev/null; wait "$other" 2>/dev/null
+# Telling another program from this script needs ps; without it (slim containers) any live pid holds the lock.
+if ps -p "$$" >/dev/null 2>&1; then
+  sleep 30 & other=$!; ln -s "$other" "$d/lock"
+  expect_eq "pid reused by another program: taken over" "$(bash "$d/abca-onboard-child.sh" 2>&1)" took
+  kill "$other" 2>/dev/null; wait "$other" 2>/dev/null
+fi
 
 # --- stack_status: only "does not exist" means NONE ---
 aws() { printf '%s' "$AWS_STUB_OUT"; [ "$AWS_STUB_RC" = 0 ]; }
@@ -137,6 +148,13 @@ out="$(bash -c 'f="$1" d="$2"; set --; source "$f"; set -eo pipefail; cd "$d"; f
 case "$out" in ok:?*) pass ;; *) failt "a dangling symlink stops the fingerprint: $out" ;; esac
 printf 'x' >"$repo/new-file"
 expect_fail "an untracked file changes the fingerprint" test "$(cd "$repo" && code_fingerprint)" = "$fp0"
+# The blueprintRepo edit to cdk/cdk.json (made after install) doesn't redo the install, but does count for build/deploy.
+mkdir -p "$repo/cdk"; printf '{ "context": {} }\n' >"$repo/cdk/cdk.json"
+( cd "$repo" && git add -A && git -c user.email=t@t -c user.name=t commit -q -m cdk )
+fpi="$(cd "$repo" && code_fingerprint install)"; fpb="$(cd "$repo" && code_fingerprint build)"
+set_blueprint_repo "$repo/cdk/cdk.json" me/game
+expect_eq "cdk.json edit: install fingerprint unchanged" "$(cd "$repo" && code_fingerprint install)" "$fpi"
+expect_fail "cdk.json edit: build fingerprint changes" test "$(cd "$repo" && code_fingerprint build)" = "$fpb"
 
 # --- --yes takes the safe default for confirm_no ---
 AUTO_YES=1; expect_fail "confirm_no under --yes is no" eval 'confirm_no "Install x?" >/dev/null </dev/null'; AUTO_YES=0
