@@ -29,6 +29,17 @@ updates:
     groups:
       all-docker:
         patterns: ["*"]
+    ignore:
+      # The agent image stays on the Python line the other pins name
+      # (agent/mise.toml, agent/.python_version, ruff and ty target 3.13).
+      # cedarpy 4.12.2 ships no Python 3.15 wheel for aarch64, so on 3.15 the
+      # arm64 image compiles the Cedar engine from source; CI builds amd64
+      # only and cannot see that. Move the Python line by hand, with those
+      # pins. Digest and patch updates of the same tag still arrive.
+      - dependency-name: "python"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
 
   - package-ecosystem: "uv"
     directories:
@@ -48,6 +59,17 @@ updates:
       # Cedar engine parity — bump in lockstep with @cedar-policy/cedar-wasm via a
       # dedicated coordinated PR. See docs/design/CEDAR_HITL_GATES.md §15.6 (decision #23).
       - dependency-name: "cedarpy"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
+      # Held on purpose at the version agent/pyproject.toml pins: the reason
+      # is in the comment above that pin. The SDK bundles a Claude CLI that
+      # must match the one agent/Dockerfile installs
+      # (test_claude_cli_lockstep.py), so it moves by hand, with the
+      # Dockerfile, once that reason is settled. `update-types` does not
+      # apply to security updates.
+      - dependency-name: "claude-agent-sdk"
         update-types:
           - "version-update:semver-major"
           - "version-update:semver-minor"
@@ -91,5 +113,12 @@ updates:
       # eslint step and the emulator suite, which holds back every other npm
       # update. Move to TypeScript 7 by hand once typescript-eslint supports it.
       - dependency-name: "typescript"
+        update-types:
+          - "version-update:semver-major"
+      # cdk-nag 3 removes NagSuppressions and NagPackSuppression and no longer
+      # ships its rule packs as aspects; cdk/ has NagSuppressions calls in 30
+      # source files and does not compile against it. Migrate in a PR of its
+      # own, then drop this hold.
+      - dependency-name: "cdk-nag"
         update-types:
           - "version-update:semver-major"
