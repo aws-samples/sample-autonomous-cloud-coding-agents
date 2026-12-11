@@ -855,9 +855,23 @@ describe('jira-webhook-processor handler', () => {
       .mockResolvedValueOnce({ Items: [{ jira_cloud_id: 'cloud-1', status: 'active' }] }) // Scan
       .mockResolvedValueOnce({ Item: { repo: 'org/repo', status: 'active', label_filter: 'bgagent' } }) // project mapping
       .mockResolvedValueOnce({ Item: { platform_user_id: 'user-1', status: 'active' } }); // user mapping
-    createTaskCoreMock.mockResolvedValue({ task_id: 'T1' });
+    createTaskCoreMock.mockResolvedValue({ statusCode: 201, body: '{}' });
     await handler(eventWith(payload));
-    expect(createTaskCoreMock).toHaveBeenCalled();
+    expect(createTaskCoreMock).toHaveBeenCalledTimes(1);
+    const [request, context] = createTaskCoreMock.mock.calls[0];
+    expect(request).toEqual({
+      repo: 'org/repo',
+      task_description: 'ENG-42: Fix the login bug\n\nUsers cannot log in.',
+      workflow_ref: 'coding/new-task-v1',
+    });
+    expect(context).toMatchObject({
+      userId: 'user-1',
+      channelSource: 'jira',
+      channelMetadata: { jira_cloud_id: 'cloud-1', jira_project_key: 'ENG', jira_issue_id: '10001', jira_issue_key: 'ENG-42' },
+    });
+    // The mapping was read under the tenant that the registry scan returned.
+    expect(ddbSend.mock.calls[1][0].input.Key.jira_project_identity).toBe('cloud-1#ENG');
+    expect(reportIssueFailureMock).not.toHaveBeenCalled();
     expect(ddbSend.mock.calls[0][0].input.ConsistentRead).toBe(true);
   });
 

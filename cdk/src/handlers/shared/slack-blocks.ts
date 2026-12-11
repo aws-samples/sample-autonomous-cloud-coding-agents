@@ -129,6 +129,8 @@ export function renderSlackBlocks(
 function taskCreatedMessage(
   task: Pick<TaskRecord, 'task_id' | 'repo' | 'task_description'>,
 ): SlackMessage {
+  // The description is the text of a Slack message, where Slack has already written a typed `&`, `<` or `>`
+  // as an entity. Escaping it here would show the entity.
   const desc = task.task_description
     ? `\n${truncate(task.task_description, 200)}`
     : '';
@@ -171,7 +173,7 @@ function taskFailedMessage(
   const reason = task.error_message
     ?? (eventMetadata?.error as string | undefined)
     ?? 'Unknown error';
-  const text = `:x: *Task failed* for \`${task.repo}\`\n_Reason:_ ${truncate(reason, TASK_FAILED_REASON_MAX_LEN)}`;
+  const text = `:x: *Task failed* for \`${task.repo}\`\n_Reason:_ ${escapeMrkdwn(truncate(reason, TASK_FAILED_REASON_MAX_LEN))}`;
   return {
     text: `Task failed for ${task.repo}`,
     blocks: [section(text)],
@@ -216,7 +218,7 @@ function taskStrandedMessage(
   const priorStatus = typeof eventMetadata?.prior_status === 'string'
     ? eventMetadata.prior_status
     : undefined;
-  const detail = priorStatus ? ` (last status: ${priorStatus})` : '';
+  const detail = priorStatus ? ` (last status: ${escapeMrkdwn(priorStatus)})` : '';
   const text = `:warning: *Task stranded* for \`${task.repo}\`${detail}`;
   return {
     text: `Task stranded for ${task.repo}`,
@@ -238,9 +240,9 @@ function agentErrorMessage(
     ? eventMetadata.message_preview
     : undefined;
   const detail = errorType
-    ? `\n_Type:_ \`${errorType}\``
+    ? `\n_Type:_ \`${escapeMrkdwn(errorType)}\``
     : '';
-  const previewLine = preview ? `\n${truncate(preview, 200)}` : '';
+  const previewLine = preview ? `\n${escapeMrkdwn(truncate(preview, 200))}` : '';
   const text = `:rotating_light: *Agent error* during \`${task.repo}\`${detail}${previewLine}`;
   return {
     text: `Agent error during ${task.repo}`,
@@ -257,6 +259,11 @@ function simpleStatusMessage(
     text: `${label} for ${task.repo}`,
     blocks: [section(text)],
   };
+}
+
+/** For plain text. Slack reads `&`, `<` and `>` in mrkdwn as markup; sent as these entities, they are shown as typed. */
+function escapeMrkdwn(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 function section(text: string): SectionBlock {

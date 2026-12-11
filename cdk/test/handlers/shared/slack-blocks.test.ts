@@ -202,4 +202,23 @@ describe('renderSlackBlocks', () => {
     expect(text.length).toBeLessThan(400);
     expect(text).toContain('...');
   });
+
+  const TYPED = 'a < b && c > d <e> & f';
+  const SENT = 'a &lt; b &amp;&amp; c &gt; d &lt;e&gt; &amp; f';
+
+  test.each([
+    ['the failure reason of a task', 'task_failed', { error_message: TYPED }, undefined],
+    ['the failure reason of an event', 'task_failed', {}, { error: TYPED }],
+    ['a prior status', 'task_stranded', {}, { prior_status: TYPED }],
+    ['an agent error type and preview', 'agent_error', {}, { error_type: TYPED, message_preview: TYPED }],
+  ])('sends %s with &, < and > as entities', (_what, eventType, task, metadata) => {
+    const text = sectionText(renderSlackBlocks(eventType, { ...baseTask, ...task }, metadata).blocks[0]);
+    expect(text).toContain(SENT);
+    expect(text).not.toMatch(/[<>]|&(?!amp;|lt;|gt;)/);
+  });
+
+  test('sends a task description as Slack delivered it, without escaping its entities again', () => {
+    const task = { ...baseTask, task_description: 'a &lt; b &amp; c' };
+    expect(sectionText(renderSlackBlocks('task_created', task).blocks[0])).toContain('\na &lt; b &amp; c\n');
+  });
 });
