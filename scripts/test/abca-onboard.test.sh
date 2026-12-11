@@ -24,7 +24,7 @@ source "$SCRIPT"
 set +e  # the script turns on -e; the tests check exit codes themselves
 
 # --- production guard ---
-for name in prod prd production acme-production productionadmin awsreservedsso_prodadmin_abc acmeprod teamprod proddeployrole product-prod preprod nonprod-and-prod; do
+for name in prod prd production acme-production productionadmin awsreservedsso_prodadmin_abc acmeprod teamprod proddeployrole product-prod preprod nonprod-and-prod canon-prod shannon-prod vernon-prd anon-prod lebanon-production acmenonprod; do
   expect_ok "looks_like_prod '$name'" looks_like_prod "$name"
 done
 # Substring match on purpose (errs towards stopping): "reproducer" is blocked too.
@@ -53,6 +53,9 @@ expect_eq "unknown option exits 1" "$code" 1
 out="$(bash "$SCRIPT" --profile 2>&1)"; code=$?
 expect_eq "option without its value exits 1" "$code" 1
 case "$out" in *"--profile needs a value"*) pass ;; *) failt "option without its value: $out" ;; esac
+out="$(bash "$SCRIPT" --email --dry-run 2>&1)"; code=$?
+expect_eq "another option as the value exits 1" "$code" 1
+case "$out" in *"--email needs a value, got the option '--dry-run'"*) pass ;; *) failt "another option as the value: $out" ;; esac
 out="$(bash "$SCRIPT" --help)"; code=$?
 expect_eq "--help exits 0" "$code" 0
 case "$out" in *"--teardown"*"Requires the macOS default bash"*) pass ;; *) failt "--help prints the whole header" ;; esac

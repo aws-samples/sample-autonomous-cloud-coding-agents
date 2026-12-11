@@ -202,8 +202,9 @@ _live_progress() {  # _live_progress name log cmd... → runs cmd, showing one s
 }
 
 # ---------- argument parsing ----------
-need_value() {  # need_value "$@" → stops with a clear message if the option has no value
-  [ $# -ge 2 ] || die "$1 needs a value (see --help)"
+need_value() {  # need_value "$@" → stops if the option has no value, or the next word is another option
+  [ $# -ge 2 ] && [ -n "$2" ] || die "$1 needs a value (see --help)"
+  case "$2" in -*) die "$1 needs a value, got the option '$2' (see --help)" ;; esac
 }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -248,7 +249,7 @@ chmod 700 "$STATE_DIR" "$LOG_DIR" 2>/dev/null || true  # also tightens a directo
 # The lock is a symlink whose target is the holder's pid: `ln -s` creates it and records the
 # pid in one atomic step, so there is no moment where the lock exists without an owner.
 LOCK_FILE="$STATE_DIR/lock"
-lock_holder_alive() {  # lock_holder_alive PID → 0 if PID is a running copy of this script
+lock_holder_alive() {  # lock_holder_alive PID → 0 if PID is a running copy of this script (any live pid, without a working ps)
   [ -n "$1" ] || return 1
   if ps -p "$$" >/dev/null 2>&1; then ps -p "$1" -o command= 2>/dev/null | grep -q 'abca-onboard'
   else kill -0 "$1" 2>/dev/null  # no working ps (slim containers, sandboxes): any live pid counts as the holder
@@ -258,7 +259,7 @@ take_lock() {
   if ! ln -s "$$" "$LOCK_FILE" 2>/dev/null; then
     local holder; holder="$(readlink "$LOCK_FILE" 2>/dev/null || true)"
     if lock_holder_alive "$holder"; then
-      die "another run of this script is in progress (pid $holder). Wait for it to finish, or stop it first."
+      die "another run of this script is in progress (pid $holder). Wait for it to finish, or stop it first. (If pid $holder is not this script, remove $LOCK_FILE.)"
     fi
     # The previous run ended without cleaning up (killed, or the Mac restarted). Move its lock
     # aside under a name only we use, and check it is still the stale one we looked at: if
@@ -344,7 +345,7 @@ deploy_target() { printf '%s/%s/%s' "${ACCOUNT_ID:-}" "$REGION" "$STACK_NAME"; }
 same_target_as_last_deploy() { [ -n "$SAVED_TARGET" ] && [ "$SAVED_TARGET" = "$(deploy_target)" ]; }
 
 # ---------- resume: skip slow steps that already succeeded for exactly this code ----------
-code_fingerprint() {  # code_fingerprint [STEP] → commit + every local change (tracked and untracked); run inside the checkout
+code_fingerprint() {  # code_fingerprint [STEP] → commit + local changes (tracked and untracked), minus the exclusions below; run inside the checkout
   # Not the deployment profile: it changes what gets deployed, not what gets installed or built,
   # and bgagent setup decides about it itself. `|| true`: an untracked entry shasum can't read (a
   # nested repository, a dangling symlink) must not end the script under set -e and pipefail.
@@ -620,7 +621,8 @@ choose_aws_account() {  # sets PROFILE and REGION; never silently inherits $AWS_
       i=$((i + 1))
     done
     printf '    n) Add a new AWS account\n'
-    # Asked even under --yes: with no remembered profile, its default would add a new account.
+    # Asked even under --yes: with no remembered profile, the default is either $AWS_PROFILE,
+    # which this script never inherits silently, or "add a new account".
     choice="$(AUTO_YES=0 ask "Choose" "$suggested")"
     case "$choice" in
       n|N) add_aws_account ;;
@@ -667,10 +669,12 @@ ensure_aws_session() {  # re-check before slow AWS steps: sessions can expire du
 }
 
 # "prod"/"prd" anywhere (ProdAdmin, acme-prod, acme-production), but not inside "product"
-# (ProductEngineer) or "nonprod"/"non-prod"/"nonprd" (the sandbox accounts this script is for).
-# "production" is folded to "prod" first, since it contains "product". "preprod" still stops.
+# (ProductEngineer), and not the whole word "nonprod"/"non-prod"/"nonprd" (the sandbox accounts
+# this script is for). Whole words only: "canon-prod" still stops; so do "acmenonprod" and "preprod".
+# "production" is folded to "prod" first, since it contains "product".
 looks_like_prod() {  # looks_like_prod LOWERCASE-TEXT → 0 if it looks like production
-  printf '%s' "$1" | sed -E 's/production/prod/g; s/non-?pro?d//g; s/product//g' | grep -Eq 'prod|prd'
+  printf '%s' "$1" | sed -E 's/production/prod/g; s/(^|[^a-z0-9])non-pro?d/\1nonprod/g' | tr -cs 'a-z0-9' '\n' \
+    | grep -Ev '^nonpro?d$' | sed 's/product//g' | grep -Eq 'prod|prd'
 }
 
 # The caller ARN without an assumed role's session name: the session is often the person's
@@ -1156,7 +1160,7 @@ create_user_and_login() {
     *)
       existing=1
       ok "$EMAIL already has an ABCA user in this stack ($status)"
-      [ -f "$invite" ] && todo "Delete the old one-time password file (it no longer works):  rm $invite" ;;
+      [ -f "$invite" ] && todo "Delete the old one-time password file (it no longer works):  rm $(printf %q "$invite")" ;;
   esac
   if [ "$CLI_POINTED" != 1 ]; then
     todo "Sign in once the CLI points at this stack:  $(cli_cmd) login --username $EMAIL"
@@ -1184,14 +1188,14 @@ create_user_and_login() {
   if [ -n "$reset" ]; then
     action "sign in with your new password" \
       "${paste_step/one-time password/new password}" \
-      "\$ grep 'password:' $invite" \
+      "\$ grep 'password:' $(printf %q "$invite")" \
       "This password was generated for you and is permanent. After signing in, choose your own:" \
       "\$ $(cli_cmd) change-password" \
       "Then delete the file."
   else
     action "sign in for the first time and choose your password" \
       "$paste_step" \
-      "\$ grep 'temp password' $invite" \
+      "\$ grep 'temp password' $(printf %q "$invite")" \
       "When asked for a New password, choose one with at least 12 characters, including upper- and lower-case letters, a number and a symbol" \
       "Type it again to confirm. Nothing is shown while you type; that is normal."
   fi
@@ -1204,11 +1208,11 @@ create_user_and_login() {
       ok "signed in as $EMAIL"
       [ -n "$copied" ] && { printf '' | pbcopy; CLEAR_CLIPBOARD=0; }
       if [ -n "$reset" ]; then
-        todo "Once your password is in your password manager, delete the file:  rm $invite"
+        todo "Once your password is in your password manager, delete the file:  rm $(printf %q "$invite")"
       elif [ -f "$invite" ] && confirm_yes "Delete $invite now? (it held only the one-time password, which no longer works)"; then
         rm -f "$invite" && ok "deleted the one-time password file"
       elif [ -f "$invite" ]; then
-        todo "Delete the one-time password file:  rm $invite"
+        todo "Delete the one-time password file:  rm $(printf %q "$invite")"
       fi
       return 0
     fi
