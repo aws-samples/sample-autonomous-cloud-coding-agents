@@ -113,7 +113,8 @@ async function drainAllEvents(
   let pagination: Pagination = { next_token: null, has_more: false };
 
   for (let page = 0; page < MAX_PAGES; page += 1) {
-    const result = await client.getTaskEvents(taskId, { nextToken });
+    // 100 is the largest page the server returns; its default is 50.
+    const result = await client.getTaskEvents(taskId, { nextToken, limit: 100 });
     events.push(...result.data);
     pagination = result.pagination;
     if (limit !== undefined && events.length >= limit) {

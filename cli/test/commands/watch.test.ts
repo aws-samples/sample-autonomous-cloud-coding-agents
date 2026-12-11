@@ -457,18 +457,18 @@ describe('watch command — polling', () => {
     expect(parsed.event_type).toBe('agent_milestone');
   });
 
-  test('shows stderr message for terminal state', async () => {
+  test('prints the terminal line with the task id on stderr', async () => {
     mockGetTaskEvents.mockResolvedValue({
       data: [],
       pagination: { next_token: null, has_more: false },
     });
-    mockGetTask.mockResolvedValue({ status: 'COMPLETED' });
+    mockGetTask.mockResolvedValue({ task_id: 'task-done', status: 'COMPLETED' });
 
     const cmd = makeWatchCommand();
     await cmd.parseAsync(['node', 'test', 'task-done']);
 
     const stderrOutput = stderrSpy.mock.calls.map(c => String(c[0])).join('');
-    expect(stderrOutput).toContain('completed');
+    expect(stderrOutput).toBe('Task task-done completed.\n');
   });
 
   test('prints snapshot tail + exit 0 when task already COMPLETED', async () => {
