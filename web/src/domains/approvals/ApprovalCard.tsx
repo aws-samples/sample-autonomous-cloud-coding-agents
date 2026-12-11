@@ -40,8 +40,8 @@ const RISK_LABEL: Readonly<Record<Severity, string>> = { low: 'Low risk', medium
 export function ApprovalCard({ request, taskTitle, onDecided }: {
   request: PendingApprovalSummary;
   taskTitle?: string;
-  /** Called once the API accepted the answer; the request then leaves the pending list. */
-  onDecided?: (decision: Decision) => void;
+  /** Called when an attempt to answer has ended; `notSaved` is the sentence to show when the answer was not saved. */
+  onDecided?: (decision: Decision, notSaved?: string) => void;
 }) {
   const decide = useDecide(request.task_id, request.request_id, onDecided);
   const [denying, setDenying] = useState(false);

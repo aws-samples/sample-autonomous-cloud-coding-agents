@@ -46,7 +46,7 @@ export type Decision = { readonly kind: 'approve' } | { readonly kind: 'deny'; r
  * refreshing the pending list removes the card that asked, and React Query skips
  * `mutate` callbacks once their component has unmounted.
  */
-export function useDecide(taskId: string, requestId: string, onDecided?: (decision: Decision) => void) {
+export function useDecide(taskId: string, requestId: string, onDecided?: (decision: Decision, notSaved?: string) => void) {
   const api = useApi();
   const queryClient = useQueryClient();
   return useMutation({
@@ -54,6 +54,7 @@ export function useDecide(taskId: string, requestId: string, onDecided?: (decisi
       ? api.approve(taskId, requestId)
       : api.deny(taskId, requestId, decision.reason)),
     onSuccess: (_result, decision) => onDecided?.(decision),
+    onError: (error, decision) => onDecided?.(decision, `Your answer was not saved: ${(error instanceof Error && error.message) || 'no reason was given.'}`),
     onSettled: async () => {
       await queryClient.invalidateQueries({ queryKey: approvalKeys.pending });
       await queryClient.invalidateQueries({ queryKey: ['tasks'] });

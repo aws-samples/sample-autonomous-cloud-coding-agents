@@ -96,6 +96,11 @@ describe('OverviewPage', () => {
     )));
     renderRoute('/');
     expect(await screen.findByText(/Boom\. \(INTERNAL_ERROR, request req-9\)/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Working now: not loaded' })).toHaveTextContent(/^-$/);
+    expect(screen.queryByRole('link', { name: /: 0$/ })).not.toBeInTheDocument();
+    expect(screen.queryByText('Nothing needs you right now.')).not.toBeInTheDocument();
+    // The approval requests are read separately, and that read answered: their counter shows its number.
+    expect(await screen.findByRole('link', { name: 'Approval requests: 1' })).toBeInTheDocument();
   });
 
   it('flags a task that goes quiet while the page stays open and no record changes', async () => {

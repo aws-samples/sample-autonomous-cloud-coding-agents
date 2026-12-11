@@ -38,9 +38,15 @@ export function ApprovalsPage() {
     [tasks.data],
   );
   const items = query.data?.pending ?? [];
-  const [answered, setAnswered] = useState<Array<{ id: string; title: string; decision: Decision }>>([]);
-  const onDecided = (requestId: string, title: string) => (decision: Decision) =>
-    setAnswered((list) => [{ id: requestId, title, decision }, ...list]);
+  const [answered, setAnswered] = useState<Array<{ id: string; title: string; decision: Decision; notSaved?: string }>>([]);
+  // An answer that was not saved never replaces a saved one of the same request: the list can lag behind a
+  // saved answer, and the API refuses a second answer to that request.
+  // ponytail: the page knows that an answer was saved only while its alert is shown. Once the alert is
+  // dismissed, a refused second answer shows as not saved. Upgrade path: mark a dismissed entry and keep it.
+  const onDecided = (requestId: string, title: string) => (decision: Decision, notSaved?: string) =>
+    setAnswered((list) => (notSaved && list.some((x) => x.id === requestId && !x.notSaved)
+      ? list
+      : [{ id: requestId, title, decision, notSaved }, ...list.filter((x) => x.id !== requestId)]));
 
   let body;
   if (query.isError) body = <QueryError error={query.error} what="approval requests" />;
@@ -66,9 +72,10 @@ export function ApprovalsPage() {
       }
     >
       <SpaceBetween size="l">
-        {answered.map((a) => (
-          <Alert key={a.id} type="success" dismissible onDismiss={() => setAnswered((list) => list.filter((x) => x.id !== a.id))} header={a.title}>
-            {decisionMessage(a.decision)}
+        {/* An answer that was not saved shows in its card while the request is listed, and here once it is gone. */}
+        {answered.filter((a) => !a.notSaved || !items.some((r) => r.request_id === a.id)).map((a) => (
+          <Alert key={a.id} type={a.notSaved ? 'error' : 'success'} dismissible onDismiss={() => setAnswered((list) => list.filter((x) => x.id !== a.id))} header={a.title}>
+            {a.notSaved ?? decisionMessage(a.decision)}
           </Alert>
         ))}
         {body}
