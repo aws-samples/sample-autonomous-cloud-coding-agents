@@ -1060,12 +1060,12 @@ class PolicyEngine:
         """Run a single Cedar authorization check against a single tier.
 
         Returns (decision, matching_policy_ids). ``decision`` is one of
-        ``"allow"`` / ``"deny"`` / ``"no_decision"`` (lowercase string).
+        ``"allow"`` / ``"deny"`` (lowercase string).
         ``matching_policy_ids`` is cedarpy's ``diagnostics.reasons`` list
         (internal positional IDs like ``["policy2", "policy3"]``).
 
-        Raises ``RuntimeError`` if cedarpy reports policy-parse errors —
-        these are fail-closed hazards (policy text is unusable). The
+        Raises ``RuntimeError`` if cedarpy reports policy-parse errors
+        (policy text is unusable) or answers neither allow nor deny. The
         outer ``evaluate_tool_use`` catches and maps to Outcome.DENY with
         reason ``"fail-closed: RuntimeError"``.
         """
@@ -1097,10 +1097,7 @@ class PolicyEngine:
             raise RuntimeError(f"Cedar policy parse/eval errors: {errors}")
         decision = result.decision.value.lower()
         if decision not in ("allow", "deny"):
-            # NoDecision with no errors → treat as no match at the tier
-            # level; caller decides whether that's fail-closed (hard tier)
-            # or fall-through (soft).
-            return "no_decision", list(result.diagnostics.reasons)
+            raise RuntimeError("Cedar returned no decision")
         return decision, list(result.diagnostics.reasons)
 
     # ---- Three-outcome pipeline -------------------------------------------

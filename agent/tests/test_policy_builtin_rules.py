@@ -65,6 +65,18 @@ BUILTIN_RULES: dict[str, tuple[str, list[Call], Call]] = {
             Call("Bash", "sudo rm -rf /var/lib/app"),
             Call("Bash", "rm -fr /"),
             Call("Bash", "sudo rm -fr /var/lib/app"),
+            Call("Bash", "rm -Rf /"),
+            Call("Bash", "sudo rm -Rf /var/lib/app"),
+            Call("Bash", "rm -fR /"),
+            Call("Bash", "sudo rm -fR /var/lib/app"),
+            Call("Bash", "rm -r -f /"),
+            Call("Bash", "sudo rm -r -f /var/lib/app"),
+            Call("Bash", "rm -f -r /"),
+            Call("Bash", "sudo rm -f -r /var/lib/app"),
+            Call("Bash", "rm --recursive --force /"),
+            Call("Bash", "sudo rm --recursive --force /var/lib/app"),
+            Call("Bash", "rm --force --recursive /"),
+            Call("Bash", "sudo rm --force --recursive /var/lib/app"),
         ],
         Call("Bash", "rm -rf ./build"),
     ),
@@ -80,7 +92,12 @@ BUILTIN_RULES: dict[str, tuple[str, list[Call], Call]] = {
     ),
     "drop_table": (
         "hard",
-        [Call("Bash", 'psql -c "DROP TABLE users"'), Call("Bash", "mysql -e 'DROP TABLE orders'")],
+        [
+            Call("Bash", 'psql -c "DROP TABLE users"'),
+            Call("Bash", "mysql -e 'DROP TABLE orders'"),
+            Call("Bash", 'psql -c "drop table users"'),
+            Call("Bash", "mysql -e 'drop table orders'"),
+        ],
         Call("Bash", 'psql -c "SELECT count(*) FROM users"'),
     ),
     "force_push_any": (
@@ -131,6 +148,12 @@ BUILTIN_RULES: dict[str, tuple[str, list[Call], Call]] = {
             Call("Bash", "cd repo && git push upstream fix/typo -f >/dev/null"),
             Call("Bash", "git push origin feat -f 2>&1 | tail -5"),
             Call("Bash", "cd repo && git push upstream fix/typo -f 2>/dev/null"),
+            # A refspec that begins with ``+``: directly after ``origin``, and
+            # with options before the remote.
+            Call("Bash", "git push origin +feature/login"),
+            Call("Bash", "cd repo && git push origin +fix/typo && git status"),
+            Call("Bash", "git push -u origin +feature/login"),
+            Call("Bash", "cd repo && git push --set-upstream origin +HEAD:fix/typo && git status"),
         ],
         Call("Bash", "git push origin feature/login"),
     ),
@@ -160,6 +183,24 @@ BUILTIN_RULES: dict[str, tuple[str, list[Call], Call]] = {
             Call("Bash", "cd repo && git push origin master && git status"),
             Call("Bash", "cd repo && git push origin prod && git status"),
             Call("Bash", "cd repo && git push origin release/2026.11 && git status"),
+            # Options before the remote.
+            Call("Bash", "git push -u origin main"),
+            Call("Bash", "git push -u origin master"),
+            Call("Bash", "git push -u origin prod"),
+            Call("Bash", "git push -u origin release/1.2"),
+            Call("Bash", "cd repo && git push --set-upstream origin main && git status"),
+            Call("Bash", "cd repo && git push --set-upstream origin master && git status"),
+            Call("Bash", "cd repo && git push --set-upstream origin prod && git status"),
+            Call("Bash", "cd repo && git push --set-upstream origin release/2026.11 && git status"),
+            # The branch as the target of a refspec.
+            Call("Bash", "git push origin HEAD:main"),
+            Call("Bash", "git push origin HEAD:master"),
+            Call("Bash", "git push origin HEAD:prod"),
+            Call("Bash", "git push origin HEAD:release/1.2"),
+            Call("Bash", "cd repo && git push upstream fix/typo:main && git status"),
+            Call("Bash", "cd repo && git push upstream fix/typo:master && git status"),
+            Call("Bash", "cd repo && git push upstream fix/typo:prod && git status"),
+            Call("Bash", "cd repo && git push upstream fix/typo:release/2026.11 && git status"),
         ],
         Call("Bash", "git push origin feature/login"),
     ),
@@ -316,3 +357,96 @@ def test_force_push_rule_leaves_a_push_with_another_option_alone(command: str) -
     call = Call("Bash", command)
     decision = _decide(call)
     assert decision.outcome == Outcome.ALLOW, f"not a force push: {call}, got {decision!r}"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(
+            "git push -u origin bgagent/01ABC/main-page-fix && "
+            'gh pr create --base main --title "feat: main menu"',
+            id="a task branch, then a pull request against main",
+        ),
+        pytest.param(
+            'git commit -m "fix: main menu" && git push -u origin feature/login',
+            id="a commit message that names main, then the push",
+        ),
+        pytest.param("git push origin feat && date +%s", id="a plus sign in a later command"),
+        pytest.param("rm -Rf node_modules", id="joined flags and a relative path"),
+        pytest.param("rm -r -f build", id="separate flags and a relative path"),
+        pytest.param("rm -f /tmp/x.log", id="an absolute path without the recursive flag"),
+    ],
+)
+def test_push_and_rm_rules_leave_a_similar_command_alone(command: str) -> None:
+    # A push of another branch with an option before the remote, also when the
+    # line names main elsewhere, and a removal that is not both recursive and
+    # of an absolute path.
+    call = Call("Bash", command)
+    decision = _decide(call)
+    assert decision.outcome == Outcome.ALLOW, f"no rule names this call: {call}, got {decision!r}"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push --force origin main",
+        "cd repo && git push --force-with-lease origin master && git status",
+        "git push -f origin release/1.2",
+        "cd repo && git push -fu origin prod && git status",
+        "git push -u origin master --force-with-lease",
+        "cd repo && git push upstream fix/typo:main --force && git status",
+        "git push origin HEAD:prod -f",
+        "cd repo && git push --set-upstream origin release/2026.11 -f && git status",
+        "git push origin +HEAD:main",
+        "cd repo && git push -u origin +fix/typo:release/1.2 && git status",
+    ],
+)
+def test_protected_branch_rule_leaves_a_forced_push_to_the_force_rules(command: str) -> None:
+    # With an option before the remote or a refspec, a push that force_push_any
+    # matches is asked about by the force rules alone. Two calls for each kind
+    # of its patterns: the flag directly after ``git push``, ``--force`` and
+    # ``-f`` after the branch, a refspec that begins with ``+``. The test below
+    # holds the whole list.
+    call = Call("Bash", command)
+    decision = _decide(call)
+    assert decision.outcome == Outcome.REQUIRE_APPROVAL, f"a forced push: {call}, got {decision!r}"
+    assert "push_to_protected_branch" not in _rules_behind(decision), (
+        f"agent/policies/soft_deny.cedar: the force rules alone ask about {call}, but the "
+        f"engine returned {decision!r}. {_ON_PURPOSE}"
+    )
+
+
+def _under(node: object, key: str) -> list:
+    """The value under each ``key`` of a rule's JSON form, in source order."""
+    if isinstance(node, dict):
+        if key in node:
+            return [node[key]]
+        node = list(node.values())
+    if isinstance(node, list):
+        return [found for child in node for found in _under(child, key)]
+    return []
+
+
+def _globs(node: object) -> list[str]:
+    """The ``like`` patterns under a node of a rule's JSON form, in source order."""
+    return [
+        "".join("*" if part == "Wildcard" else part["Literal"] for part in like["pattern"])
+        for like in _under(node, "like")
+    ]
+
+
+def test_protected_branch_rule_repeats_the_patterns_of_the_force_push_rule() -> None:
+    # Cedar has no way to name another rule, so the group under ``!`` in
+    # push_to_protected_branch holds the patterns of force_push_any a second
+    # time. A pattern added to one list and not to the other fails here.
+    soft = policy._load_builtin_policies()[1]
+    conditions = {
+        rule["annotations"].get("rule_id"): rule["conditions"]
+        for rule in json.loads(cedarpy.policies_to_json_str(soft))["staticPolicies"].values()
+    }
+    left_out = _globs(_under(conditions["push_to_protected_branch"], "!"))
+    assert left_out == _globs(conditions["force_push_any"]), (
+        "agent/policies/soft_deny.cedar: the group under `!` in push_to_protected_branch must "
+        "hold the patterns of force_push_any, in the same order: add or remove a pattern in "
+        "both lists."
+    )

@@ -1,0 +1,20 @@
+// The requests PolicyEngine._eval_tier (agent/src/policy.py) sends to Cedar. The engine does not
+// load this file: agent/tests/test_policy_schema.py holds the shipped rules and the requests to it.
+namespace Agent {
+  entity TaskAgent;
+  entity Tool;
+  entity File;
+  entity BashCommand;
+  action invoke_tool appliesTo {
+    principal: [TaskAgent], resource: [Tool],
+    context: { task_type: String, repo: String, read_only: Bool }
+  };
+  action write_file appliesTo {
+    principal: [TaskAgent], resource: [File],
+    context: { task_type: String, repo: String, read_only: Bool, file_path: String }
+  };
+  action execute_bash appliesTo {
+    principal: [TaskAgent], resource: [BashCommand],
+    context: { task_type: String, repo: String, read_only: Bool, command: String }
+  };
+}
