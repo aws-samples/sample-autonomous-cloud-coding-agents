@@ -279,6 +279,7 @@ class TestScanToolOutput:
 
     # ---- Slack tokens ----
 
+    # Shown red: SLACK_TOKEN removed from output_scanner.py (seeded locally on 681770d5, 2026-12-11)
     def test_detects_slack_token(self):
         # Assembled here so that this file holds no token-shaped literal.
         token = "xo" + "xb-" + "1234567890-abcdefghijklmno"

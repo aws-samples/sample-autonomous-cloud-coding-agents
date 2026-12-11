@@ -6,6 +6,8 @@ sanitize attacker-controllable GitHub content itself and wrap it in explicit
 untrusted-content delimiters.
 """
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
@@ -337,3 +339,31 @@ class TestAssemblePromptDelimiters:
         prompt = assemble_prompt(_config(task_description="x"))
         assert "Task ID: task-123" in prompt
         assert "Repository: owner/repo" in prompt
+
+
+# Shared with cdk/test/handlers/shared/context-hydration.test.ts: assembleUserPrompt of
+# the platform has to give the same lines.
+_PROMPT_FORMAT = json.loads(
+    (Path(__file__).resolve().parents[2] / "contracts" / "prompt-format-vectors.json").read_text(
+        encoding="utf-8"
+    )
+)
+
+
+class TestAssemblePromptFormatVectors:
+    @pytest.mark.parametrize("vector", _PROMPT_FORMAT["vectors"], ids=lambda vector: vector["name"])
+    def test_gives_the_lines_of_the_shared_vectors(self, vector):
+        issue = vector.get("issue")
+        config = TaskConfig(
+            repo_url=vector["repo"],
+            aws_region="us-east-1",
+            task_id=vector["task_id"],
+            task_description=vector.get("task_description", ""),
+            issue=GitHubIssue(**issue) if issue else None,
+        )
+        prefix, suffix = _PROMPT_FORMAT["begin_prefix"], _PROMPT_FORMAT["begin_suffix"]
+        lines = [
+            "<BEGIN>" if line.startswith(prefix) and line.endswith(suffix) else line
+            for line in assemble_prompt(config).split("\n")
+        ]
+        assert lines == vector["expected_lines"]

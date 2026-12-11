@@ -313,3 +313,28 @@ process.exit(${shellcheckStatus});
     expect(fs.readFileSync(path.resolve(__dirname, '../../../mise.toml'), 'utf-8')).toMatch(/^shellcheck = "\d+\.\d+\.\d+"$/m);
   });
 });
+
+describe('the task lists of build, drift-prevention and the masking scans', () => {
+  const entries = (name: string) => task(name).map((line) => line.trim().replace(/,$/, ''));
+
+  // A row per entry, not the whole list: taking a check out of the build fails here, adding one does not.
+  test.each([
+    'sync:abca-commands', 'check:hygiene', 'check:scripts', 'check:shell', 'check:constants-sync', 'check:types-sync',
+    'check:coverage-thresholds-sync', 'check:mise-version-sync', 'check:transitive-pin-sync', 'check:deadcode', '//docs:link-check',
+  ])('drift-prevention runs %s', (name) => {
+    expect(entries('drift-prevention')).toContain(`{ task = "${name}" }`);
+  });
+
+  test.each([
+    '//agent:quality', '//cdk:build', '//cli:build', '//web:build', '//docs:build', ':test:jira-forge-app', ':drift-prevention',
+  ])('build depends on %s', (name) => {
+    expect(entries('build')).toContain(`"${name}"`);
+  });
+
+  // First, so that a weakened rule or a broken fixture fails before anything is scanned.
+  test.each(['security:sast:masking', 'security:sast:masking:range'])('%s tests the rules against their fixtures first', (name) => {
+    const lines = entries(name);
+
+    expect(lines[lines.indexOf('run = [') + 1]).toBe('"semgrep test .semgrep/"');
+  });
+});

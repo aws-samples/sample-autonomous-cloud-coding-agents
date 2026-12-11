@@ -459,20 +459,21 @@ describe('assembleUserPrompt', () => {
     expect(result).toContain('(no description)');
   });
 
-  test('matches Python assemble_prompt output format', () => {
-    // Cross-language consistency: verify the same structure
-    const issue: GitHubIssueContext = {
-      number: 1,
-      title: 'Test issue',
-      body: 'Issue body here',
-      comments: [{ id: 301, author: 'dev', body: 'A comment' }],
-    };
-    const result = assembleUserPrompt('T1', 'o/r', issue, 'Do the thing');
+  // Shared with agent/tests/test_context.py: assemble_prompt of the agent has to give the same lines.
+  const promptFormat = JSON.parse(
+    readFileSync(resolve(__dirname, '../../../../contracts/prompt-format-vectors.json'), 'utf8'),
+  ) as {
+    begin_prefix: string;
+    begin_suffix: string;
+    vectors: { name: string; task_id: string; repo: string; issue?: GitHubIssueContext; task_description?: string; expected_lines: string[] }[];
+  };
 
-    // The Python version joins parts with \n, so verify line structure
-    const lines = result.split('\n');
-    expect(lines[0]).toBe('Task ID: T1');
-    expect(lines[1]).toBe('Repository: o/r');
+  test.each(promptFormat.vectors)('gives the lines of contracts/prompt-format-vectors.json for $name', ({ task_id, repo, issue, task_description, expected_lines }) => {
+    const lines = assembleUserPrompt(task_id, repo, issue, task_description)
+      .split('\n')
+      .map(line => (line.startsWith(promptFormat.begin_prefix) && line.endsWith(promptFormat.begin_suffix) ? '<BEGIN>' : line));
+
+    expect(lines).toEqual(expected_lines);
   });
 
   test('sanitizes issue body and comment bodies', () => {
