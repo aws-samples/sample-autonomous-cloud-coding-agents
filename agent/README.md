@@ -15,6 +15,8 @@ The Docker image is built for `linux/arm64` to match AgentCore Runtime requireme
 
 ### GitHub PAT — Minimal Permissions
 
+For a local run with `run.sh`, prefer a fine-grained token limited to the repository of the task: the commands the agent starts in the container can read the token.
+
 Two token types work. Choose based on your access model:
 
 #### Fine-grained PAT (recommended for repos you own)
@@ -76,6 +78,8 @@ Setup also makes every push from the clone use the task's token over HTTPS. It p
 
 The agent uses Amazon Bedrock for Claude inference. You need credentials with `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` permissions.
 
+Run local tasks under a dedicated AWS profile, not an everyday or administrator one: the commands the agent starts in the container inherit its environment, so they can read the credentials that `run.sh` passes in. Give the profile's role or user only the two permissions above, and any that the target repository's own build needs. With such a profile named `bgagent-local` and no AWS keys exported: `AWS_PROFILE=bgagent-local ./agent/run.sh "owner/repo" 42`.
+
 Common ways to pass credentials into the container (when using `run.sh`):
 
 **Option A** — Environment variables:
@@ -93,6 +97,8 @@ export AWS_REGION="us-east-1"
 export AWS_PROFILE="my-profile"
 export AWS_REGION="us-east-1"
 ```
+
+The mount makes every profile in `~/.aws` readable in the container, not only the one that `AWS_PROFILE` names, so prefer Option A or B where one of them works.
 
 ## Quick Start (Local Mode)
 
@@ -195,7 +201,7 @@ To be safe, the agent isolates each task into its own workspace directory:
 
 **`GET /ping`** — Health check. Returns `{"status": "healthy"}` while the last accepted task completed normally (or no task has failed in the background thread). If the background pipeline thread raised after `/invocations` returned, returns **503** with `{"status":"unhealthy","reason":"background_pipeline_failed"}` so a live process is not mistaken for successful work. The task should also be marked **FAILED** in DynamoDB (written from both `pipeline.run_task` and the server thread as a backup). A separate daemon thread writes a DynamoDB heartbeat (`agent_heartbeat_at`) every 45 seconds while a task is running; the orchestrator uses this to detect agent crashes (see [ORCHESTRATOR.md](../docs/design/ORCHESTRATOR.md)). The heartbeat worker is resilient to transient DynamoDB errors — each write is wrapped in try/except so a single failure does not kill the thread.
 
-**`POST /invocations`** — Accept a task and start the agent in a **background thread**. The handler returns **immediately** with an acceptance payload; it does not wait for the agent to finish. While the task runs, progress and the final outcome are written to **DynamoDB** when `TASK_TABLE_NAME` is set (see `task_state.py`); the deployed platform polls that table via the orchestrator. For ad-hoc local testing without DynamoDB, follow **`docker logs -f bgagent-run`** (or your container name).
+**`POST /invocations`** — Accept a task and start the agent in a **background thread**. The handler returns **immediately** with an acceptance payload; it does not wait for the agent to finish. While the task runs, progress and the final outcome are written to **DynamoDB** when `TASK_TABLE_NAME` is set (see `task_state.py`); the deployed platform polls that table via the orchestrator. For ad-hoc local testing without DynamoDB, follow **`docker logs -f bgagent-run`** (or your container name). The server runs one task at a time, because the pipeline keeps the task's state in the process (its environment and module globals): while a task is running, a request for another task (or one without a `task_id`) gets **409** `TASK_ALREADY_RUNNING`, and a repeated request for the running task gets the acceptance again without a second start. The MicroVM `/run` hook answers the same way.
 
 Request payload (representative fields — the API orchestrator sends a fuller object including hydrated GitHub/issue context):
 

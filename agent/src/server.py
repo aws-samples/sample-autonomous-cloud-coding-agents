@@ -745,6 +745,49 @@ def _spawn_background(params: dict) -> threading.Thread:
     return thread
 
 
+def _running_task_id() -> str | None:
+    """Task id of the pipeline thread that is alive, read from its name; ``None`` when idle.
+
+    The start routes ask before they write the environment. A pipeline keeps its
+    task's state in ``os.environ`` and in module globals, so the process runs one
+    at a time: a request for another task is answered 409, and a repeat of the
+    running task's request is accepted again without a second start.
+
+    ponytail: a check before the start. AgentCore and the MicroVM service send
+    one start per process; if that changes, claim the slot in
+    ``_spawn_background``.
+    """
+    with _threads_lock:
+        return next(
+            (t.name.removeprefix("pipeline-") for t in _active_threads if t.is_alive()), None
+        )
+
+
+def _task_already_running() -> JSONResponse:
+    return JSONResponse(
+        status_code=409,
+        content={
+            "code": "TASK_ALREADY_RUNNING",
+            "message": "This runtime runs one task at a time.",
+        },
+    )
+
+
+def _invocation_accepted(task_id: str) -> JSONResponse:
+    return JSONResponse(
+        content={
+            "output": {
+                "message": {
+                    "role": "assistant",
+                    "content": [{"text": f"Task accepted: {task_id}"}],
+                },
+                "result": {"status": "accepted", "task_id": task_id},
+                "timestamp": datetime.now(UTC).isoformat(),
+            }
+        }
+    )
+
+
 @app.post("/invocations")
 async def invoke_agent(request: Request, body: InvocationRequest):
     """Accept a task. Spawns a background pipeline and returns a JSON acceptance.
@@ -763,6 +806,18 @@ async def invoke_agent(request: Request, body: InvocationRequest):
     inp = body.input
     task_id_log = str(inp.get("task_id", ""))
     repo_url_log = str(inp.get("repo_url") or os.environ.get("REPO_URL", ""))
+    # Answered before _extract_invocation_params, which writes the environment.
+    running = _running_task_id()
+    if running is not None:
+        if task_id_log != running:
+            _debug_cw(
+                f"/invocations rejected: task_id={task_id_log!r} while "
+                f"task_id={running!r} is running",
+                task_id=running,
+            )
+            return _task_already_running()
+        _debug_cw("/invocations repeated for the running task; not started again", task_id=running)
+        return _invocation_accepted(running)
     try:
         params = _extract_invocation_params(inp, request)
         _debug_cw(
@@ -796,19 +851,7 @@ async def invoke_agent(request: Request, body: InvocationRequest):
 
     _debug_cw("routing to sync path", task_id=task_id_log or None)
     _spawn_background(params)
-    task_id = params["task_id"]
-    return JSONResponse(
-        content={
-            "output": {
-                "message": {
-                    "role": "assistant",
-                    "content": [{"text": f"Task accepted: {task_id}"}],
-                },
-                "result": {"status": "accepted", "task_id": task_id},
-                "timestamp": datetime.now(UTC).isoformat(),
-            }
-        }
-    )
+    return _invocation_accepted(params["task_id"])
 
 
 # --------------------------------------------------------------------------
@@ -2155,6 +2198,21 @@ def microvm_run(request: Request, body: MicrovmRunHookRequest):
         )
 
     task_id_log = str(payload.get("task_id", ""))
+    # Answered before the install: the environment is the running task's.
+    running = _running_task_id()
+    if running is not None:
+        if task_id_log != running:
+            _pre_config_log(
+                f"/run hook rejected: task_id={task_id_log!r} while task_id={running!r} is running"
+            )
+            return _task_already_running()
+        _pre_config_log("/run hook repeated for the running task; not started again")
+        return {
+            "status": "accepted",
+            "task_id": running,
+            "microvm_id": body.microvmId,
+            "timestamp": datetime.now(UTC).isoformat(),
+        }
 
     try:
         installed_env = _install_platform_config(platform_config)
