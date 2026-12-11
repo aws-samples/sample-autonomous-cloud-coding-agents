@@ -162,6 +162,20 @@ run = "node --experimental-strip-types scripts/check-coverage-thresholds-sync.ts
 description = "Check that GitHub Actions and the contributor image pin the same mise release"
 run = "node --experimental-strip-types cdk/scripts/check-mise-version-sync.ts"
 
+# Guided macOS installer (scripts/abca-onboard.sh): prerequisites, build, deploy (through
+# `bgagent setup`), your user, GitHub token and a smoke test. Flags go after `--`, e.g. `mise run onboard -- --dry-run`.
+# raw = true hands the script your terminal, since it asks questions as it goes. On a Mac without
+# mise yet, run `./scripts/abca-onboard.sh` directly: the script installs mise itself.
+[tasks.onboard]
+description = "Guided macOS install and deploy of ABCA (flags after --, e.g. -- --dry-run, -- --teardown)"
+raw = true
+run = "bash scripts/abca-onboard.sh"
+
+# The installer's own tests. shellcheck already covers both scripts through `check:shell`.
+[tasks."test:onboard"]
+description = "Test the pure pieces of the guided installer (scripts/abca-onboard.sh); never touches AWS"
+run = "bash scripts/test/abca-onboard.test.sh"
+
 [tasks."test:jira-forge-app"]
 description = "Test the standalone Jira Forge app-actor proxy"
 run = "npm test --prefix integrations/jira-forge-app"
@@ -501,6 +515,7 @@ depends = [
   "//web:build",
   "//docs:build",
   ":test:jira-forge-app",
+  ":test:onboard",
   ":drift-prevention"
 ]
 
