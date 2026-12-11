@@ -45,6 +45,7 @@ import {
   detectDeployedFeatures,
   enabledFeatures,
   findRepoRoot,
+  isRepoRoot,
   MINIMAL_DEPLOYMENT_FEATURES,
   parseComputeList,
   parseFeatureList,
@@ -137,6 +138,7 @@ export interface RunResult {
 /** Injectable side effects so the wizard is testable without AWS, a TTY or a deploy. */
 export interface SetupDeps {
   readonly cwd: string;
+  readonly cliCheckout: string;
   readonly interactive: boolean;
   /** Where text and live progress are drawn; `tty` enables in-place redraws and colour. */
   readonly screen: Screen;
@@ -278,6 +280,32 @@ async function confirm(deps: SetupDeps, question: string, defaultYes: boolean): 
   const answer = (await deps.ask(`${question} ${defaultYes ? '[Y/n]' : '[y/N]'} `)).trim().toLowerCase();
   if (!answer) return defaultYes;
   return answer === 'y' || answer === 'yes';
+}
+
+function canonicalPath(dir: string): string {
+  try {
+    return fs.realpathSync.native(dir);
+  } catch {
+    return dir;
+  }
+}
+
+async function confirmForeignCheckout(deps: SetupDeps, ui: Ui, opts: SetupOptions, repoRoot: string): Promise<void> {
+  const own = canonicalPath(deps.cliCheckout);
+  if (own === repoRoot) return;
+  const fromCheckout = isRepoRoot(own);
+  const deploying = opts.deploy !== false;
+  const action = deploying ? ' and deploys that checkout' : '';
+  const source = fromCheckout ? `This bgagent runs from ${own}, but setup` : 'This bgagent does not run from an ABCA checkout; setup';
+  ui.line(`  ${ui.style.yellow(`${source} saves ${DEPLOYMENT_PROFILE_FILE} in ${repoRoot}${action}.`)}`);
+  const question = deploying
+    ? `  Save the profile in ${repoRoot} and deploy it with these AWS credentials?`
+    : `  Save the profile in ${repoRoot}? Nothing is deployed.`;
+  const ask = deps.interactive && !opts.yes && opts.repoRoot === undefined;
+  if (ask && !(await confirm(deps, question, false))) {
+    if (fromCheckout) ui.line(`  ${ui.style.dim(`Run bgagent setup from ${own}, or pass --repo-root to use another checkout on purpose.`)}`);
+    throw setupCancelled();
+  }
 }
 
 function unavailableMessage(capability: Capability, name: string, region: string): string {
@@ -566,7 +594,7 @@ async function confirmDataLoss(deps: SetupDeps, opts: SetupOptions, stackName: s
 export async function runSetup(opts: SetupOptions, deps: SetupDeps): Promise<void> {
   const ui = new Ui(deps);
   const { style } = ui;
-  const repoRoot = findRepoRoot(opts.repoRoot ?? deps.cwd);
+  const repoRoot = fs.realpathSync.native(findRepoRoot(opts.repoRoot ?? deps.cwd));
   const cli = deps.cliCommand ?? 'bgagent';
   if (opts.stackName !== undefined && !STACK_NAME_PATTERN.test(opts.stackName)) {
     throw new CliError(`Invalid stack name '${opts.stackName}'.`);
@@ -615,6 +643,7 @@ export async function runSetup(opts: SetupOptions, deps: SetupDeps): Promise<voi
     ui.line(`  ${style.dim('Switch credentials (for example AWS_PROFILE=<profile>) and run bgagent setup again.')}`);
     throw setupCancelled();
   }
+  await confirmForeignCheckout(deps, ui, opts, repoRoot);
 
   // ABCA's own bootstrap (installed by this run, or publishing BootstrapPolicyVersion) only
   // deploys the stack names its policies cover; a standard admin bootstrap deploys any name.
@@ -747,7 +776,7 @@ export async function runSetup(opts: SetupOptions, deps: SetupDeps): Promise<voi
     }
     const file = writeDeploymentProfile(repoRoot, chosen, stackName);
     ui.line();
-    ui.line(`  ${style.green('✓')} Saved ${path.relative(deps.cwd, file) || file}`);
+    ui.line(`  ${style.green('✓')} Saved ${path.relative(canonicalPath(deps.cwd), file) || file}`);
     ui.line(`  ${style.dim(`Commit it so every deploy of this stack uses the same features. Deploy later with \`${cli} setup\`.`)}`);
     return;
   }
@@ -857,7 +886,7 @@ export async function runSetup(opts: SetupOptions, deps: SetupDeps): Promise<voi
     running.succeed();
   }
   const file = writeDeploymentProfile(repoRoot, chosen, stackName);
-  ui.line(`  ${style.green('✓')} Saved your selection to ${path.relative(deps.cwd, file) || file}`);
+  ui.line(`  ${style.green('✓')} Saved your selection to ${path.relative(canonicalPath(deps.cwd), file) || file}`);
   const started = deps.now();
   const progress = new DeployProgress(deps.screen, style, stackNames, summary.perComponent);
   let deployResult: RunResult;
@@ -937,6 +966,7 @@ function defaultDeps(): SetupDeps {
   );
   return {
     cwd: process.cwd(),
+    cliCheckout: path.resolve(__dirname, '..', '..', '..'),
     interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
     cliCommand: cliInvocation(process.argv[1], process.cwd(), process.env.BGAGENT_INVOKED_AS),
     screen: { tty: Boolean(process.stdout.isTTY), write: text => { process.stdout.write(text); } },
