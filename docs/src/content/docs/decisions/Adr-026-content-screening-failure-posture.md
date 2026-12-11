@@ -2,11 +2,11 @@
 title: "ADR-026: Content-screening failure posture for webhook enrichment"
 ---
 
-**Status:** proposed
+**Status:** accepted
 **Date:** 2026-11-20
 **Issue:** [#793](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/793)
 
-Per the [ADR lifecycle](/sample-autonomous-cloud-coding-agents/decisions/readme#lifecycle), this decision remains proposed while its implementing PR is in review and becomes accepted when that PR merges.
+Accepted under the [ADR lifecycle](/sample-autonomous-cloud-coding-agents/decisions/readme#lifecycle): the implementing pull request, [#1075](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/1075), merged on 2026-11-24.
 
 When this record was written, two open pull requests, [#1013](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/1013) and [#1032](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/1032), each added an ADR-025, so it takes 026.
 
