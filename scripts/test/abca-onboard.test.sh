@@ -24,13 +24,14 @@ source "$SCRIPT"
 set +e  # the script turns on -e; the tests check exit codes themselves
 
 # --- production guard ---
-for name in prod prd production acme-production productionadmin awsreservedsso_prodadmin_abc acmeprod teamprod proddeployrole product-prod preprod nonprod-and-prod canon-prod shannon-prod vernon-prd anon-prod lebanon-production acmenonprod; do
+for name in prod prd production acme-production productionadmin awsreservedsso_prodadmin_abc acmeprod teamprod proddeployrole product-prod preprod nonprod-and-prod canon-prod shannon-prod vernon-prd anon-prod lebanon-production acmenonprod nonprod-prod nonprodprod; do
   expect_ok "looks_like_prod '$name'" looks_like_prod "$name"
 done
 # Substring match on purpose (errs towards stopping): "reproducer" is blocked too.
-for name in productengineer product-team "admin/dev-user abca-111122223333" sandbox-dev nonprod non-prod nonprd acme-nonprod-sandbox nonproduction; do
+for name in productengineer product-team "admin/dev-user abca-111122223333" sandbox-dev nonprod non-prod nonprd acme-nonprod-sandbox nonproduction nonprodadmin awsreservedsso_nonprodadmin_abc nonprod2 nonproddeveloper; do
   expect_fail "looks_like_prod '$name' should be allowed" looks_like_prod "$name"
 done
+expect_eq "the stop message names the matched word" "$(looks_like_prod_words 'acme-prod nonprod sandbox' | tr '\n' ' ')" "prod "
 # The role session name (often a login) is not matched; the role name is.
 expect_eq "session name dropped" "$(guard_caller 'arn:aws:sts::111122223333:assumed-role/Dev/sprodan@example.com')" \
   'arn:aws:sts::111122223333:assumed-role/Dev'

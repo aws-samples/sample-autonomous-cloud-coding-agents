@@ -249,7 +249,7 @@ chmod 700 "$STATE_DIR" "$LOG_DIR" 2>/dev/null || true  # also tightens a directo
 # The lock is a symlink whose target is the holder's pid: `ln -s` creates it and records the
 # pid in one atomic step, so there is no moment where the lock exists without an owner.
 LOCK_FILE="$STATE_DIR/lock"
-lock_holder_alive() {  # lock_holder_alive PID → 0 if PID is a running copy of this script (any live pid, without a working ps)
+lock_holder_alive() {  # lock_holder_alive PID → 0 if PID's command line mentions abca-onboard (any live pid, without a working ps)
   [ -n "$1" ] || return 1
   if ps -p "$$" >/dev/null 2>&1; then ps -p "$1" -o command= 2>/dev/null | grep -q 'abca-onboard'
   else kill -0 "$1" 2>/dev/null  # no working ps (slim containers, sandboxes): any live pid counts as the holder
@@ -259,7 +259,7 @@ take_lock() {
   if ! ln -s "$$" "$LOCK_FILE" 2>/dev/null; then
     local holder; holder="$(readlink "$LOCK_FILE" 2>/dev/null || true)"
     if lock_holder_alive "$holder"; then
-      die "another run of this script is in progress (pid $holder). Wait for it to finish, or stop it first. (If pid $holder is not this script, remove $LOCK_FILE.)"
+      die "another run of this script is in progress (pid $holder). Wait for it to finish, or stop it first. (If pid $holder is not this script, remove the lock: rm $(printf %q "$LOCK_FILE"))"
     fi
     # The previous run ended without cleaning up (killed, or the Mac restarted). Move its lock
     # aside under a name only we use, and check it is still the stale one we looked at: if
@@ -669,12 +669,23 @@ ensure_aws_session() {  # re-check before slow AWS steps: sessions can expire du
 }
 
 # "prod"/"prd" anywhere (ProdAdmin, acme-prod, acme-production), but not inside "product"
-# (ProductEngineer), and not the whole word "nonprod"/"non-prod"/"nonprd" (the sandbox accounts
-# this script is for). Whole words only: "canon-prod" still stops; so do "acmenonprod" and "preprod".
-# "production" is folded to "prod" first, since it contains "product".
+# (ProductEngineer), and not a word that starts with "nonprod"/"non-prod"/"nonprd" (the sandbox
+# accounts this script is for: nonprod, NonProdAdmin, nonprod2). A word is a run of letters and
+# digits, so "canon-prod", "acmenonprod", "nonprod-prod" and "preprod" still stop.
+# In order: "production" is folded to "prod" (it contains "product"), "non-prod" to "nonprod",
+# the text is split into words, and a leading "nonprod" and any "product" are dropped.
+looks_like_prod_words() {  # looks_like_prod_words LOWERCASE-TEXT → the words that look like production, one per line
+  local words  # one step at a time: an error anywhere must not read as "not production"
+  words="$(printf '%s' "$1" | LC_ALL=C sed -E 's/production/prod/g; s/(^|[^a-z0-9])non-pro?d/\1nonprod/g' \
+    | LC_ALL=C tr -cs 'a-z0-9' '\n')" || { printf '%s\n' "(unreadable name)"; return 0; }
+  printf '%s\n' "$words" | while IFS= read -r w; do
+    case "$(printf '%s' "$w" | LC_ALL=C sed -E 's/^nonpro?d//; s/product//g')" in
+      *prod*|*prd*) printf '%s\n' "$w" ;;
+    esac
+  done
+}
 looks_like_prod() {  # looks_like_prod LOWERCASE-TEXT → 0 if it looks like production
-  printf '%s' "$1" | sed -E 's/production/prod/g; s/(^|[^a-z0-9])non-pro?d/\1nonprod/g' | tr -cs 'a-z0-9' '\n' \
-    | grep -Ev '^nonpro?d$' | sed 's/product//g' | grep -Eq 'prod|prd'
+  [ -n "$(looks_like_prod_words "$1")" ]
 }
 
 # The caller ARN without an assumed role's session name: the session is often the person's
@@ -703,8 +714,9 @@ aws_identity() {
 
   local haystack
   haystack="$(printf '%s %s %s' "$ACCOUNT_ALIAS" "$(guard_caller "$CALLER_ARN")" "${AWS_PROFILE:-}" | tr '[:upper:]' '[:lower:]')"
-  looks_like_prod "$haystack" \
-    && die "this looks like a PRODUCTION account or role (matched 'prod'/'prd'/'production'). Use a dedicated sandbox account."
+  local prod_words; prod_words="$(looks_like_prod_words "$haystack" | tr '\n' ' ')"
+  [ -z "$prod_words" ] \
+    || die "this looks like a PRODUCTION account or role (matched: ${prod_words% }). Use a dedicated sandbox account."
   case "$haystack" in
     *dev*|*test*|*sandbox*|*beta*|*staging*|*alpha*) ok "account/role name suggests a non-production environment" ;;
     *)
