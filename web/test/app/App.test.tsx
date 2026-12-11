@@ -17,16 +17,24 @@
  *  SOFTWARE.
  */
 
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { delay, http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import { App, shouldRetry } from '../../src/app/App';
 import type { RuntimeConfig } from '../../src/app/config/runtime-config';
 import { unavailableAuthAdapter } from '../../src/app/providers/auth/AuthProvider';
 import { ApiError } from '../../src/core/api/client';
 import { createMockAuthAdapter } from '../../src/mocks/auth';
-import { TEST_API_BASE } from '../helpers/server';
+import { MOCK_IDS } from '../../src/mocks/fixtures';
+import { server, TEST_API_BASE } from '../helpers/server';
 
 const CONFIG: RuntimeConfig = { apiBaseUrl: TEST_API_BASE, region: 'us-east-1', auth: { mode: 'mock' } };
+
+/** Signs out through the user menu, which is there twice: Cloudscape renders a hidden measuring copy of the top navigation. */
+async function signOut(): Promise<void> {
+  fireEvent.click(screen.getAllByRole('button', { name: 'operator@example.com', hidden: true })[0]);
+  fireEvent.click(await screen.findByText('Sign out'));
+}
 
 describe('App session gate', () => {
   it('fails closed when no sign-in mechanism is available', async () => {
@@ -48,6 +56,49 @@ describe('App session gate', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'operator@example.com', hidden: true })[0]);
     fireEvent.click(await screen.findByText('Sign out'));
     expect(await screen.findByRole('button', { name: 'Sign in' })).toBeInTheDocument();
+  });
+
+  it('forgets the messages sent from the tab when the session ends, and keeps them while it lasts', async () => {
+    const key = `abca-console-messages:${MOCK_IDS.running}`;
+    const sent = JSON.stringify([{ nudgeId: 'nudge-abcdef0123456789', text: 'Use fake timers', at: new Date().toISOString() }]);
+    sessionStorage.setItem(key, sent);
+    render(<App config={CONFIG} authAdapter={createMockAuthAdapter(sessionStorage)} />);
+    expect(await screen.findByRole('heading', { name: 'Overview', level: 1 })).toBeInTheDocument();
+    expect(sessionStorage.getItem(key)).toBe(sent);
+
+    await signOut();
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeInTheDocument();
+    await waitFor(() => expect(sessionStorage.getItem(key)).toBeNull());
+    // Only the messages are removed: the mock adapter's mark of the sign-out is still there.
+    expect(sessionStorage.getItem('abca-mock-signed-out')).toBe('1');
+  });
+
+  it('shows no cached data of the session before after the next sign-in, until the API has answered again', async () => {
+    render(<App config={CONFIG} authAdapter={createMockAuthAdapter(sessionStorage)} />);
+    expect(await screen.findByRole('link', { name: 'Working now: 5' })).toBeInTheDocument();
+    await signOut();
+
+    // The next session's read of the tasks gets no answer, so the page can show only what was kept.
+    server.use(http.get(`${TEST_API_BASE}/tasks`, async () => {
+      await delay('infinite');
+    }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByRole('link', { name: 'Working now: loading' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Working now: 5' })).not.toBeInTheDocument();
+  });
+
+  it('shows what the API answers to a token it refuses (401), and asks once', async () => {
+    let reads = 0;
+    server.use(http.get(`${TEST_API_BASE}/tasks`, () => {
+      reads += 1;
+      return HttpResponse.json(
+        { error: { code: 'UNAUTHORIZED', message: 'Missing or invalid authentication token.', request_id: 'req-401' } },
+        { status: 401 },
+      );
+    }));
+    render(<App config={CONFIG} authAdapter={createMockAuthAdapter(sessionStorage)} />);
+    expect(await screen.findByText('Missing or invalid authentication token. (UNAUTHORIZED, request req-401)')).toBeInTheDocument();
+    expect(reads).toBe(1);
   });
 });
 

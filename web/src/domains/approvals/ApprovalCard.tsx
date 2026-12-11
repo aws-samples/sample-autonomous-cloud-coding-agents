@@ -31,6 +31,7 @@ import type { PendingApprovalSummary, Severity } from '../../core/api/types';
 import { RouterLink } from '../../core/components/RouterLink';
 import { SeverityBadge } from '../../core/components/StatusBadge';
 import { formatRelativeTime, taskHref } from '../../core/util/format';
+import { isCutOff } from '../../core/util/tool-input';
 import { useDecide, type Decision } from './hooks';
 
 const RISK_LABEL: Readonly<Record<Severity, string>> = { low: 'Low risk', medium: 'Medium risk', high: 'High risk' };
@@ -64,6 +65,16 @@ export function ApprovalCard({ request, taskTitle, onDecided }: {
           <Box variant="awsui-key-label">What it wants to do</Box>
           <Box variant="code" display="block">{request.tool_input_preview || request.tool_name}</Box>
         </div>
+        {/*
+          ponytail: a shortened preview is recognised by its text (the agent's `...` marker and a minimum length),
+          not by a field of the request. If the agent changes the marker, or cuts to less than that length, this
+          note is lost. Upgrade path: a flag on the request.
+        */}
+        {isCutOff(request.tool_input_preview) && (
+          <Alert type="warning">
+            Shortened: the request holds only the start of the tool input, and the rest is not shown here. Your answer applies to the whole input.
+          </Alert>
+        )}
         <KeyValuePairs
           columns={3}
           items={[
