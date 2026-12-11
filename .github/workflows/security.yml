@@ -70,10 +70,13 @@ jobs:
         continue-on-error: true
 
       # A scan ignore stops applying on its expiry date. From that day the
-      # finding is reported again: for an osv-scanner.toml entry the required
-      # dependency scan (security-pr.yml) fails on every pull request, for a
-      # .trivyignore entry the image scan fails in this suite and in the
-      # pre-push hook. Warn 21 days ahead. A date that cannot be read is
+      # finding is reported again: for an osv-scanner.toml entry the dependency
+      # scan fails in this suite, in the pre-push hook and, in the required job
+      # (security-pr.yml), on every pull request that changes a lockfile or an
+      # osv-scanner.toml; for a .trivyignore entry the image scan fails in this
+      # suite, in the pre-push hook and, in the required job, on every pull
+      # request for which that job builds the agent image. Warn 21 days ahead.
+      # A date that cannot be read is
       # reported too, and so is an osv-scanner expiry written in a form this
       # line reader does not follow. ignore-expiry.md is empty when there is
       # nothing to warn about. cdk/test/scripts/security-workflow.test.ts runs
@@ -128,7 +131,7 @@ jobs:
           if (warnings.length > 0) {
             console.log('### Scan ignores that expire within 21 days\n');
             console.log(warnings.join('\n'));
-            console.log('\nFrom the date shown the finding is reported again: for an `osv-scanner.toml` entry the required dependency scan then fails on every pull request, for a `.trivyignore` entry the image scan fails in the weekly suite and in the pre-push hook. Fix the dependency, or renew the ignore with a reason that is still true, before that date.');
+            console.log('\nFrom the date shown the finding is reported again: for an `osv-scanner.toml` entry the dependency scan then fails in the weekly suite, in the pre-push hook and on every pull request that changes a lockfile or an `osv-scanner.toml`; for a `.trivyignore` entry the image scan fails in the weekly suite, in the pre-push hook and on every pull request for which the required job builds the agent image. Fix the dependency, or renew the ignore with a reason that is still true, before that date.');
           }
           EOF
           if [ -s ignore-expiry.md ]; then
@@ -201,7 +204,7 @@ jobs:
           if [ -n "${number}" ]; then
             gh issue comment "${number}" --body-file "${body_file}"
           else
-            gh issue create --title "${title}" --label bug --body-file "${body_file}"
+            gh issue create --title "${title}" --label bug --assignee krokoko --body-file "${body_file}"
           fi
 
       - name: Fail job if security suite failed
