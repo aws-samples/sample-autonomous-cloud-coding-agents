@@ -92,3 +92,74 @@ def test_bash_pattern_scope_pre_approves_one_command_with_its_redirections(
     decision = _decide("bash_pattern:git push --force*", "Bash", command)
     assert decision.outcome == Outcome.ALLOW, decision
     assert decision.reason == _PRE_APPROVED
+
+
+@pytest.mark.parametrize(
+    ("glob", "command"),
+    [
+        pytest.param("pytest*", f"pytest=1 {_PUSH}", id="NAME=value"),
+        pytest.param("pytest*", f"pytest+=1 {_PUSH}", id="NAME+=value"),
+        pytest.param("pytest*", f"pytest[0]=1 {_PUSH}", id="NAME[0]=value"),
+        pytest.param("?pytest*", f" pytest=1 {_PUSH}", id="NAME=value after a blank"),
+        # In a glob `[` opens a character class, so this glob begins with no assignment.
+        pytest.param("python[23]*", f"python3=1 {_PUSH}", id="a glob with a character class"),
+        pytest.param(
+            "PY*PATH=src pytest*",
+            f"PY=1 {_PUSH} PATH=src pytest",
+            id="a glob with a wildcard in the variable name",
+        ),
+        pytest.param("CI=1 pytest*", f"CI=1 pytest=1 {_PUSH}", id="one more than its glob has"),
+        pytest.param(
+            "AWS_PROFILE=dev terraform apply*",
+            f"AWS_PROFILE=dev terraform apply; {_PUSH}",
+            id="the assignment of its glob, then another command",
+        ),
+    ],
+)
+def test_bash_pattern_scope_leaves_a_line_that_begins_with_an_assignment_to_the_rules(
+    glob: str, command: str
+) -> None:
+    decision = _decide(f"bash_pattern:{glob}", "Bash", command)
+    assert decision.outcome == Outcome.REQUIRE_APPROVAL, decision
+    assert "force_push_any" in decision.matching_rule_ids
+
+
+def test_bash_pattern_scope_covers_a_leading_assignment_only_on_a_line_its_glob_matches() -> None:
+    # The glob that spells out an assignment does not match this line; the other one does.
+    engine = PolicyEngine(
+        task_type="new_task",
+        repo="owner/repo",
+        initial_approvals=["bash_pattern:pytest*", "bash_pattern:CI=1 make*"],
+    )
+    decision = engine.evaluate_tool_use("Bash", {"command": f"pytest=1 {_PUSH}"})
+    assert decision.outcome == Outcome.REQUIRE_APPROVAL, decision
+    assert "force_push_any" in decision.matching_rule_ids
+
+
+@pytest.mark.parametrize(
+    ("glob", "command"),
+    [
+        pytest.param("pytest*", "pytest --maxfail=1 -k a=b", id="an = in an argument"),
+        pytest.param(
+            "AWS_PROFILE=dev terraform apply*",
+            "AWS_PROFILE=dev terraform apply -auto-approve",
+            id="a glob that begins with NAME=",
+        ),
+        pytest.param(
+            "PYTHONPATH+=:src pytest*",
+            "PYTHONPATH+=:src pytest -q",
+            id="a glob that begins with NAME+=",
+        ),
+        pytest.param(
+            "*git push --force*",
+            "GIT_TRACE=1 git push --force origin feature/login",
+            id="a glob that begins with *",
+        ),
+    ],
+)
+def test_bash_pattern_scope_pre_approves_a_line_whose_first_word_its_glob_names(
+    glob: str, command: str
+) -> None:
+    decision = _decide(f"bash_pattern:{glob}", "Bash", command)
+    assert decision.outcome == Outcome.ALLOW, decision
+    assert decision.reason == _PRE_APPROVED

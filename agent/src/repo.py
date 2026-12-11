@@ -936,6 +936,7 @@ def setup_repo(config: TaskConfig, progress: Any = None) -> RepoSetup:  # noqa: 
     if config.read_only:
         log("SETUP", "Skipping build/lint baseline for read-only workflow (no build, no PR)")
         notes.append("Read-only workflow: skipped pre-agent build/lint baseline (planning only)")
+        notes.append("Read-only workflow: no usable push URL, `git push` to origin fails")
         build_before = True
         lint_before = True
     else:

@@ -357,10 +357,22 @@ class ApprovalAllowlist:
             if any(fnmatch(cmd, pat) for pat in self._bash_patterns):
                 # A bash_pattern scope covers one command. A line that can go on to another is
                 # not covered: one with `;`, `|`, a line break, a backtick, `$(`, `<(`, `>(` or
-                # an `&` that is not part of a redirection (`2>&1`, `&>file`).
+                # an `&` that is not part of an output redirection (`2>&1`, `&>file`). A line
+                # that begins with variable assignments (`NAME=`, `NAME+=`, `NAME[`) is covered
+                # only by a glob that begins with `*` or whose word in the place of each
+                # begins with `NAME=` or `NAME+=`.
                 # ponytail: the raw text is searched, so a quoted `;` or `|` counts as well and
                 # that command is not pre-approved; a shell lexer would tell them apart.
-                return not re.search(r"[;|\n`]|(?<![<>])&(?!>)|\\[<>]&|[$<>]\(", cmd)
+                leading = re.match(r"(\s*\w+(\[|\+?=)\S*)+", cmd)
+                count = len(leading[0].split()) if leading else 0
+                return not re.search(r"[;|\n`]|(?<!>)&(?!>)|\\>&|[$<>]\(", cmd) and any(
+                    fnmatch(cmd, pat)
+                    and (
+                        pat.startswith("*")
+                        or all(re.match(r"\w+\+?=", word) for word in pat.split()[:count])
+                    )
+                    for pat in self._bash_patterns
+                )
         if tool_name in ("Write", "Edit"):
             fp = tool_input.get("file_path", "")
             if any(fnmatch(fp, pat) for pat in self._write_path_patterns):

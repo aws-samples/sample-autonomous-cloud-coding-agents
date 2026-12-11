@@ -521,6 +521,9 @@ class TestReadOnlyBaselineSkip:
         assert setup.build_gate_inert is False
         assert setup.lint_gate_inert is False
         assert any("Read-only workflow" in n for n in setup.notes)
+        # Setup replaces the push URL, and the notes, which reach the prompt, say so.
+        assert "disable-remote-push" in labels
+        assert any("push URL" in n for n in setup.notes)
 
     def test_non_read_only_still_runs_build_and_lint_baseline(self, monkeypatch):
         # Regression guard: the default (write) workflow must still run both
@@ -536,6 +539,7 @@ class TestReadOnlyBaselineSkip:
         assert "verify-lint-pre" in labels
         assert setup.build_before is True  # fake run_cmd returns rc 0
         assert setup.lint_before is True
+        assert not any("push URL" in n for n in setup.notes)
 
 
 class TestBaselineBuildTimeout:

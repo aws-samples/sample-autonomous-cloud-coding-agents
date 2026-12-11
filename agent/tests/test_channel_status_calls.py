@@ -46,7 +46,9 @@ def test_a_status_call_that_raises_is_logged_and_the_task_goes_on(capfd):
 
     assert pipeline._advisory(post_reaction, "linear", success=True) is None
     logged = capfd.readouterr().out
-    assert "WARN post_reaction failed; the task goes on: RuntimeError: no answer" in logged
+    assert (
+        "WARN post_reaction failed; it does not decide the task: RuntimeError: no answer" in logged
+    )
 
     assert pipeline._advisory(echo, "jira", success=True) == (("jira",), {"success": True})
 

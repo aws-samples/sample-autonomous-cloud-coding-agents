@@ -384,7 +384,7 @@ def _advisory[**P, T](call: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
         return call(*args, **kwargs)
     except Exception as e:
         name = getattr(call, "__name__", call)
-        log("WARN", f"{name} failed; the task goes on: {type(e).__name__}: {e}")
+        log("WARN", f"{name} failed; it does not decide the task: {type(e).__name__}: {e}")
         # nosemgrep: py-silent-success-masking -- an advisory status call must not fail the task
         return None
 
@@ -1073,7 +1073,7 @@ def _task_environ_restored() -> Generator[None]:
 # Around the whole call, not only the lines that set the variables. build_config and the runner
 # write the environment too, and the failure handler masks the token by the value it finds there.
 @_task_environ_restored()
-def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
+def run_task(  # noqa: C901 -- 45, down from 53 when the ceiling of 15 was set; must not grow
     repo_url: str = "",
     task_description: str = "",
     issue_number: str = "",
