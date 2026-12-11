@@ -45,6 +45,7 @@ import {
   detectDeployedFeatures,
   enabledFeatures,
   findRepoRoot,
+  isRepoRoot,
   MINIMAL_DEPLOYMENT_FEATURES,
   parseComputeList,
   parseFeatureList,
@@ -292,15 +293,17 @@ function canonicalPath(dir: string): string {
 async function confirmForeignCheckout(deps: SetupDeps, ui: Ui, opts: SetupOptions, repoRoot: string): Promise<void> {
   const own = canonicalPath(deps.cliCheckout);
   if (own === repoRoot) return;
+  const fromCheckout = isRepoRoot(own);
   const deploying = opts.deploy !== false;
   const action = deploying ? ' and deploys that checkout' : '';
-  ui.line(`  ${ui.style.yellow(`This bgagent runs from ${own}, but setup saves ${DEPLOYMENT_PROFILE_FILE} in ${repoRoot}${action}.`)}`);
+  const source = fromCheckout ? `This bgagent runs from ${own}, but setup` : 'This bgagent does not run from an ABCA checkout; setup';
+  ui.line(`  ${ui.style.yellow(`${source} saves ${DEPLOYMENT_PROFILE_FILE} in ${repoRoot}${action}.`)}`);
   const question = deploying
     ? `  Save the profile in ${repoRoot} and deploy it with these AWS credentials?`
     : `  Save the profile in ${repoRoot}? Nothing is deployed.`;
   const ask = deps.interactive && !opts.yes && opts.repoRoot === undefined;
   if (ask && !(await confirm(deps, question, false))) {
-    ui.line(`  ${ui.style.dim(`Run bgagent setup from ${own}, or pass --repo-root to use another checkout on purpose.`)}`);
+    if (fromCheckout) ui.line(`  ${ui.style.dim(`Run bgagent setup from ${own}, or pass --repo-root to use another checkout on purpose.`)}`);
     throw setupCancelled();
   }
 }

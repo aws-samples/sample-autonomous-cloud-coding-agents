@@ -591,6 +591,9 @@ describe('checkout the CLI runs from', () => {
   const CHECKOUT_PROMPT = /Save the profile in .+ and deploy it with these AWS credentials\? \[y\/N\]/;
   beforeEach(() => {
     cliCheckout = fs.mkdtempSync(path.join(os.tmpdir(), 'abca-setup-cli-'));
+    fs.mkdirSync(path.join(cliCheckout, 'cdk'));
+    fs.writeFileSync(path.join(cliCheckout, 'cdk', 'cdk.json'), '{}');
+    fs.writeFileSync(path.join(cliCheckout, 'mise.toml'), '');
   });
   afterEach(() => {
     fs.rmSync(cliCheckout, { recursive: true, force: true });
@@ -618,9 +621,12 @@ describe('checkout the CLI runs from', () => {
     expect(profileOnDisk()).toBeUndefined();
   });
 
-  test('--yes continues with the notice printed', async () => {
-    await setup({ features: 'none', yes: true }, deps({ cliCheckout, interactive: false }));
+  test('--yes on a terminal continues with the notice printed and without asking', async () => {
+    const d = deps({ cliCheckout });
+    const ask = jest.fn(d.ask);
+    await setup({ features: 'none', yes: true }, { ...d, ask });
     expect(text()).toContain(notice());
+    expect(ask.mock.calls.map(([question]) => question)).not.toEqual(expect.arrayContaining([expect.stringMatching(CHECKOUT_PROMPT)]));
     expect(runs.map(r => r.args[0])).toEqual(['//cdk:diff', '//cdk:deploy']);
   });
 
@@ -641,10 +647,12 @@ describe('checkout the CLI runs from', () => {
     expect(runs.map(r => r.args[0])).toEqual(['//cdk:diff', '//cdk:deploy', '//cdk:diff', '//cdk:deploy']);
   });
 
-  test('a CLI checkout path that no longer exists is compared as written', async () => {
+  test('a CLI outside any ABCA checkout says so, and declining gives no checkout to run from', async () => {
     const gone = path.join(cliCheckout, 'gone');
-    await setup({ features: 'none', yes: true }, deps({ cliCheckout: gone, interactive: false }));
-    expect(text()).toContain(`This bgagent runs from ${gone}, but setup saves ${DEPLOYMENT_PROFILE_FILE} in ${root}`);
+    await expect(setup({}, deps({ cliCheckout: gone, answers: [ACCOUNT_OK, 'n'] }))).rejects.toThrow(/Setup cancelled/);
+    expect(text()).toContain(`This bgagent does not run from an ABCA checkout; setup saves ${DEPLOYMENT_PROFILE_FILE} in ${root} and deploys that checkout.`);
+    expect(text()).not.toContain('Run bgagent setup from');
+    expect(runs).toEqual([]);
   });
 
   test('a symlinked checkout is resolved once, and both CDK calls run in the directory the notice names', async () => {
@@ -668,7 +676,17 @@ describe('checkout the CLI runs from', () => {
 
   test('--no-deploy declined leaves the target checkout untouched', async () => {
     await expect(setup({ deploy: false }, deps({ cliCheckout, answers: [ACCOUNT_OK, 'n'] }))).rejects.toThrow(/Setup cancelled/);
+    expect(text()).toContain(`Run bgagent setup from ${fs.realpathSync(cliCheckout)}`);
     expect(profileOnDisk()).toBeUndefined();
+    expect(runs).toEqual([]);
+  });
+
+  test('--no-deploy without a terminal or --yes prints the notice, saves the profile, and asks nothing', async () => {
+    const ask = jest.fn();
+    await setup({ deploy: false, features: 'none' }, deps({ cliCheckout, interactive: false, ask }));
+    expect(text()).toContain(`This bgagent runs from ${fs.realpathSync(cliCheckout)}, but setup saves ${DEPLOYMENT_PROFILE_FILE} in ${root}.`);
+    expect(ask).not.toHaveBeenCalled();
+    expect(profileOnDisk()).toBeDefined();
     expect(runs).toEqual([]);
   });
 });
