@@ -793,4 +793,64 @@ describe('ApiClient', () => {
       expect(mockFetch.mock.calls[0][1].headers['X-API-Key']).toBe('bgak_explicit');
     });
   });
+
+  describe('the request each method sends and what it returns of the answer', () => {
+    const API = 'https://api.example.com';
+    const REGISTRY = 'https://registry.example.com';
+    const page = { data: [{ key_id: 'k-1' }], pagination: { next_token: null, has_more: false } };
+
+    test.each<[string, (c: ApiClient) => Promise<unknown>, string, string, unknown, unknown, unknown]>([
+      ['confirmUploads', c => c.confirmUploads('t/1'), 'POST', `${API}/tasks/t%2F1/confirm-uploads`, undefined, { data: { task_id: 't/1' } }, { task_id: 't/1' }],
+      [
+        'nudgeTask', c => c.nudgeTask('t/1', 'use the staging branch'), 'POST', `${API}/tasks/t%2F1/nudge`,
+        { message: 'use the staging branch' }, { data: { nudge_id: 'n-1' } }, { nudge_id: 'n-1' },
+      ],
+      [
+        'approveTask', c => c.approveTask('t/1', 'req-1'), 'POST', `${API}/tasks/t%2F1/approve`,
+        { request_id: 'req-1', decision: 'approve' }, { data: { status: 'APPROVED' } }, { status: 'APPROVED' },
+      ],
+      [
+        'approveTask with a scope', c => c.approveTask('t/1', 'req-1', 'tool_type_session'), 'POST', `${API}/tasks/t%2F1/approve`,
+        { request_id: 'req-1', decision: 'approve', scope: 'tool_type_session' }, { data: { status: 'APPROVED' } }, { status: 'APPROVED' },
+      ],
+      [
+        'denyTask', c => c.denyTask('t/1', 'req-1'), 'POST', `${API}/tasks/t%2F1/deny`,
+        { request_id: 'req-1', decision: 'deny' }, { data: { status: 'DENIED' } }, { status: 'DENIED' },
+      ],
+      [
+        'denyTask with a reason', c => c.denyTask('t/1', 'req-1', 'wrong branch'), 'POST', `${API}/tasks/t%2F1/deny`,
+        { request_id: 'req-1', decision: 'deny', reason: 'wrong branch' }, { data: { status: 'DENIED' } }, { status: 'DENIED' },
+      ],
+      ['listPending', c => c.listPending(), 'GET', `${API}/pending`, undefined, { data: { pending: [] } }, { pending: [] }],
+      ['getReplay', c => c.getReplay('t/1'), 'GET', `${API}/tasks/t%2F1/replay`, undefined, { data: { task_id: 't/1' } }, { task_id: 't/1' }],
+      [
+        'listApiKeys', c => c.listApiKeys({ includeRevoked: true, limit: 5, nextToken: 'tok+1=' }), 'GET', `${API}/api-keys?include_revoked=true&limit=5&next_token=tok%2B1%3D`,
+        undefined, page, page,
+      ],
+      ['listApiKeys without options', c => c.listApiKeys(), 'GET', `${API}/api-keys`, undefined, page, page],
+      ['revokeApiKey', c => c.revokeApiKey('k/1'), 'DELETE', `${API}/api-keys/k%2F1`, undefined, { data: { key_id: 'k/1' } }, { key_id: 'k/1' }],
+      ['slackLink', c => c.slackLink('ABC123'), 'POST', `${API}/slack/link`, { code: 'ABC123' }, { data: { slack_user_id: 'U1' } }, { slack_user_id: 'U1' }],
+      [
+        'registryResolve', c => c.registryResolve('registry://skill/acme/review@1.2.3'), 'GET', `${REGISTRY}/registry/resolve?ref=registry%3A%2F%2Fskill%2Facme%2Freview%401.2.3`,
+        undefined, { data: { version: '1.2.3' } }, { version: '1.2.3' },
+      ],
+      [
+        'registryList', c => c.registryList({ kind: 'skill', namespace: 'acme' }), 'GET', `${REGISTRY}/registry/records?kind=skill&namespace=acme`,
+        undefined, { data: { assets: [{ name: 'review' }] } }, [{ name: 'review' }],
+      ],
+      ['registryList without a filter', c => c.registryList(), 'GET', `${REGISTRY}/registry/records`, undefined, { data: { assets: [] } }, []],
+      [
+        'registryShow', c => c.registryShow('kind/1', 'ns/1', 'name/1'), 'GET', `${REGISTRY}/registry/records/kind%2F1/ns%2F1/name%2F1`,
+        undefined, { data: { versions: [] } }, { versions: [] },
+      ],
+    ])('%s', async (_name, call, method, url, body, answer, returned) => {
+      mockFetch.mockResolvedValue({ ok: true, json: async () => answer });
+
+      await expect(call(client)).resolves.toEqual(returned);
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      const [sentUrl, init] = mockFetch.mock.calls[0] as [string, { method: string; body?: string }];
+      expect({ method: init.method, url: sentUrl, body: init.body && JSON.parse(init.body) }).toEqual({ method, url, body });
+    });
+  });
 });

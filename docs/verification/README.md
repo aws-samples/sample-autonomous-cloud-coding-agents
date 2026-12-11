@@ -81,3 +81,16 @@ only after verifying that image and coordinator together.
 Include effective-role checks for own-task access and denial of cross-task data.
 Keep credentials and prompts out of diagnostic attachments. Clean up test workers,
 executions, task data and owned infrastructure after the run.
+
+## Recorded live runs
+
+The runs against a deployed stack whose results are kept in this directory.
+
+| Date (UTC) | Commit | What ran | Where the result is |
+|---|---|---|---|
+| 2026-07-31 | `0505f914` | P1 runbook | [P1 runbook](./645-p1-lambda-microvm-runbook.md), "Live execution results" and "Findings summary" |
+| 2026-08-06 to 2026-08-07 | `3a4b61a9` | P2 smoke runbook, run 1 | [P2 smoke runbook](./645-p2-smoke-runbook.md), "Findings summary" |
+| 2026-08-07 | `b927d1d6` | P2 smoke runbook, run 2 | [P2 smoke runbook](./645-p2-smoke-runbook.md), "Stage D-redux (run 2)" |
+
+After each run of `scripts/microvm-acceptance.sh`, add a row with the commit
+(`git rev-parse --short HEAD`) and the PASS and FAIL counts of its `results.tsv`.

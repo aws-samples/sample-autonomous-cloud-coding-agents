@@ -53,6 +53,23 @@ export function ensureConfigDir(): void {
 }
 
 /**
+ * Read a stored JSON file. Throws, as for a file that is not JSON, unless it holds a JSON
+ * object whose `required` fields are non-empty strings and whose `optional` fields, where
+ * present, are strings.
+ */
+function readStoredFile<T>(file: string, required: (keyof T & string)[], optional: (keyof T & string)[]): T {
+  const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf-8'));
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('not a JSON object');
+  const fields = parsed as Record<string, unknown>;
+  const bad = [
+    ...required.filter((name) => typeof fields[name] !== 'string' || fields[name] === ''),
+    ...optional.filter((name) => fields[name] !== undefined && typeof fields[name] !== 'string'),
+  ];
+  if (bad.length > 0) throw new Error(`missing, empty or not a string: ${bad.join(', ')}`);
+  return parsed as T;
+}
+
+/**
  * Load CLI configuration. Throws if not configured: there is no config file. A file that
  * cannot be read or parsed is reported with its path and the reason, not as missing:
  * `bgagent configure` would replace a file that may only need a repair.
@@ -63,7 +80,11 @@ export function loadConfig(): CliConfig {
     throw new CliError('Not configured. Run `bgagent configure` first.');
   }
   try {
-    return JSON.parse(fs.readFileSync(p, 'utf-8')) as CliConfig;
+    // ponytail: only api_url is required, because with an API key the CLI needs nothing else
+    // from this file. So region, user_pool_id and client_id can be absent although CliConfig
+    // says they are strings. To close that, make them optional there: the compiler then
+    // points at every reader.
+    return readStoredFile<CliConfig>(p, ['api_url'], ['region', 'user_pool_id', 'client_id', 'registry_api_url', 'stack_name']);
   } catch (err) {
     throw new CliError(
       `Cannot read the config file ${p}: ${(err as Error).message}. `
@@ -85,7 +106,9 @@ export function tryLoadConfig(): CliConfig | null {
     return null;
   }
   try {
-    return JSON.parse(fs.readFileSync(p, 'utf-8')) as CliConfig;
+    // The same fields as in loadConfig. Its error names `bgagent configure`, which replaces a
+    // file only if the file counts as absent here.
+    return readStoredFile<CliConfig>(p, [], ['api_url', 'region', 'user_pool_id', 'client_id', 'registry_api_url', 'stack_name']);
   } catch {
     return null; // nosemgrep: ts-silent-success-masking -- corrupt config file treated as absent; caller falls back to configure flow
   }
@@ -100,7 +123,7 @@ export function loadCredentials(): Credentials | null {
     return null;
   }
   try {
-    return JSON.parse(fs.readFileSync(p, 'utf-8')) as Credentials;
+    return readStoredFile<Credentials>(p, [], ['id_token', 'refresh_token', 'token_expiry']);
   } catch {
     throw new CliError('Credentials file is corrupt. Run `bgagent login` to re-authenticate.');
   }

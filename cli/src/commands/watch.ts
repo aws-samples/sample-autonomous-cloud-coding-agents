@@ -461,6 +461,8 @@ interface SnapshotResult {
   readonly latestEventId: string | null;
   readonly events: TaskEvent[];
   readonly taskStatus: TaskStatusType;
+  /** The server reported more events after this page. */
+  readonly hasMore: boolean;
 }
 
 /** Fetch the latest events + current task status. Used both to detect a
@@ -509,7 +511,7 @@ async function fetchInitialSnapshot(
     `[watch/snapshot] events=${events.length} latestEventId=${latestEventId ?? '<none>'} `
     + `status=${task.status}`,
   );
-  return { latestEventId, events, taskStatus: task.status };
+  return { latestEventId, events, taskStatus: task.status, hasMore: eventsPage.pagination.has_more };
 }
 
 /* ------------------------------------------------------------------------ */
@@ -574,6 +576,18 @@ export function makeWatchCommand(): Command {
           debug(`[watch] task already terminal status=${snapshot.taskStatus} — printing tail`);
           for (const ev of snapshot.events) {
             formatter.emit(ev);
+          }
+          // The snapshot is the first page: print what the task has after it.
+          if (snapshot.hasMore && snapshot.latestEventId) {
+            const cursor = snapshot.latestEventId;
+            const rest = await withTransientRetry(
+              () => apiClient.catchUpEvents(taskId, cursor, { signal: abortController.signal }),
+              abortController.signal,
+              'alreadyTerminal.catchUpEvents',
+            );
+            for (const ev of rest) {
+              formatter.emit(ev);
+            }
           }
           if (!isJson) {
             // Fetch the current task detail so the terminal-line can
