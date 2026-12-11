@@ -24,8 +24,8 @@
  * A statement is one line of `docs/decisions/ADR-NNN-*.md`: a list item that starts with
  * an ID, `- **ADR-NNN-RNN** `, or contains the word `shall`. A test covers a statement by
  * naming its ID in the title of a `describe`, `test` or `it` call under `cdk/test`,
- * `cli/test` or `web/test`. A statement that only a reviewer can hold carries
- * `[verified-by: review]` on its line.
+ * `cli/test` or `web/test`; a `todo` or `failing` call does not count. A statement that
+ * only a reviewer can hold carries `[verified-by: review]` on its line.
  *
  * The script fails on:
  *   - a statement without an ID, in a record that numbers one;
@@ -82,7 +82,7 @@ for (const dir of ['cdk/test', 'cli/test', 'web/test']) {
   for (const file of readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter((name) => /\.tsx?$/.test(name)).sort()) {
     const path = `${dir}/${file}`;
     for (const [index, line] of readFileSync(path, 'utf8').split('\n').entries()) {
-      if (!/^\s*(describe|test|it)\b/.test(line)) continue;
+      if (!/^\s*(describe|test|it)\b(?![.\w]*\.(todo|failing)\b)/.test(line)) continue;
       // Any number of digits: a mistyped ID is reported below, not skipped.
       for (const [id] of line.matchAll(/ADR-\d+-R\d+/g)) {
         if (statements.has(id)) named.add(id);

@@ -221,4 +221,16 @@ describe('renderSlackBlocks', () => {
     const task = { ...baseTask, task_description: 'a &lt; b &amp; c' };
     expect(sectionText(renderSlackBlocks('task_created', task).blocks[0])).toContain('\na &lt; b &amp; c\n');
   });
+
+  test('renders a failure reason that an event gives as a number', () => {
+    expect(sectionText(renderSlackBlocks('task_failed', baseTask, { error: 42 }).blocks[0])).toContain('_Reason:_ 42');
+  });
+
+  test.each([
+    'task_created', 'session_started', 'task_completed', 'task_failed', 'task_cancelled',
+    'task_timed_out', 'task_stranded', 'agent_error', 'another_event',
+  ])('sends the text of %s verbatim', (eventType) => {
+    expect(renderSlackBlocks(eventType, baseTask).blocks[0])
+      .toMatchObject({ type: 'section', text: { type: 'mrkdwn', verbatim: true } });
+  });
 });

@@ -110,6 +110,11 @@ describe('check-requirement-coverage', () => {
       `${id(2)} (${NUMBERED}:2) has no covering test.`,
     ],
     [
+      'fails on an ID that only a todo or a test expected to fail names',
+      { ...clean, [CLI]: title('test.todo', 2) + title('it.concurrent.failing', 2) },
+      `${id(2)} (${NUMBERED}:2) has no covering test.`,
+    ],
+    [
       'reads a numbered list item that does not say shall',
       { ...clean, [NUMBERED]: `${numbered}- **${id(5)}** The handler answers once.\n` },
       `${id(5)} (${NUMBERED}:5) has no covering test.`,

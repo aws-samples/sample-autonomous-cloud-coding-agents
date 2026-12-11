@@ -250,7 +250,7 @@ describe('a signature that does not verify gets one 401 body', () => {
   };
 
   test.each([
-    ['the stack-wide secret, for a workspace that has a secret of its own', { activeCount: 1, row: ownRow }, STACK_WIDE_SECRET],
+    ['the stack-wide secret, for a workspace that has a secret of its own, on a single-workspace stack', { activeCount: 1, row: ownRow }, STACK_WIDE_SECRET],
     ['a workspace that is not active', { activeCount: 2, row: { ...ownRow, status: 'revoked' } }, OWN_SECRET],
     ['a secret that matches nothing, on a single-workspace stack', { activeCount: 1, row: null }, 'lin_wh_unknown'],
   ])('%s', async (_case, registry, key) => {

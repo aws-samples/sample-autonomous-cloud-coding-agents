@@ -27,6 +27,7 @@ import type { TaskRecord } from './types';
 interface MrkdwnText {
   readonly type: 'mrkdwn';
   readonly text: string;
+  readonly verbatim?: boolean;
 }
 
 /** A Slack Block Kit plain_text text object. */
@@ -170,9 +171,7 @@ function taskFailedMessage(
   task: Pick<TaskRecord, 'task_id' | 'repo' | 'error_message'>,
   eventMetadata?: Record<string, unknown>,
 ): SlackMessage {
-  const reason = task.error_message
-    ?? (eventMetadata?.error as string | undefined)
-    ?? 'Unknown error';
+  const reason = String(task.error_message ?? eventMetadata?.error ?? 'Unknown error');
   const text = `:x: *Task failed* for \`${task.repo}\`\n_Reason:_ ${escapeMrkdwn(truncate(reason, TASK_FAILED_REASON_MAX_LEN))}`;
   return {
     text: `Task failed for ${task.repo}`,
@@ -266,8 +265,9 @@ function escapeMrkdwn(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+/** `verbatim`: Slack does not turn a plain name or a bare address in the text into a mention or a link. */
 function section(text: string): SectionBlock {
-  return { type: 'section', text: { type: 'mrkdwn', text } };
+  return { type: 'section', text: { type: 'mrkdwn', text, verbatim: true } };
 }
 
 function actions(blockId: string, elements: ReadonlyArray<ButtonElement>): ActionsBlock {

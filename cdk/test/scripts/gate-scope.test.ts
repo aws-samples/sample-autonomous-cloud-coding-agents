@@ -96,9 +96,9 @@ describe('knip-scope-reporter.ts', () => {
     expect(result.status).toBe(0);
   });
 
-  // knip has no finding in a project without a file: by itself it exits 0.
+  // knip has no finding in a project whose only file is ignored: by itself it exits 0.
   test('makes knip fail when it processed no file', () => {
-    const result = knip({});
+    const result = knip({ 'ignored.js': '', 'knip.json': '{ "ignore": ["ignored.js"] }' });
 
     expect(result.stderr).toContain('gate scope: knip: files processed: 0, so nothing was checked\n');
     expect(result.status).toBe(1);

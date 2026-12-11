@@ -361,15 +361,17 @@ describe('EcsAgentCluster construct', () => {
   test('creates a security group with TCP 443 egress only', () => {
     baseTemplate.hasResourceProperties('AWS::EC2::SecurityGroup', {
       GroupDescription: 'ECS Agent Tasks - egress TCP 443 only',
-      SecurityGroupEgress: Match.arrayWith([
+      SecurityGroupEgress: [
         Match.objectLike({
           IpProtocol: 'tcp',
           FromPort: 443,
           ToPort: 443,
           CidrIp: '0.0.0.0/0',
         }),
-      ]),
+      ],
     });
+    // A rule can also be attached as a resource of its own.
+    baseTemplate.resourceCountIs('AWS::EC2::SecurityGroupEgress', 0);
   });
 
   test('creates a CloudWatch log group with 3-month retention and CDK-generated name', () => {

@@ -57,6 +57,7 @@ process.env.JIRA_WORKSPACE_REGISTRY_TABLE_NAME = 'JiraWorkspaceRegistry';
 import { handler } from '../../src/handlers/jira-webhook';
 import { _resetCachesForTesting } from '../../src/handlers/shared/jira-oauth-resolver';
 import { invalidateJiraSecretCache } from '../../src/handlers/shared/jira-verify';
+import { logger } from '../../src/handlers/shared/logger';
 
 const STACK_WIDE_SECRET = 'test-jira-webhook-secret';
 const TENANT_SECRET = 'test-jira-tenant-secret';
@@ -154,13 +155,20 @@ describe('jira-webhook handler with a tenant registry', () => {
   test.each([
     ['its own secret', TENANT_SECRET],
     ['the stack-wide secret', STACK_WIDE_SECRET],
-  ])('a delivery for a revoked tenant, signed with %s, is refused', async (_signer, secret) => {
+  ])('a delivery for a revoked tenant, signed with %s, is refused with the 401 body of a signature mismatch; the log line has the reason', async (_signer, secret) => {
     withTenant('revoked');
+    const warn = jest.spyOn(logger, 'warn');
 
     const res = await handler(delivery(secret, TENANT));
 
     expect(res.statusCode).toBe(401);
+    expect(JSON.parse(res.body)).toEqual({ error: 'Invalid signature' });
+    expect(warn).toHaveBeenCalledWith(
+      'Jira webhook from revoked tenant — rejecting without stack-wide verification',
+      { jira_cloud_id: TENANT, verified_jira_cloud_id: TENANT },
+    );
     expect(lambdaSend).not.toHaveBeenCalled();
+    expect(smSend.mock.calls.map(([cmd]) => cmd.input.SecretId)).not.toContain(STACK_WIDE_ARN);
   });
 
   test('a delivery that names no tenant is verified against the secret of the only active tenant: signed with the stack-wide secret, it is refused', async () => {

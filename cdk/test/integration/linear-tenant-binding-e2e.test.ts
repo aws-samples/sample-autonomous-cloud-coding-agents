@@ -587,6 +587,7 @@ describe('several workspaces: the signature must attest the workspace', () => {
     const o = await deliver(issueEvent(T.B.id, T.B.project, T.B.actor), T.B.secret!);
     expectNoTask(o);
     expect(o.status).toBe(401);
+    expect(o.warnings).toContain('Linear webhook from revoked workspace — rejecting without stack-wide fallback');
   });
 });
 
