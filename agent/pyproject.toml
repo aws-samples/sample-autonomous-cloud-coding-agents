@@ -92,6 +92,7 @@ dev = [
     "ruff==0.17.4",  # lint and format tasks — exact pin: the rules and the formatting change only with a reviewed bump
     "ty==0.0.100",  # typecheck task — exact pin: each ty release changes what it reports (0.0.100 found 39 errors that 0.0.56 did not), so that changes only with a reviewed bump
     "pytest==9.2.0",  # test task — exact pin: strict mode and filterwarnings = error turn a new pytest's deprecations into failures, so it moves only with a reviewed bump
+    "hypothesis==6.170.27",  # property tests (generated inputs) — exact pin, as for pytest: a release can change which examples a test draws
     "pygments==2.21.0",
     "pytest-cov==7.1.0",
     "pytest-timeout==2.4.0",  # per-test wall-clock cap: a single hung test (network/subprocess/Bedrock without its own timeout) must fail LOUDLY with a traceback, not silently burn the whole build-verify budget (ABCA-684/686: one hang stalled the baseline build past its 3600s ceiling)
