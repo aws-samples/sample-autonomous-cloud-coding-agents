@@ -21,7 +21,7 @@ import * as net from 'net';
 
 /**
  * Jest setupFile: a test in this package cannot open a connection that leaves
- * the machine.
+ * the machine. cdk's jest configuration loads this file too.
  *
  * ``isolate-environment.ts`` takes the developer's configuration and
  * credentials away. This closes what is left: a test that brings its own
@@ -58,8 +58,8 @@ if (!socket[patched]) {
   socket.connect = function (this: net.Socket, ...args: unknown[]): net.Socket {
     const host = tcpHost(args);
     if (host !== undefined && !LOOPBACK.has(host)) {
-      throw new Error(`cli tests must not open network connections, and this one tried to reach ${host}. `
-        + 'Mock the client or fetch call that sends the request (see test/setup/block-network.ts).');
+      throw new Error(`Unit tests must not open network connections, and this one tried to reach ${host}. `
+        + 'Mock the client or fetch call that sends the request (see cli/test/setup/block-network.ts).');
     }
     return connect.apply(this, args);
   } as typeof socket.connect;

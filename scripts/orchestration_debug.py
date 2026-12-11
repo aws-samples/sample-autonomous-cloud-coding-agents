@@ -7,8 +7,8 @@
 # (one orchestration's full DAG). Kept as a real .py file (not an inline
 # heredoc) so the f-strings don't fight shell quoting.
 
-import sys
 import json
+import sys
 
 STAT = {
     "ready": "ready",
