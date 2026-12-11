@@ -1542,7 +1542,7 @@ describe('jira-webhook-processor handler', () => {
       expect(reqBody.task_description).toContain('recent comments truncated');
     });
 
-    test('a policy-tripping comment is DROPPED (fail-open) — task still created without it', async () => {
+    test('a policy-tripping comment is DROPPED (fail-open) — task still created without it (ADR-026-R03)', async () => {
       // Third-party comment content that trips the guardrail must not fail the
       // reporter's task (#577 review item 4). The comment section is dropped;
       // the task is still created from the reporter-authored description.
@@ -1667,7 +1667,7 @@ describe('jira-webhook-processor handler', () => {
       expect(remainingSlots).toBe(8);
     });
 
-    test('fail-closed: JiraAttachmentError rejects the task with a Jira comment', async () => {
+    test('fail-closed: JiraAttachmentError rejects the task with a Jira comment (ADR-026-R01, ADR-026-R02)', async () => {
       ddbSend
         .mockResolvedValueOnce({ Item: { repo: 'org/repo', status: 'active' } })
         .mockResolvedValueOnce({ Item: { platform_user_id: 'cognito-user-1', status: 'active' } });

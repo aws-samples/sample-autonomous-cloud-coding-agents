@@ -4,6 +4,7 @@ title: "ADR-020: EARS syntax for normative requirements"
 
 **Status:** accepted
 **Date:** 2026-07-28
+**Last-updated:** 2026-12-11
 
 ## Context
 
@@ -36,6 +37,16 @@ Adopt EARS as the required syntax for normative requirements in ADRs. The requir
 - While an ADR holds `accepted` status, its normative requirements shall remain expressed in EARS syntax.
 - Where a requirement applies only to an optional feature, the author shall use the EARS optional-feature pattern.
 - If a normative requirement is written as ambiguous prose instead of an EARS pattern, then the reviewer shall request changes before the ADR is accepted.
+- When an author writes a normative requirement in a new ADR, the author shall start its bullet with an identifier of the form `ADR-NNN-RNN` and shall not reuse the identifier of a removed requirement.
+
+### Identifiers and tests
+
+An identifier ties a requirement to the test that covers it. In `ADR-NNN-RNN`, `NNN` is the number of the record and `NN` a two-digit number that the record uses once. The identifier stands in bold at the start of the bullet: `- **ADR-026-R03** If the guardrail blocks advisory enrichment, ...`.
+
+- The test that covers a requirement names the identifier in its title, on the line that opens the `describe`, `test` or `it` call, in a TypeScript suite under `cdk/test`, `cli/test` or `web/test`.
+- A requirement that binds a person, which no test can hold, ends with `[verified-by: review]`.
+
+`mise run check:requirements` is part of `mise run drift-prevention`, so of the build, and runs [`scripts/check-requirement-coverage.ts`](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/blob/main/scripts/check-requirement-coverage.ts). It fails on a bullet that says `shall` and has no identifier, in a record that numbers a requirement; on an identifier with the number of another record, or one that two requirements carry; on an identifier that no test title names, unless its requirement carries `[verified-by: review]`; on a test title that names an identifier no record defines; and when no record numbers a requirement. It does not read `agent/tests` yet. The check reads a record once one of its requirements carries an identifier. [ADR-026](/sample-autonomous-cloud-coding-agents/decisions/adr-026-content-screening-failure-posture) is the first. The earlier records, this one included, keep their requirements unnumbered until a change numbers them.
 
 ### Scope
 
@@ -57,3 +68,7 @@ EARS applies to **normative** statements — the requirements an implementation 
 - EARS — Easy Approach to Requirements Syntax: <https://alistairmavin.com/ears/>
 - Mavin, A. et al., "Easy Approach to Requirements Syntax (EARS)", IEEE RE 2009
 - ADR-004 — tabula rasa documentation standard (testable, one-idea-per-sentence writing this ADR makes concrete)
+
+## Changelog
+
+- 2026-12-11 — A normative requirement of a new ADR now starts with an identifier, so that the test that covers it can name it and the build fails when none does: one more requirement, and the section "Identifiers and tests". ADR-026 is the first record with identifiers (the decision to write requirements in EARS is unchanged).

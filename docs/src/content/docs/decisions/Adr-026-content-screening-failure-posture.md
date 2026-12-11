@@ -32,13 +32,13 @@ People other than the reporter can write this content, so the processor screens 
 
 Normative requirements (EARS, per [ADR-020](/sample-autonomous-cloud-coding-agents/decisions/adr-020-ears-requirements-syntax)):
 
-- If the guardrail blocks content that specifies the task, or the call that screens it fails, then the webhook processor shall not create the task.
-- When the webhook processor rejects a trigger label or an `@bgagent` comment because content that specifies the task was blocked or could not be screened, the webhook processor shall post the reason on the issue.
-- If the guardrail blocks advisory enrichment, the call that screens it fails, or no guardrail is configured to screen it, then the webhook processor shall drop that enrichment and shall not reject the task for it.
-- The webhook processor shall hand advisory enrichment to the agent only after the guardrail has passed it.
-- If a task is not complete without a kind of content, then the author of a change shall not make that content advisory enrichment.
-- When a change makes a further kind of content advisory enrichment, the author of the change shall add that kind to the list under Context in the same change.
-- When a change places a suppression of the silent-success-masking rule on a path that drops advisory enrichment because it could not be screened, the author of the change shall cite this record in the reason of the suppression.
+- **ADR-026-R01** If the guardrail blocks content that specifies the task, or the call that screens it fails, then the webhook processor shall not create the task.
+- **ADR-026-R02** When the webhook processor rejects a trigger label or an `@bgagent` comment because content that specifies the task was blocked or could not be screened, the webhook processor shall post the reason on the issue.
+- **ADR-026-R03** If the guardrail blocks advisory enrichment, the call that screens it fails, or no guardrail is configured to screen it, then the webhook processor shall drop that enrichment and shall not reject the task for it.
+- **ADR-026-R04** The webhook processor shall hand advisory enrichment to the agent only after the guardrail has passed it.
+- **ADR-026-R05** If a task is not complete without a kind of content, then the author of a change shall not make that content advisory enrichment. [verified-by: review]
+- **ADR-026-R06** When a change makes a further kind of content advisory enrichment, the author of the change shall add that kind to the list under Context in the same change. [verified-by: review]
+- **ADR-026-R07** When a change places a suppression of the silent-success-masking rule on a path that drops advisory enrichment because it could not be screened, the author of the change shall cite this record in the reason of the suppression. [verified-by: review]
 
 ### Threat model
 

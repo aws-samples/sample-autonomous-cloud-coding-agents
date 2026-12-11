@@ -55,6 +55,7 @@ Do **not** write an ADR for routine implementation choices that are self-evident
 **Status:** proposed | accepted | superseded | deprecated
 **Date:** YYYY-MM-DD
 **Last-updated:** YYYY-MM-DD (optional; add when the ADR is refined in place after acceptance)
+**Enforced by:** the check that holds the decision (a test, a lint rule, a workflow step), or "review only"
 **Supersedes:** ADR-NNN (if applicable)
 **Superseded by:** ADR-NNN (if applicable)
 
@@ -85,6 +86,8 @@ What follows from this decision:
 ```
 
 `**Date:**` records when the decision was **made/accepted** and is never overwritten — it is the historical anchor (which other ADRs existed, what the constraints were). `**Last-updated:**` records when the record was last **refined in place**; the `## Changelog` records *what* changed. See [Changing an accepted ADR](#changing-an-accepted-adr-refine-in-place-vs-supersede).
+
+`**Enforced by:**` says "review only" for a decision that no check holds, so that a reader knows that a violation does not fail the build. In the index above, the same words mean only that no test asserts the decision: a lint rule or a workflow step may still hold it.
 
 ## Numbering
 
