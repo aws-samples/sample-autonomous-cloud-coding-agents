@@ -37,6 +37,7 @@ import {
   userBudgetScopeKey,
 } from './shared/budgets';
 import { logger } from './shared/logger';
+import { MAX_TASK_COST_USD } from './shared/scoreboard';
 import { makeDocClient } from './shared/ua';
 
 const BUDGET_TABLE_NAME = process.env.BUDGET_TABLE_NAME;
@@ -71,6 +72,16 @@ export function parseTaskCostEvent(record: DynamoDBRecord): TaskCostEvent | null
   const userId = image.user_id?.S;
   const costUsd = numberAttribute(record, 'cost_usd');
   if (!status || !TERMINAL.has(status) || !taskId || !userId || costUsd === null || costUsd <= 0) {
+    return null;
+  }
+  // Above the scoreboard's bound on one task's cost: logged, not added. No marker is
+  // written, so a later record of the task with a cost within the bound is counted.
+  if (costUsd > MAX_TASK_COST_USD) {
+    logger.error('Budget rollup skipped: task cost above the bound', {
+      task_id: taskId,
+      cost_usd: costUsd,
+      max_task_cost_usd: MAX_TASK_COST_USD,
+    });
     return null;
   }
 

@@ -25,12 +25,11 @@
  * (``orchestration-dag``).
  *
  * Idempotent on webhook replay: the ``orchestration_id`` is *derived
- * deterministically* from the parent Linear issue id (not random), and
- * rows are written with a ``attribute_not_exists`` condition on first
- * write. A replay of the same parent trigger therefore re-derives the
- * same id and the conditional writes no-op instead of duplicating
- * children. The reconciler owns child-status transitions; this module
- * only seeds the initial ``blocked`` / ``ready`` rows.
+ * deterministically* from the parent Linear issue id (not random), and a
+ * seed first reads the meta row under that id. A replay of the same
+ * parent trigger therefore re-derives the same id and, where it finds the
+ * meta row, writes nothing. The reconciler owns child-status transitions;
+ * this module only seeds the initial ``blocked`` / ``ready`` rows.
  */
 
 import * as crypto from 'crypto';

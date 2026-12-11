@@ -191,7 +191,7 @@ const BLANKET_APPROVAL_SCOPE: ApprovalScope = 'all_session';
  * bound, as a task without a budget has none: one record must not be the whole of a sum over
  * every user that cannot be corrected afterwards.
  */
-const MAX_TASK_COST_USD = 100 * MAX_BUDGET_USD_MAX;
+export const MAX_TASK_COST_USD = 100 * MAX_BUDGET_USD_MAX;
 
 /**
  * The precision of a period's spend. Costs are decimal strings summed as floats: unrounded,
