@@ -92,6 +92,25 @@ describe('useDecide', () => {
     expect(screen.getByText('Approved. The agent carries on.')).toBeInTheDocument();
     expect(screen.queryByText(/^Your answer was not saved: /)).not.toBeInTheDocument();
   });
+
+  it('shows a refused answer beside the saved answer of another request', async () => {
+    // A second request, which only the list names: the mock API holds no such request and refuses an answer to it.
+    const second = { ...mockData.pending[0], request_id: 'req-second', reason: 'Second request' };
+    let listed = true;
+    server.use(http.get(`${TEST_API_BASE}/pending`, () => HttpResponse.json({
+      data: { pending: [...mockData.pending, ...(listed ? [second] : [])] },
+    })));
+    renderRoute('/approvals');
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Approve' }))[0]);
+    // The first request leaves the list once its answer is saved: one card is left.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Approve' })).not.toHaveAttribute('aria-disabled'));
+    // The second request runs out of time, or is answered elsewhere, before the click: the list no longer names it.
+    listed = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    expect(await screen.findByText('No approval requests right now.')).toBeInTheDocument();
+    expect(screen.getByText('Approved. The agent carries on.')).toBeInTheDocument();
+    expect(screen.getByText('Your answer was not saved: Approval request not found or not owned by caller.')).toBeInTheDocument();
+  });
 });
 
 describe('usePendingApprovals', () => {

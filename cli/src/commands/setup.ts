@@ -567,7 +567,7 @@ async function confirmDataLoss(deps: SetupDeps, opts: SetupOptions, stackName: s
 }
 
 /** Interactive or scripted `bgagent setup` (ADR-024). */
-// eslint-disable-next-line complexity -- predates the ceiling (132 when it landed); must not grow
+// eslint-disable-next-line complexity -- predates the ceiling (131, down from 132 when it landed); must not grow
 export async function runSetup(opts: SetupOptions, deps: SetupDeps): Promise<void> {
   const ui = new Ui(deps);
   const { style } = ui;
@@ -909,10 +909,10 @@ export async function runSetup(opts: SetupOptions, deps: SetupDeps): Promise<voi
     );
   }
   const { registry_api_url: _stale, ...previous } = tryLoadConfig() ?? ({} as Partial<CliConfig>);
+  // Tokens from another stack's user pool would only produce 401s.
+  if (previous.user_pool_id !== bundle.user_pool_id) clearCredentials();
   // A removed Registry must not leave its URL behind; stack_name lets feature guards find the stack.
   saveConfig({ ...previous, ...bundle, stack_name: stackName } as CliConfig);
-  // Tokens from another stack's user pool would only produce 401s.
-  if (previous.user_pool_id && previous.user_pool_id !== bundle.user_pool_id) clearCredentials();
   ui.line();
   ui.field('API', bundle.api_url);
   ui.field('CLI', `now points at ${stackName}`);

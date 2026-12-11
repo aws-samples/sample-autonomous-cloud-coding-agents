@@ -100,7 +100,7 @@ describe('OverviewPage', () => {
     expect(screen.queryByRole('link', { name: /: 0$/ })).not.toBeInTheDocument();
     expect(screen.queryByText('Nothing needs you right now.')).not.toBeInTheDocument();
     // The approval requests are read separately, and that read answered: their counter shows its number.
-    expect(await screen.findByRole('link', { name: 'Approval requests: 1' })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: 'Approval requests: 1' })).toHaveTextContent(/^1$/);
   });
 
   it('flags a task that goes quiet while the page stays open and no record changes', async () => {

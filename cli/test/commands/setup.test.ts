@@ -619,6 +619,39 @@ describe('data-loss gate and post-deploy state', () => {
     expect(fs.existsSync(credentials)).toBe(false);
   });
 
+  test.each([
+    ['is not JSON', '{'],
+    ['holds a field of the wrong type', JSON.stringify({ ...BUNDLE, stack_name: 5 })],
+  ])('drops cached tokens when the config file it found %s', async (_name, config) => {
+    const credentials = path.join(configDir, 'credentials.json');
+    fs.writeFileSync(path.join(configDir, 'config.json'), config);
+    fs.writeFileSync(credentials, '{}');
+    await setup({ features: 'none', yes: true }, deps());
+    expect(fs.existsSync(credentials)).toBe(false);
+  });
+
+  test('leaves the CLI config as it was when the cached login cannot be removed', async () => {
+    const config = path.join(configDir, 'config.json');
+    const credentials = path.join(configDir, 'credentials.json');
+    const before = JSON.stringify({ ...BUNDLE, user_pool_id: 'other-pool' });
+    fs.writeFileSync(config, before);
+    fs.writeFileSync(credentials, '{}');
+    // `import * as fs` is a read-only view of the module: a spy goes on the module itself.
+    const nodeFs = jest.requireActual<typeof fs>('fs');
+    const rm = nodeFs.rmSync;
+    const spy = jest.spyOn(nodeFs, 'rmSync').mockImplementation((file, options) => {
+      if (file === credentials) throw Object.assign(new Error('EBUSY: simulated'), { code: 'EBUSY' });
+      rm(file, options);
+    });
+    try {
+      await expect(setup({ features: 'none', yes: true }, deps())).rejects.toThrow('EBUSY');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.readFileSync(config, 'utf-8')).toBe(before);
+    expect(fs.existsSync(credentials)).toBe(true);
+  });
+
   test('creates the log directory owner-only', async () => {
     await setup({ features: 'none', yes: true }, deps());
     expect((fs.statSync(path.join(configDir, 'logs')).mode % 0o1000).toString(8)).toBe('700');
