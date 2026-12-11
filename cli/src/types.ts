@@ -185,6 +185,10 @@ export interface TaskDetail {
   readonly pr_url: string | null;
   readonly error_message: string | null;
   readonly error_classification: ErrorClassification | null;
+  /** Why a completed coding task changed nothing ("No change made: …"): a person
+   *  denied, or a platform control blocked, the call the agent stopped at. Null
+   *  for every other task. */
+  readonly no_change_reason: string | null;
   /** Prompt-template version applied during context hydration. Null on
    *  pre-versioned records. Mirrors
    *  ``cdk/src/handlers/shared/types.ts::TaskDetail``. */

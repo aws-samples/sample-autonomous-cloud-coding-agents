@@ -326,6 +326,20 @@ const PATTERNS: readonly ErrorPattern[] = [
       errorClass: ErrorClass.TRANSIENT,
     },
   },
+  {
+    // The agent resumed its session with backoff (agent/src/model_retry.py) and the
+    // model API still failed, or a raw Bedrock 5xx / overload surfaced on its own
+    // ("API Error: The system encountered an unexpected error during processing").
+    pattern: /Temporary model API error|unexpected error during processing|ModelStreamErrorException|API Error: 5\d\d|\boverloaded(?:_error)?\b/i,
+    classification: {
+      category: ErrorCategory.NETWORK,
+      title: 'Temporary model error',
+      description: 'The model API kept returning a temporary error, even after the agent retried with backoff. Work committed so far is kept on the task branch.',
+      remedy: 'Retry the task; this usually clears within minutes.',
+      retryable: true,
+      errorClass: ErrorClass.TRANSIENT,
+    },
+  },
 
   // --- Concurrency ---
   {

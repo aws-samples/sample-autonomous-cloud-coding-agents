@@ -947,9 +947,9 @@ The `--scope` flag controls how long the approval carries forward within the run
 | `tool_type_session` | Approves every call to the same tool type (e.g. `Bash`) for the rest of this task. |
 | `tool_type:<name>` | Same as `tool_type_session`, but pinned to a specific tool (`tool_type:Bash`). |
 | `tool_group_session` / `tool_group:<name>` | Same pattern by tool group (`tool_group:file_write` covers `Edit` and `Write`). For a tool that is in no group, `tool_group_session` covers that call only. |
-| `bash_pattern:<glob>` | Approves Bash commands matching a glob (e.g. `bash_pattern:pytest*`). |
-| `write_path:<glob>` | Approves Write/Edit calls whose target path matches the glob (e.g. `write_path:tests/**`). |
-| `rule:<rule_id>` | Approves every future gate fired by a specific rule. |
+| `bash_pattern:<glob>` | Approves Bash commands matching a glob (e.g. `bash_pattern:pytest*`). It covers the command's own rules, not a file rule raised by a path the command writes (`git diff > .env` still asks about `write_env_files`). The same holds for `tool_type:Bash`. |
+| `write_path:<glob>` | Approves writing a path that matches the glob (e.g. `write_path:tests/**`): Write/Edit calls, and the file rules of a Bash command that writes it. The command's own rules still apply. `tool_group:file_write` does the same for every path. |
+| `rule:<rule_id>` | Approves every future gate fired by a specific rule. A call that also matches a rule nobody approved still asks, about that rule only. |
 | `all_session` | Nuclear option — approves every subsequent gate in the task. Requires `--yes`. |
 
 Approvals only affect the current task; they do not persist across tasks.
@@ -1173,6 +1173,10 @@ The orchestrator uses Lambda Durable Functions to manage the lifecycle durably -
 A task that is expected to open a new pull request ends as `FAILED`, not `COMPLETED`, when its agent reports success but leaves no commit on the task's branch, no pull request and no question. The platform expects a new pull request from every `coding/new-task-v1` task, and from a `default/agent-v1` or `knowledge/web-research-v1` task whose request names a repository. The agent of the last two is told to answer in its final message, so such a task ends this way each time the agent changes no file.
 
 The error is "No change was delivered" (`deliverable=lost` in the `error_message`). Either the agent made no change, for example because the repository already had what you asked for, or its changes were lost before they reached the branch. The platform cannot tell which. Check the repository before you retry. If it has what you asked for, a retry ends the same way. [#751](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/751) tracks a way for the agent to report that no change was needed.
+
+There is one exception: a task that changed nothing because someone stopped it. If you denied an approval the agent needed, or a Cedar hard-deny rule blocked what it tried, and the agent stopped there, the task ends `COMPLETED`. It stopped there when the refused call was its last one, or when all it did afterwards was look at the repository (read a file, `git status`, `git diff`). The reason names what was denied or blocked and the rule, and quotes the agent's own first sentence. The final Linear comment reads **No change made** and gives it, the task's GitHub comment shows it in its `Result` row, `bgagent status` prints it after `Result:`, and `GET /v1/tasks/{task_id}` returns it as `no_change_reason`. Slack and Jira show such a task as completed, without the reason. A task that is part of an orchestration still ends `FAILED`, because the tasks that depend on it start only after it completes.
+
+An approval request that nobody answered before it timed out is not such a stop. The call is refused, and a task that then changes nothing ends `FAILED` with "No change was delivered", so that a retry asks again.
 
 Terminal states: `COMPLETED`, `FAILED`, `CANCELLED`, `TIMED_OUT`. `AWAITING_APPROVAL` is not terminal — a decision (or an approval-timeout) always flips it back to `RUNNING` or onto a terminal state.
 

@@ -11,7 +11,9 @@ two Cedar evaluations interleaved with in-process caches:
        Absolute; no --pre-approve scope or blueprint disable can bypass.
     2. Approval allowlist fast-path (tool_type, tool_group, bash_pattern,
        write_path, all_session scopes). Skips human prompt for pre-approved
-       patterns.
+       patterns. For Bash, a command approval covers the command's own rules;
+       the paths it writes still meet the file rules in step 3 unless a
+       write_path / tool_group:file_write scope approves them.
     2.5 Recent-decision cache: same (tool_name, input_sha256) within 60s of a
         DENIED/TIMED_OUT outcome auto-denies. Session-scoped, cleared on
         container restart (§12.8).
@@ -66,6 +68,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from bash_writes import bash_written_paths
 from shared_constants import SHARED_CONSTANTS
 from shell import log
 
@@ -163,6 +166,11 @@ _POLICIES_DIR = Path(__file__).resolve().parent.parent / "policies"
 # ---------------------------------------------------------------------------
 # Outcome + PolicyDecision (§6.1)
 # ---------------------------------------------------------------------------
+
+
+# Bound on PolicyEngine.platform_blocks (kept for the task's end-of-run report).
+_PLATFORM_BLOCKS_MAX = 50
+_PLATFORM_BLOCK_WHAT_MAX = 300
 
 
 class Outcome(StrEnum):
@@ -294,6 +302,7 @@ class ApprovalAllowlist:
         self._rule_ids: set[str] = set()
         self._bash_patterns: list[str] = []
         self._write_path_patterns: list[str] = []
+        self._scopes: list[str] = []
 
         for scope in initial_scopes or []:
             self.add(scope)
@@ -312,6 +321,16 @@ class ApprovalAllowlist:
         (§5.5 finding #15).
         """
         normalized = scope.strip()
+        self._install(normalized, scope)
+        if normalized not in self._scopes:
+            self._scopes.append(normalized)
+
+    @property
+    def scopes(self) -> tuple[str, ...]:
+        """Every scope installed so far (initial and granted at runtime), in order."""
+        return tuple(self._scopes)
+
+    def _install(self, normalized: str, scope: str) -> None:
         if normalized == "all_session":
             self._all_session = True
             return
@@ -341,8 +360,24 @@ class ApprovalAllowlist:
         """Snapshot of rule-ID scopes, checked post-soft-deny in the engine."""
         return frozenset(self._rule_ids)
 
+    @property
+    def all_session(self) -> bool:
+        """True when every call of the session is approved."""
+        return self._all_session
+
+    def approves_write(self, file_path: str) -> bool:
+        """True when a ``write_path:`` or ``tool_group:file_write`` scope approves
+        writing ``file_path`` (by a file tool or by a Bash command)."""
+        return "file_write" in self._tool_groups or any(
+            fnmatch(file_path, pat) for pat in self._write_path_patterns
+        )
+
     def matches(self, tool_name: str, tool_input: dict) -> bool:
-        """Return True if a non-rule scope pre-approves this tool call."""
+        """Return True if a non-rule scope pre-approves this tool call.
+
+        For ``Bash`` a ``tool_type:``/``bash_pattern:`` match approves the command
+        only: the engine still gates the files the command writes.
+        """
         if self._all_session:
             return True
         if tool_name in self._tool_types:
@@ -795,6 +830,15 @@ class PolicyEngine:
         # is ``{"request_id", "reason", "decided_at"}``; reason is already
         # sanitized by DenyTaskFn (§12.6).
         self._denial_injection_queue: list[dict] = []
+        # Every request a person DENIED this run, kept for the end of the task (the
+        # injection queue above is drained between turns). ``what`` is the request's
+        # human text, ``reason`` the decider's.
+        self.denied_approvals: list[dict] = []
+        # Every time a platform control (not a person) stopped the agent this run, for
+        # now an intentional Cedar hard deny. ``control`` names the control, ``rule``
+        # the rule id(s), ``what`` the blocked action. Kept so a task that then
+        # (correctly) changes nothing ends as "No change made", not as lost work.
+        self.platform_blocks: list[dict] = []
         # IMPL-26: ``approval_ceiling_shrinking`` is emit-once per task.
         self._emitted_ceiling_shrinking: bool = False
 
@@ -982,16 +1026,40 @@ class PolicyEngine:
         return len(self._approvals_last_minute)
 
     def queue_denial_injection(
-        self, *, request_id: str, reason: str, decided_at: str | None
+        self,
+        *,
+        request_id: str,
+        reason: str,
+        decided_at: str | None,
+        what: str = "",
+        tool_use_id: str = "",
     ) -> None:
         """Append a denial-injection payload for ``_denial_between_turns_hook``.
 
         Reason is expected to be pre-sanitized upstream (by ``DenyTaskFn``,
         §12.6). The hook is responsible for XML-escaping at injection time.
+        Also remembered in :attr:`denied_approvals` for the end of the task.
         """
         self._denial_injection_queue.append(
             {"request_id": request_id, "reason": reason, "decided_at": decided_at}
         )
+        self.denied_approvals.append(
+            {"request_id": request_id, "reason": reason, "what": what, "tool_use_id": tool_use_id}
+        )
+
+    def record_platform_block(
+        self, *, control: str, rule: str, what: str, tool_use_id: str = ""
+    ) -> None:
+        """Remember that a platform control blocked ``what`` (see :attr:`platform_blocks`)."""
+        if len(self.platform_blocks) < _PLATFORM_BLOCKS_MAX:
+            self.platform_blocks.append(
+                {
+                    "control": control,
+                    "rule": rule,
+                    "what": what[:_PLATFORM_BLOCK_WHAT_MAX],
+                    "tool_use_id": tool_use_id,
+                }
+            )
 
     def drain_denial_injections(self) -> list[dict]:
         """Pop and return the queued denial-injection payloads."""
@@ -1153,8 +1221,18 @@ class PolicyEngine:
                     reason=reason, duration_ms=(time.monotonic() - start) * 1000
                 )
 
-            # STEP 2 — Allowlist fast-path (tool-scope).
-            if self._allowlist.matches(tool_name, tool_input):
+            # STEP 2 — Allowlist fast-path (tool-scope). An approval of a Bash
+            # command covers the command's own rules (invoke_tool, execute_bash),
+            # not the file rules of the paths it writes: those go on to the
+            # soft-deny eval below, where only an approval of the path
+            # (``approves_write``) or of the file rule skips them. Hard rules ran
+            # in step 1 and are never skipped.
+            command_approved = self._allowlist.matches(tool_name, tool_input)
+            if command_approved and (
+                tool_name != "Bash"
+                or self._allowlist.all_session
+                or not self._gated_written_paths(tool_input.get("command", ""))
+            ):
                 return PolicyDecision.allow(
                     reason="Pre-approved by allowlist",
                     duration_ms=(time.monotonic() - start) * 1000,
@@ -1188,6 +1266,8 @@ class PolicyEngine:
                 tool_input,
                 base_context,
                 tier_name="soft",
+                command_approved=command_approved,
+                path_approved=self._allowlist.approves_write,
             )
             if soft_decision and soft_decision[0] == "deny":
                 all_matching_ids = _matching_rule_ids(
@@ -1205,12 +1285,17 @@ class PolicyEngine:
                         duration_ms=(time.monotonic() - start) * 1000,
                     )
                 # Rule-scope allowlist check AFTER the eval: rule_ids are
-                # only known once Cedar reports which policies matched.
-                if any(rid in self._allowlist.rule_ids for rid in active_ids):
+                # only known once Cedar reports which policies matched. An
+                # approved rule covers that rule only: the call goes through
+                # when every matched rule is approved, and otherwise asks
+                # about the rules that are not.
+                approved_ids = self._allowlist.rule_ids
+                if all(rid in approved_ids for rid in active_ids):
                     return PolicyDecision.allow(
                         reason=f"Allowlist rule: {', '.join(active_ids)}",
                         duration_ms=(time.monotonic() - start) * 1000,
                     )
+                active_ids = [rid for rid in active_ids if rid not in approved_ids]
 
                 # Rule-level recent-deny cache (§12.8 extension).
                 # If the user recently denied any of these rule_ids on
@@ -1242,7 +1327,7 @@ class PolicyEngine:
                 active_policy_ids = [
                     pid
                     for pid in soft_decision[1]
-                    if _rule_id_for_policy(self._soft_rules, pid) not in self._disabled_rule_ids
+                    if _rule_id_for_policy(self._soft_rules, pid) in active_ids
                 ]
                 merged_ids, timeout_s, severity = _merge_annotations(
                     self._soft_rules,
@@ -1273,6 +1358,10 @@ class PolicyEngine:
 
     # ---- Per-action routing ------------------------------------------------
 
+    def _gated_written_paths(self, command: str) -> list[str]:
+        """The paths ``command`` writes that no path approval covers."""
+        return [p for p in bash_written_paths(command) if not self._allowlist.approves_write(p)]
+
     def _eval_for_tool(
         self,
         policies_text: str,
@@ -1281,6 +1370,8 @@ class PolicyEngine:
         base_context: dict,
         *,
         tier_name: str,
+        command_approved: bool = False,
+        path_approved: Callable[[str], bool] | None = None,
     ) -> tuple[str, list[str]] | None:
         """Run the appropriate Cedar eval(s) for a given tool + input.
 
@@ -1295,6 +1386,10 @@ class PolicyEngine:
         #9 from Chunk 2 review). Fall-through to subsequent action evals
         continues either way; the log gives operators signal without
         changing behavior.
+
+        ``command_approved`` (a Bash call only) leaves out the command's own
+        rules, ``path_approved`` the paths it writes that a path approval
+        covers. The hard tier passes neither: nothing skips a hard rule.
         """
 
         def _run(action: str, resource_type: str, resource_id: str, ctx: dict):
@@ -1310,12 +1405,14 @@ class PolicyEngine:
                 )
             return decision, reasons
 
+        bash_command_approved = command_approved and tool_name == "Bash"
         # Check tool-type eval first (invoke_tool on the real tool sentinel).
-        invoke_decision, invoke_reasons = _run(
-            "invoke_tool", "Agent::Tool", tool_name, base_context
-        )
-        if invoke_decision == "deny":
-            return ("deny", invoke_reasons)
+        if not bash_command_approved:
+            invoke_decision, invoke_reasons = _run(
+                "invoke_tool", "Agent::Tool", tool_name, base_context
+            )
+            if invoke_decision == "deny":
+                return ("deny", invoke_reasons)
 
         # Write/Edit: evaluate write_file with file_path in context.
         if tool_name in ("Write", "Edit"):
@@ -1330,20 +1427,48 @@ class PolicyEngine:
                 if write_decision == "deny":
                     return ("deny", write_reasons)
 
-        # Bash: evaluate execute_bash with command in context.
+        # Bash: execute_bash, then each path the command writes as a write_file.
         if tool_name == "Bash":
             command = tool_input.get("command", "")
             if command:
-                bash_decision, bash_reasons = _run(
-                    "execute_bash",
-                    "Agent::BashCommand",
-                    "command",
-                    {**base_context, "command": command},
+                return self._eval_bash(
+                    _run,
+                    command,
+                    base_context,
+                    command_approved=bash_command_approved,
+                    path_approved=path_approved,
                 )
-                if bash_decision == "deny":
-                    return ("deny", bash_reasons)
 
         return None
+
+    @staticmethod
+    def _eval_bash(
+        run,
+        command: str,
+        base_context: dict,
+        *,
+        command_approved: bool,
+        path_approved: Callable[[str], bool] | None,
+    ) -> tuple[str, list[str]] | None:
+        reasons: list[str] = []
+        if not command_approved:
+            bash_decision, bash_reasons = run(
+                "execute_bash",
+                "Agent::BashCommand",
+                "command",
+                {**base_context, "command": command},
+            )
+            if bash_decision == "deny":
+                reasons.extend(bash_reasons)
+        for path in bash_written_paths(command):
+            if path_approved is not None and path_approved(path):
+                continue
+            write_decision, write_reasons = run(
+                "write_file", "Agent::File", "file", {**base_context, "file_path": path}
+            )
+            if write_decision == "deny":
+                reasons.extend(r for r in write_reasons if r not in reasons)
+        return ("deny", reasons) if reasons else None
 
 
 def _matching_rule_ids(

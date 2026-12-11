@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import os
+import re
 import subprocess
 import sys
 import time
@@ -846,6 +847,138 @@ def _head_sha(repo_dir: str) -> str:
     return sha
 
 
+_NO_CHANGE_SENTENCE_MAX = 300
+
+
+def _first_sentence(text: str) -> str:
+    """The agent's first sentence, screened like a tool's output, then cut."""
+    from hooks import _screened
+
+    first = re.split(r"(?<=[.!?])\s+", _screened((text or "").strip()), maxsplit=1)[0].strip()
+    if len(first) > _NO_CHANGE_SENTENCE_MAX:
+        first = first[: _NO_CHANGE_SENTENCE_MAX - 1].rstrip() + "…"
+    return first
+
+
+def declined_no_change_reason(denials: list[dict], result_text: str) -> str:
+    """ "No change made: …" for a task that changed nothing because a person denied
+    what it needed ("" when nothing was denied).
+
+    ``what`` is the denied action ("Bash `git push --force`", "Write `x`") and
+    ``reason`` the person's reason. The agent's own first sentence says what it
+    did instead.
+    """
+    if not denials:
+        return ""
+    last = denials[-1]
+    what = str(last.get("what") or "").strip()
+    why = str(last.get("reason") or "").strip().lstrip("\u2014\u2013-:, ").strip()
+    asked = what or "what it asked for"
+    head = f"No change made: {asked} was denied" + (f" ({why})" if why else "")
+    first = _first_sentence(result_text)
+    return f"{head}. {first}" if first else f"{head}."
+
+
+def blocked_no_change_reason(blocks: list[dict], result_text: str) -> str:
+    """ "No change made: …" for a task that changed nothing because a platform
+    control (not a person) blocked what it tried ("" when nothing was blocked).
+
+    ``blocks`` are ``PolicyEngine.platform_blocks``; the last is the one the agent
+    stopped at, and the agent's own first sentence says what it did instead.
+    """
+    if not blocks:
+        return ""
+    last = blocks[-1]
+    control = str(last.get("control") or "a platform control")
+    what = str(last.get("what") or "what it tried")
+    rule = str(last.get("rule") or "").strip()
+    head = f"No change made: the {control} blocked {what}" + (f" ({rule})" if rule else "")
+    first = _first_sentence(result_text)
+    return f"{head}. {first}" if first else f"{head}."
+
+
+def _git_out(repo_dir: str, *args: str) -> str | None:
+    """stdout of ``git <args>`` in ``repo_dir``, or None when git exited non-zero.
+    Raises when git could not be run."""
+    proc = subprocess.run(["git", *args], cwd=repo_dir, capture_output=True, text=True, timeout=60)
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def _tree_changed(tree_dir: str) -> bool:
+    """True when this working tree has a tracked or untracked change, or a commit
+    on its HEAD that no origin branch has. A git failure counts as a change."""
+    ahead = _git_out(tree_dir, "rev-list", "--count", "HEAD", "--not", "--remotes=origin")
+    status = _git_out(tree_dir, "status", "--porcelain")
+    return ahead is None or ahead.strip() != "0" or status is None or bool(status.strip())
+
+
+def _workspace_changed(repo_dir: str) -> bool:
+    """True when the clone holds work that is not on origin, in any of its working
+    trees: a commit that no origin branch has, a stash, or a tracked or untracked
+    change. A git failure counts as a change.
+
+    The commits counted are those of HEAD, of every local branch and of every
+    reflog entry (``--reflog`` reads the reflogs of all worktrees): a commit made
+    on a detached HEAD and left behind by switching back is on no branch, and only
+    the reflog still has it. Each linked worktree (``git worktree add``) is checked
+    for a change and an unpushed HEAD of its own as well.
+    """
+    try:
+        ahead = _git_out(
+            repo_dir,
+            *("rev-list", "--count", "--reflog", "--branches", "HEAD"),
+            *("--not", "--remotes=origin"),
+        )
+        stash = _git_out(repo_dir, "stash", "list")
+        worktrees = _git_out(repo_dir, "worktree", "list", "--porcelain")
+        if ahead is None or ahead.strip() != "0" or stash is None or stash.strip():
+            return True
+        if worktrees is None:
+            return True
+        # The first entry is the main worktree, which is repo_dir itself.
+        prefix = "worktree "
+        trees = [line[len(prefix) :] for line in worktrees.splitlines() if line.startswith(prefix)]
+        return _tree_changed(repo_dir) or any(_tree_changed(tree) for tree in trees[1:])
+    except (OSError, subprocess.SubprocessError):
+        return True
+
+
+def controlled_no_change_reason(
+    agent_result: AgentResult,
+    *,
+    overall_status: str,
+    pr_url: str | None,
+    changed: bool,
+    needs_input: bool = False,
+    orchestrated: bool = False,
+) -> str:
+    """Why a successful run that shipped nothing changed nothing on purpose, or "".
+
+    A person denied what the agent needed, or a platform control blocked it, and the
+    agent then (correctly) stopped instead of working around it. That run ended as
+    asked: the delivery gate must not report it as lost work. Only a refusal the
+    agent stopped at counts: one it went on from is not why it stopped. It stopped
+    at a refused call when that call was its last, or when every call after it only
+    looked at the repository (``git status`` to confirm the tree is clean). A run
+    that held to ask a question has its own reply (the question), so it gets none.
+    ``changed`` is True when a commit landed or the clone holds work that did not:
+    that work was lost, whatever stopped the agent.
+
+    A child of an orchestration gets none either and fails as before: the
+    reconciler releases the tasks that depend on a child once it is COMPLETED,
+    and they would start from a branch without the change.
+    """
+    if needs_input or orchestrated or overall_status != "success" or pr_url or changed:
+        return ""
+    stopped_at = {agent_result.last_tool_use_id, agent_result.last_acting_tool_use_id} - {""}
+    if not stopped_at:
+        return ""
+    text = agent_result.result_text or ""
+    denials = [d for d in agent_result.denied_approvals if d.get("tool_use_id") in stopped_at]
+    blocks = [b for b in agent_result.platform_blocks if b.get("tool_use_id") in stopped_at]
+    return declined_no_change_reason(denials, text) or blocked_no_change_reason(blocks, text)
+
+
 def _apply_delivery_gate(
     overall_status: str,
     result_error: str | None,
@@ -856,6 +989,7 @@ def _apply_delivery_gate(
     ensure_pr_strategy: str,
     pr_url: str | None,
     commit_landed: bool,
+    no_change_reason: str = "",
 ) -> tuple[str, str | None]:
     """Fail a new-work coding task that reported success but shipped nothing
     (no PR AND no commit on its branch) — the deliverable was lost.
@@ -899,6 +1033,10 @@ def _apply_delivery_gate(
         and ensure_pr_strategy == "create"
     )
     if not (overall_status == "success" and delivery_expected and not pr_url):
+        return overall_status, result_error
+    if no_change_reason and not commit_landed:
+        # Changed nothing on purpose (``controlled_no_change_reason``): not lost work.
+        log("INFO", f"Delivery gate: {no_change_reason}")
         return overall_status, result_error
     if commit_landed:
         reason = (
@@ -1777,6 +1915,14 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
             commit_landed = not pr_url and _branch_has_new_commits(
                 setup.repo_dir, setup.default_branch, setup.branch
             )
+            no_change_reason = controlled_no_change_reason(
+                agent_result,
+                overall_status=overall_status,
+                pr_url=pr_url,
+                changed=commit_landed or (not pr_url and _workspace_changed(setup.repo_dir)),
+                needs_input=needs_input,
+                orchestrated=bool(config.channel_metadata.get("orchestration_id")),
+            )
             overall_status, result_error = _apply_delivery_gate(
                 overall_status,
                 result_error,
@@ -1786,6 +1932,7 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
                 ensure_pr_strategy=ensure_pr_strategy,
                 pr_url=pr_url,
                 commit_landed=commit_landed,
+                no_change_reason=no_change_reason,
             )
             # Clarify-before-spend: a hold-for-input run is a SUCCESSFUL outcome
             # (the agent did the right thing by asking), not a failure — the
@@ -1900,6 +2047,7 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
                 # Only carry the answer text on a no-change iteration (where it
                 # becomes the reply); a normal edit's reply is the PR link.
                 answer_text=answer_text if code_changed is False else "",
+                no_change_reason=no_change_reason,
                 head_sha=head_sha_after,
                 otel_trace_id=current_otel_trace_id(),
             )

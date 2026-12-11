@@ -3599,13 +3599,50 @@ class TestTimeoutCapping:
 # --- permissionDecisionReason sanitization -------------------------------
 
 
+class TestDeniedApprovalReport:
+    """A denied approval is kept for the task's end, named by the action a person
+    denied and the reason that person gave."""
+
+    def test_the_report_names_the_action_and_the_persons_reason(
+        self, fake_task_state, progress, engine_with_soft_gate, monkeypatch
+    ):
+        from models import AgentResult
+        from pipeline import controlled_no_change_reason
+
+        _fast_poll(monkeypatch)
+        _prime_approval(
+            fake_task_state,
+            {"status": "DENIED", "deny_reason": "not today", "decided_at": "t1"},
+        )
+        _run(
+            pre_tool_use_hook(
+                _hook_input(command="echo foo > out.txt"),
+                "tu-1",
+                {},
+                engine=engine_with_soft_gate,
+                task_id="01KTASK",
+                user_id="u-1",
+                progress=progress,
+                task_state_module=fake_task_state,
+            )
+        )
+
+        result = AgentResult(
+            status="success",
+            result_text="I left out.txt alone.",
+            denied_approvals=engine_with_soft_gate.denied_approvals,
+            last_tool_use_id="tu-1",
+        )
+        assert controlled_no_change_reason(
+            result, overall_status="success", pr_url=None, changed=False
+        ) == (
+            "No change made: Bash `echo foo > out.txt` was denied (not today). "
+            "I left out.txt alone."
+        )
+
+
 class TestPermissionDecisionReasonSanitization:
-    STOP_LANGUAGE = (
-        ". Do NOT retry this class of action with trivial variations; "
-        "the same rule will fast-deny subsequent attempts. Find an "
-        "alternative task strategy or report back to the user explaining "
-        "why progress is blocked."
-    )
+    STOP_LANGUAGE = hooks.DENY_STOP_LANGUAGE
     RULE_AND_STOP_LANGUAGE = " (matching rule: test_bash_foo)" + STOP_LANGUAGE
 
     def test_ansi_is_stripped_on_deny(
@@ -3688,8 +3725,11 @@ class TestPermissionDecisionReasonSanitization:
     def test_a_cut_inside_an_escape_sequence_leaves_no_escape_character(
         self, fake_task_state, progress, engine_with_soft_gate, monkeypatch
     ):
-        # With this rule a shortened reason keeps 219 characters, and the 219th is the ESC.
-        ansi_reason = "x" * 218 + "\x1b[31m" + "y" * 300
+        # A shortened reason keeps what the prefix, the rule and the stop-language
+        # leave of 500 characters, less the "...": the last of those is the ESC.
+        prefix = "AUTHORITATIVE DENY from human reviewer: "
+        kept = 500 - len(prefix) - len(self.RULE_AND_STOP_LANGUAGE) - len("...")
+        ansi_reason = "x" * (kept - 1) + "\x1b[31m" + "y" * 300
         reason = self._denied_reason(
             fake_task_state, progress, engine_with_soft_gate, monkeypatch, ansi_reason
         )

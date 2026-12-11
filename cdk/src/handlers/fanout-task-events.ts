@@ -902,6 +902,7 @@ async function dispatchToGitHubComment(event: FanOutEvent): Promise<void> {
       { field: 'cost_usd', task_id: task.task_id, event_id: event.event_id },
       logger,
     ),
+    noChangeReason: typeof task.no_change_reason === 'string' ? task.no_change_reason : null,
   });
 
   const upsertParams = {
@@ -1108,6 +1109,11 @@ export function renderLinearFinalStatusComment(args: {
   needsInput?: boolean;
   /** The agent's clarifying question (surfaced verbatim when needsInput). */
   answerText?: string | null;
+  /**
+   * The task changed nothing on purpose: a person denied what it needed or a
+   * platform control blocked it ("No change made: …"). Shown instead of ✅.
+   */
+  noChangeReason?: string | null;
 }): string {
   const isCompleted = args.eventType === 'task_completed';
   const shippedDespiteFailure = !isCompleted && args.prUrl != null;
@@ -1123,8 +1129,11 @@ export function renderLinearFinalStatusComment(args: {
     return lines.join('\n');
   }
 
+  const noChange = isCompleted && !args.prUrl ? (args.noChangeReason ?? '').trim() : '';
   let header: string;
-  if (isCompleted) {
+  if (noChange) {
+    header = '➖ **No change made**';
+  } else if (isCompleted) {
     header = '✅ **Task completed**';
   } else if (shippedDespiteFailure) {
     // Append the classifier title (when known) so the requester sees
@@ -1166,6 +1175,10 @@ export function renderLinearFinalStatusComment(args: {
   // non-idempotent path would need its own guard.)
   if (args.prUrl) {
     lines.push('', `PR: ${args.prUrl}`);
+  }
+  if (noChange) {
+    // The header already says it; the reason names who or what stopped the work.
+    lines.push('', noChange.replace(/^No change made:\s*/, ''));
   }
   lines.push('', `_task ${args.taskId}_`);
   return lines.join('\n');
@@ -1681,6 +1694,7 @@ function linearFinalStatusArgs(
     // "done" when nothing shipped). Only the no-PR + code_changed===false shape.
     needsInput: task.code_changed === false && !task.pr_url,
     answerText: typeof task.answer_text === 'string' ? task.answer_text : null,
+    noChangeReason: typeof task.no_change_reason === 'string' ? task.no_change_reason : null,
     // DDB returns numeric attributes as strings at the Document-client
     // boundary; coerce so toFixed/comparisons work. Same pattern the
     // GitHub dispatcher uses.
@@ -1766,11 +1780,17 @@ async function replyToStandaloneTrigger(
   const screenshotUrl = shot.screenshotUrl ?? (typeof task.screenshot_url === 'string' ? task.screenshot_url : null);
   const deployUrl = shot.deployUrl ?? (typeof task.screenshot_preview_url === 'string' ? task.screenshot_preview_url : null);
 
-  // Build the maturing-reply terminal state. code_changed===false (a
-  // question) → 💬 answered; else ✅ updated. A failure → ❌ with the sanitized
+  // Build the maturing-reply terminal state. A run that changed nothing on
+  // purpose (no_change_reason: a person denied what it needed or a platform
+  // control blocked it) → ➖ with the reason, as the top-level comment says it;
+  // code_changed===false (a question) → 💬 answered; else ✅ updated. The reason
+  // goes first because a new task (a clarify resume) has no code_changed at all,
+  // and would otherwise read "✅ Updated". A failure → ❌ with the sanitized
   // reason. Cost / running total / screenshot fold into the one reply.
-  let state: 'updated' | 'answered' | 'failed';
+  const noChangeReason = typeof task.no_change_reason === 'string' ? task.no_change_reason.trim() : '';
+  let state: 'updated' | 'answered' | 'no_change' | 'failed';
   if (!succeeded) state = 'failed';
+  else if (noChangeReason) state = 'no_change';
   else if (task.code_changed === false) state = 'answered';
   else state = 'updated';
 
@@ -1786,6 +1806,7 @@ async function replyToStandaloneTrigger(
       prNumber,
       ...(typeof task.pr_url === 'string' && { prUrl: task.pr_url }),
       ...(typeof task.answer_text === 'string' && { answerText: task.answer_text }),
+      ...(state === 'no_change' && { noChangeReason }),
       costUsd: thisCost,
       durationS,
       runningTotalUsd,
@@ -1853,7 +1874,11 @@ async function replyToStandaloneTrigger(
   // this in the reconciler; the standalone path was missing it, leaving a
   // stale 👀 on every plain-issue iteration forever. Best-effort + idempotent
   // (the ack_replied_at claim above gates this to once; the swap re-converges).
-  const reaction = state === 'failed' ? EMOJI_FAILURE : (state === 'answered' ? EMOJI_NEEDS_INPUT : EMOJI_SUCCESS);
+  // A run that changed nothing is neither an update nor a failure: 💬, as the
+  // reconciler marks a no-change iteration.
+  const reaction = state === 'failed'
+    ? EMOJI_FAILURE
+    : (state === 'answered' || state === 'no_change' ? EMOJI_NEEDS_INPUT : EMOJI_SUCCESS);
   await swapCommentReaction(replyCtx, triggerCommentId, reaction);
 }
 
