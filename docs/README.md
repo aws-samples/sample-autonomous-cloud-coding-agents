@@ -7,6 +7,7 @@ The sources of the ABCA documentation, and the Starlight site that publishes the
 | `guides/` | User and developer guides. Begin with the [Quick start](./guides/QUICK_START.mdx); the [developer guide](./guides/DEVELOPER_GUIDE.md) and the [user guide](./guides/USER_GUIDE.md) have the details |
 | `design/` | Architecture and design documents, beginning with [ARCHITECTURE.md](./design/ARCHITECTURE.md). The site shows them under `/architecture/` |
 | `decisions/` | Architecture decision records, indexed in [decisions/README.md](./decisions/README.md) |
+| `plans/` | Plans of changes in flight, one file per change, in the form of [plans/README.md](./plans/README.md). Not on the site |
 | `research/` | Research notes and design studies. Not on the site |
 | `verification/` | Runbooks and diagnostics of the Lambda MicroVM backend, introduced in [verification/README.md](./verification/README.md). Not on the site |
 | `abca-plugin/` | The Claude Code plugin with guided setup, deployment, task submission and troubleshooting: [abca-plugin/README.md](./abca-plugin/README.md) |

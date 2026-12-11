@@ -108,6 +108,12 @@
         "functions": 95,
         "lines": 93,
         "statements": 93
+      },
+      "./src/handlers/approve-task.ts": {
+        "lines": 94
+      },
+      "./src/handlers/deny-task.ts": {
+        "lines": 88
       }
     },
     "coveragePathIgnorePatterns": [
@@ -120,7 +126,8 @@
       "/node_modules/"
     ],
     "setupFiles": [
-      "<rootDir>/test/setup/disable-bundling.ts"
+      "<rootDir>/test/setup/disable-bundling.ts",
+      "<rootDir>/../cli/test/setup/block-network.ts"
     ],
     "setupFilesAfterEnv": [
       "aws-cdk-lib/testhelpers/jest-autoclean"

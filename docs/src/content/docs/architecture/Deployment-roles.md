@@ -1008,7 +1008,7 @@ These roles are created inside the CloudFormation stack at deploy time, not by t
 
 | Role | Assumed By | Purpose |
 |------|-----------|---------|
-| AgentCore Runtime execution role | AgentCore Runtime | Runs MicroVM containers; DynamoDB, Secrets Manager, CloudWatch Logs, Bedrock, AgentCore Memory access |
+| AgentCore Runtime execution role | AgentCore Runtime | Runs MicroVM containers; Secrets Manager, CloudWatch Logs, Bedrock, AgentCore Memory access |
 | BedrockLoggingRole | `bedrock.amazonaws.com` | Writes model invocation logs to CloudWatch |
 | TaskOrchestrator Lambda role | Lambda | Durable orchestrator; DynamoDB, Secrets Manager, AgentCore Runtime invocation, AgentCore Memory |
 | ConcurrencyReconciler Lambda role | Lambda | Scheduled reconciliation; DynamoDB scan + conditional updates |
@@ -1019,7 +1019,7 @@ These roles are created inside the CloudFormation stack at deploy time, not by t
 | API Gateway CloudWatch role | API Gateway | Pushes API Gateway access logs |
 | VPC Flow Log role | VPC Flow Logs | Writes flow logs to CloudWatch |
 | ECS task execution role (when enabled) | ECS (pull images) | ECR image pull, CloudWatch Logs write |
-| ECS task role (when enabled) | ECS (container runtime) | DynamoDB, Secrets Manager, Bedrock InvokeModel |
+| ECS task role (when enabled) | ECS (container runtime) | Secrets Manager, Bedrock InvokeModel |
 
 ### Custom resource providers
 

@@ -66,6 +66,15 @@ const CASES: Array<[file: string, code: string, rules: string[]]> = [
   ['test/a.test.ts', "it('name', () => { expectTile('a'); });", []],
   ['test/a.test.ts', "it('name', () => { expect.assertions(0); });", []],
   ['test/a.test.ts', "it('name', () => { fc.assert(fc.property(fc.string(), (s) => s.length >= 0)); });", []],
+  // A test that asserts nothing, with or without a timeout after its function. A helper
+  // counts when its name starts with "expect"; a method of a variable so named does not.
+  ['test/a.test.ts', "it('name', () => { render(); });", ['no-restricted-syntax']],
+  ['test/a.test.ts', "it('name', async () => { await screen.findByText('x'); });", ['no-restricted-syntax']],
+  ['test/a.test.ts', "it.each([1])('name %i', (n) => { run(n); });", ['no-restricted-syntax']],
+  ['test/a.test.ts', "test('name', function () { helper(); });", ['no-restricted-syntax']],
+  ['test/a.test.ts', "it('name', () => { fc.sample(fc.string()); });", ['no-restricted-syntax']],
+  ['test/a.test.ts', "it('name', () => { render(); }, 5000);", ['no-restricted-syntax']],
+  ['test/a.test.ts', "it('name', () => { expected.forEach(run); });", ['no-restricted-syntax']],
 ];
 const RULES = new Set(CASES.flatMap(([, , rules]) => rules));
 

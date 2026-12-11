@@ -320,7 +320,8 @@ describe('the task lists of build, drift-prevention and the masking scans', () =
   // A row per entry, not the whole list: taking a check out of the build fails here, adding one does not.
   test.each([
     'sync:abca-commands', 'check:hygiene', 'check:scripts', 'check:shell', 'check:constants-sync', 'check:types-sync',
-    'check:coverage-thresholds-sync', 'check:mise-version-sync', 'check:transitive-pin-sync', 'check:deadcode', '//docs:link-check',
+    'check:coverage-thresholds-sync', 'check:mise-version-sync', 'check:transitive-pin-sync', 'check:requirements', 'check:deadcode',
+    '//docs:link-check',
   ])('drift-prevention runs %s', (name) => {
     expect(entries('drift-prevention')).toContain(`{ task = "${name}" }`);
   });
@@ -336,5 +337,46 @@ describe('the task lists of build, drift-prevention and the masking scans', () =
     const lines = entries(name);
 
     expect(lines[lines.indexOf('run = [') + 1]).toBe('"semgrep test .semgrep/"');
+  });
+});
+
+describe('the file counts that the tasks of cdk, cli, web and agent take from git', () => {
+  const ROOT = path.resolve(__dirname, '../../..');
+  // The label of each count, its package and its command, from the package files.
+  // ponytail: a command is found by its text, a string that starts with `git` and ends with the helper's call. A count that asks
+  // git in another form is not seen: read the `run` lists with a TOML parser when one is written.
+  const COUNTS = ['cdk', 'cli', 'web', 'agent'].flatMap((pkg) =>
+    [...fs.readFileSync(path.join(ROOT, pkg, 'mise.toml'), 'utf-8').matchAll(/"(git [^"\n]*\/gate-scope\.sh '([^'\n]*)')"/g)]
+      .map((match): [string, string, string] => [match[2], pkg, match[1]]));
+  // A checkout laid out like this one, with files for every listing.
+  const FILES = [
+    'cdk/src/a.ts', 'cdk/test/a.ts', 'cdk/scripts/a.ts', 'cli/src/a.ts', 'cli/test/a.ts', 'web/src/a.tsx', 'web/test/a.ts',
+    'agent/src/a.py', 'agent/tests/a.py', 'agent/.vulture_allowlist.py', 'scripts/a.py', 'scripts/a.ts',
+  ];
+
+  // git exports GIT_DIR to a hook in a linked worktree and, with it set, takes the directory it is run in for the top of the
+  // checkout. A listing asked from the package directory then names other files or none, and with none the commit hook fails.
+  test.each(COUNTS)('%s: the same count when git is given its directory in GIT_DIR', (_label, pkg, command) => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'abca-scope-counts-'));
+    try {
+      for (const file of FILES) {
+        fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+        fs.writeFileSync(path.join(repo, file), '');
+      }
+      fs.copyFileSync(path.join(ROOT, 'scripts/gate-scope.sh'), path.join(repo, 'scripts/gate-scope.sh'));
+      // No inherited GIT_* variable: under a git hook they point at the real repository.
+      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+      for (const args of [['init', '-q'], ['add', '--all']]) {
+        expect(spawnSync('git', args, { cwd: repo, env }).status).toBe(0);
+      }
+      const run = (extra: NodeJS.ProcessEnv = {}) =>
+        spawnSync('sh', ['-c', command], { cwd: path.join(repo, pkg), encoding: 'utf-8', env: { ...env, ...extra } });
+      const plain = run();
+
+      expect(plain.stdout).toMatch(/^gate scope: .*: [1-9]\d*\n$/);
+      expect(run({ GIT_DIR: path.join(repo, '.git') }).stdout).toBe(plain.stdout);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
   });
 });

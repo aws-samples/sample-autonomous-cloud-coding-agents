@@ -24,7 +24,7 @@ _BRANCHES = "".join(f"    if x == {n}:\n        return {n}\n" for n in range(16)
 
 
 def _grown(*paths: str) -> tuple[int, list[str]]:
-    """Lint ``paths`` (none: what the lint task lints) for ``C901`` alone.
+    """Lint ``paths`` (none: the agent directory) for ``C901`` alone.
 
     Returns how many functions ruff reported, and a line for each whose value is not
     at or below the record on its ``def`` line.

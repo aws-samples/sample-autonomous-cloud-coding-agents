@@ -16,7 +16,7 @@ mise //cdk:eslint:check     # ESLint without --fix: reports only; a warning fail
 mise //cdk:bootstrap:generate # regenerate cdk/bootstrap/ from src/bootstrap/ (policies JSON, template YAML, version and hash files)
 mise //cdk:bootstrap        # bootstrap:generate, then cdk bootstrap --force with the least-privilege template: replaces the bootstrap it finds (requires AWS creds)
 mise //cdk:preflight        # read-only: check the account's bootstrap against this checkout; deploy runs it first (requires AWS creds)
-mise //cdk:deploy           # deploy stack (requires AWS creds)
+mise //cdk:deploy           # raw deploy (requires AWS creds); operators deploy with `bgagent setup`
 mise //cdk:diff             # diff vs deployed
 mise //cdk:destroy          # destroy stack
 ```

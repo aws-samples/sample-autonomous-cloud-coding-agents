@@ -39,9 +39,9 @@ Adopt EARS as the required syntax for normative requirements in ADRs. The requir
 
 ### Identifiers and tests
 
-An identifier ties a requirement to the test that covers it. In `ADR-NNN-RNN`, `NNN` is the number of the record and `NN` a two-digit number that the record uses once. The identifier stands in bold at the start of the bullet: `- **ADR-026-R03** If the guardrail blocks advisory enrichment, ...`.
+An identifier ties a requirement to the test that covers it. In `ADR-NNN-RNN`, `NNN` is the number of the record and `NN` a two-digit number that the record uses once. The identifier stands in bold at the start of the bullet: `- **ADR-026-R03** If the guardrail blocks advisory enrichment, ...`. The check reads a requirement only in this form: a `- ` list item on one line, the identifier followed by a space, and `[verified-by: review]`, where it applies, on that line.
 
-- The test that covers a requirement names the identifier in its title, on the line that opens the `describe`, `test` or `it` call, in a TypeScript suite under `cdk/test`, `cli/test` or `web/test`.
+- The test that covers a requirement names the identifier in its title, on the line that opens the `describe`, `test` or `it` call, in a TypeScript suite under `cdk/test`, `cli/test` or `web/test`; a `todo` or `failing` call does not count.
 - A requirement that binds a person, which no test can hold, ends with `[verified-by: review]`.
 
 `mise run check:requirements` is part of `mise run drift-prevention`, so of the build, and runs [`scripts/check-requirement-coverage.ts`](../../scripts/check-requirement-coverage.ts). It fails on a bullet that says `shall` and has no identifier, in a record that numbers a requirement; on an identifier with the number of another record, or one that two requirements carry; on an identifier that no test title names, unless its requirement carries `[verified-by: review]`; on a test title that names an identifier no record defines; and when no record numbers a requirement. It does not read `agent/tests` yet. The check reads a record once one of its requirements carries an identifier. [ADR-026](./ADR-026-content-screening-failure-posture.md) is the first. The earlier records, this one included, keep their requirements unnumbered until a change numbers them.

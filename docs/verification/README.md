@@ -25,7 +25,6 @@ IAM-authenticated payload bootstrap are separate follow-ups.
 
 ## Open PR checks
 
-- Maintainer acceptance of ADR-021 P3 and ADR-023.
 - A live acceptance run of this P3 scope on a nested deployment (below), including
   the `defaults` and `expiry` scenarios.
 
