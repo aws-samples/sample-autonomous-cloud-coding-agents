@@ -1,0 +1,8 @@
+{
+  "_comment": "One signed request of the Jira app actor. Two clients send it, cdk/src/handlers/shared/jira-app-actor.ts and agent/src/jira_reactions.py, and the Forge proxy integrations/jira-forge-app/src/proxy.js verifies it. Their three test suites (cdk/test/handlers/shared/jira-app-actor.test.ts, agent/tests/test_jira_reactions.py, integrations/jira-forge-app/test/proxy.test.js) load this file, so the signing format cannot change on one side alone. A fourth copy of the format, cli/src/jira-app-actor.ts (the setup probe), has a known answer of its own in cli/test/jira-app-actor.test.ts. 'timestamp' (Unix seconds) and 'signature' are the values of the X-Bgagent-Timestamp and X-Bgagent-Signature headers. 'body' is 'request' as compact JSON in this key order, the text both clients send. 'signature' is 'sha256=' followed by the hex of HMAC-SHA256(secret, timestamp + '.' + body). It was computed with openssl (printf '%s' '<timestamp>.<body>' | openssl dgst -sha256 -hmac '<secret>'), not with the code under test. Every value is made up.",
+  "secret": "jira-app-actor-test-vector-secret-not-a-real-one",
+  "timestamp": "1800000000",
+  "request": { "version": 1, "operation": "get_transitions", "cloud_id": "cloud-1", "issue_key": "KAN-1" },
+  "body": "{\"version\":1,\"operation\":\"get_transitions\",\"cloud_id\":\"cloud-1\",\"issue_key\":\"KAN-1\"}",
+  "signature": "sha256=08d8e625789b8c8371aeaa64b3cbf6b75a088f6ba0e60851fb8b05f77f5d82f2"
+}
