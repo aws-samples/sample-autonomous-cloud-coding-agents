@@ -27,7 +27,9 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import * as yaml from 'js-yaml';
 
 const script = resolve(__dirname, '../../../scripts/check-closing-issue.ts');
 
@@ -55,8 +57,43 @@ function run(input: string) {
   return spawnSync(process.execPath, ['--experimental-strip-types', script], { input, encoding: 'utf8' });
 }
 
+/** Nested field names, of a GraphQL query or of an answer to it. */
+type Fields = { [name: string]: Fields };
+
+// ponytail: the fields of a GraphQL query, read as words and braces once every comment and every `(...)` is dropped.
+// An operation name, an alias, a fragment, a directive, or a `)` or a `#` inside an argument would be misread: use a
+// GraphQL parser once the step's query has one of them. Of the syntax, only the balance of the braces is checked.
+function fieldsOf(query: string): Fields {
+  const root: Fields = {};
+  const open = [root];
+  let last = root;
+  for (const token of query.replace(/#.*/g, '').replace(/\([^)]*\)/g, '').match(/[{}]|\w+/g) ?? []) {
+    if (token === '{') {
+      open.push(last);
+    } else if (token === '}') {
+      open.pop();
+    } else {
+      last = {};
+      open[open.length - 1][token] = last;
+    }
+  }
+  if (open.length !== 1 || open[0] !== root) {
+    throw new Error('the braces of the query do not balance');
+  }
+  return root;
+}
+
+/** The fields of a JSON value. A list counts as its first element. */
+function keysOf(value: unknown): Fields {
+  if (Array.isArray(value)) {
+    return keysOf(value[0]);
+  }
+  const entries = typeof value === 'object' && value !== null ? Object.entries(value) : [];
+  return Object.fromEntries(entries.map(([key, inner]) => [key, keysOf(inner)]));
+}
+
 describe('check-closing-issue', () => {
-  // Each case starts a Node process, which is slow while the whole suite runs beside it.
+  // Each case that runs the script starts a Node process, which is slow while the whole suite runs beside it.
   jest.setTimeout(60_000);
 
   test.each([
@@ -105,5 +142,20 @@ describe('check-closing-issue', () => {
 
     expect(result.stdout).toBe('Approved issues this pull request closes: #12, #13.\n');
     expect(result.status).toBe(0);
+  });
+
+  test('the query of the workflow step asks for the fields of these answers', () => {
+    const name = 'Closing issue (ADR-003, warning only)';
+    const workflow = yaml.load(readFileSync(resolve(__dirname, '../../../.github/workflows/security-pr.yml'), 'utf8')) as {
+      jobs: { 'secrets-deps-actions'?: { steps: { name?: string; run?: string }[] } };
+    };
+    const command = workflow.jobs['secrets-deps-actions']?.steps.find((step) => step.name === name)?.run;
+    if (command === undefined) {
+      throw new Error(`security-pr.yml has no step named "${name}" with a run script in the job secrets-deps-actions`);
+    }
+    const [, query = ''] = /-f query='([^']*)'/.exec(command) ?? [];
+
+    expect(command).toMatch(/-f query='[^']*' \| [^|;&\n]*scripts\/check-closing-issue\.ts/);
+    expect(fieldsOf(query)).toEqual({ query: keysOf(JSON.parse(answer('octocat', { 12: ['approved'] })).data) });
   });
 });
