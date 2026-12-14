@@ -1,11 +1,9 @@
----
-title: "ADR-027: Git provider abstraction"
----
+# ADR-030: Git provider abstraction
 
 **Status:** proposed
 **Date:** 2026-11-10
 
-Per the [ADR lifecycle](/sample-autonomous-cloud-coding-agents/decisions/readme#lifecycle), this decision remains proposed until its first implementing PR merges, which is Phase 1a in §10. That merge moves the status to accepted. Later phases implement an accepted decision, and each ask-first item in §10 is still raised in its own PR.
+Per the [ADR lifecycle](./README.md#lifecycle), this decision remains proposed until its first implementing PR merges, which is Phase 1a in §10. That merge moves the status to accepted. Later phases implement an accepted decision, and each ask-first item in §10 is still raised in its own PR.
 
 ## Context
 
@@ -122,14 +120,14 @@ Each provider declares what it supports. Callers branch on capabilities, not on 
 
 ### 7. Optional providers
 
-Each non-GitHub provider is an optional `DeploymentFeatures` key ([ADR-024](/sample-autonomous-cloud-coding-agents/decisions/adr-024-deployment-profiles)), which amends ADR-024 §1. The key gates the provider's egress domains, webhook route and grants. The orchestrator accepts the intersection of implemented and enabled providers, so a resolver-valid key cannot fail late at the DNS firewall. GitHub stays core.
+Each non-GitHub provider is an optional `DeploymentFeatures` key ([ADR-024](./ADR-024-deployment-profiles.md)), which amends ADR-024 §1. The key gates the provider's egress domains, webhook route and grants. The orchestrator accepts the intersection of implemented and enabled providers, so a resolver-valid key cannot fail late at the DNS firewall. GitHub stays core.
 
 ### 8. Inbound webhooks for non-GitHub providers
 
 - **GitLab pipeline webhook is in scope for #456.** The first GitLab phase (§10) includes the inbound webhook for pipeline events.
 - **Built on the shared intake code.** The GitLab webhook does intake, the same job as the Slack, Jira and Linear receivers. It builds on the shared integration code that [#1104](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/1104) introduces, not on a separate receiver for code hosts only.
 - **One deployment owns each installation.** It follows the rule in [#1085](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/1085) that exactly one deployment owns each webhook installation, so a GitLab project's events are dispatched by one deployment only.
-- **Provider sharing is deferred.** Whether GitLab and a later Bitbucket provider share one route, dedup table and processor is decided in the PR that adds the second provider, with both implementations in view. The stack budget still applies ([ADR-023](/sample-autonomous-cloud-coding-agents/decisions/adr-023-cloudformation-stack-boundaries): 490 resources).
+- **Provider sharing is deferred.** Whether GitLab and a later Bitbucket provider share one route, dedup table and processor is decided in the PR that adds the second provider, with both implementations in view. The stack budget still applies ([ADR-023](./ADR-023-cloudformation-stack-boundaries.md): 490 resources).
 - **GitHub keeps its route.** GitHub keeps its existing route, because installed webhooks point at it.
 - **Deferred.** The route path and the dedup key format are fixed in the implementing PR.
 
@@ -228,8 +226,8 @@ The abstraction is sized for providers that work like GitHub, GitLab and Bitbuck
 - PR [#1104](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/1104): shared integration code for inbound webhooks
 - Issue [#1085](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/1085): deployments, factories and installation ownership
 - PR [#1086](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/1086): signed per-task payload references (succeeds the closed #1015)
-- [ADR-014](/sample-autonomous-cloud-coding-agents/decisions/adr-014-workflow-driven-tasks): workflow `repo_config.provider`
-- [ADR-016](/sample-autonomous-cloud-coding-agents/decisions/adr-016-pluggable-identity-and-auth): credential taxonomy
-- [ADR-017](/sample-autonomous-cloud-coding-agents/decisions/adr-017-operator-cli-repo-onboarding): operator CLI onboarding
-- [ADR-020](/sample-autonomous-cloud-coding-agents/decisions/adr-020-ears-requirements-syntax): EARS requirements
-- [ADR-023](/sample-autonomous-cloud-coding-agents/decisions/adr-023-cloudformation-stack-boundaries), [ADR-024](/sample-autonomous-cloud-coding-agents/decisions/adr-024-deployment-profiles): stack budget and optional features
+- [ADR-014](./ADR-014-workflow-driven-tasks.md): workflow `repo_config.provider`
+- [ADR-016](./ADR-016-pluggable-identity-and-auth.md): credential taxonomy
+- [ADR-017](./ADR-017-operator-cli-repo-onboarding.md): operator CLI onboarding
+- [ADR-020](./ADR-020-ears-requirements-syntax.md): EARS requirements
+- [ADR-023](./ADR-023-cloudformation-stack-boundaries.md), [ADR-024](./ADR-024-deployment-profiles.md): stack budget and optional features
