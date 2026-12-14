@@ -649,7 +649,10 @@ describe('checkout the CLI runs from', () => {
 
   test('a CLI outside any ABCA checkout says so, and declining gives no checkout to run from', async () => {
     const gone = path.join(cliCheckout, 'gone');
-    await expect(setup({}, deps({ cliCheckout: gone, answers: [ACCOUNT_OK, 'n'] }))).rejects.toThrow(/Setup cancelled/);
+    const d = deps({ cliCheckout: gone, answers: [ACCOUNT_OK, 'n'] });
+    const ask = jest.fn(d.ask);
+    await expect(setup({}, { ...d, ask })).rejects.toThrow(/Setup cancelled/);
+    expect(ask.mock.calls.map(([question]) => question)).toEqual(expect.arrayContaining([expect.stringMatching(CHECKOUT_PROMPT)]));
     expect(text()).toContain(`This bgagent does not run from an ABCA checkout; setup saves ${DEPLOYMENT_PROFILE_FILE} in ${root} and deploys that checkout.`);
     expect(text()).not.toContain('Run bgagent setup from');
     expect(runs).toEqual([]);

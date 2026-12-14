@@ -26,6 +26,7 @@ import {
   detectDeployedFeatures,
   featureNotDeployedError,
   findRepoRoot,
+  isRepoRoot,
   MINIMAL_DEPLOYMENT_FEATURES,
   parseDeploymentProfile,
   parseComputeList,
@@ -141,6 +142,21 @@ describe('findRepoRoot', () => {
 
   test('fails outside a checkout', () => {
     expect(() => findRepoRoot(root)).toThrow(/No ABCA repository found/);
+  });
+});
+
+describe('isRepoRoot', () => {
+  test('needs both cdk/cdk.json and mise.toml', () => {
+    fs.mkdirSync(path.join(root, 'cdk'));
+    fs.writeFileSync(path.join(root, 'cdk', 'cdk.json'), '{}');
+    expect(isRepoRoot(root)).toBe(false);
+    fs.writeFileSync(path.join(root, 'mise.toml'), '');
+    expect(isRepoRoot(root)).toBe(true);
+  });
+
+  test('is false with mise.toml alone', () => {
+    fs.writeFileSync(path.join(root, 'mise.toml'), '');
+    expect(isRepoRoot(root)).toBe(false);
   });
 });
 
