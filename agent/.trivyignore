@@ -5,14 +5,6 @@
 # issue from 21 days before that day. Remove an entry as soon as a fixed release is
 # available.
 
-# golang.org/x/net/html, quadratic text-node parsing (GO-2026-6860), reported for
-# usr/local/bin/gh. On 2026-11-16 no gh release requires x/net >= 0.62.0, which has the
-# fix: 2.103.3 requires 0.60.0, 2.104.0 requires 0.61.0, cli/cli trunk 0.62.0. The
-# functions the advisory names (html.Parse and the parser behind it) are not linked into
-# the binary: gh keeps only the tokenizer (`govulncheck -mode binary` and `go tool nm`).
-# Remove this with the GH_VERSION bump in agent/Dockerfile that brings x/net 0.62.0.
-CVE-2026-78661 exp:2026-12-16
-
 # setuptools 70.3.0, path traversal in PackageIndex (CVE-2025-47273), reported for the
 # copy that pip vendors (pip/_vendor/vendor.txt). pip ships only pkg_resources from it:
 # the module the advisory names, setuptools/package_index.py, is not in the image
