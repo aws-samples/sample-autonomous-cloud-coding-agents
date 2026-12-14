@@ -159,3 +159,29 @@ class TestWriteRepoLearnings:
         sanitized = sanitize_external_content(content)
         expected = hashlib.sha256(sanitized.encode("utf-8")).hexdigest()
         assert hash_value == expected
+
+
+class TestMemoryActorIdMapping:
+    """ADR-030 §6: writes use memoryActorId, so a key with a period is hashed."""
+
+    def test_episode_for_key_with_period_uses_hashed_actor_id(self, monkeypatch):
+        from unittest.mock import MagicMock
+
+        import memory
+
+        client = MagicMock()
+        monkeypatch.setattr(memory, "_get_client", lambda: client)
+        assert memory.write_task_episode("mem-1", "acme/site.js", "task-1", "COMPLETED")
+        assert client.create_event.call_args.kwargs["actorId"] == (
+            "github_5687ba87ec2a616192bfb8436d198ee4"
+        )
+
+    def test_learnings_for_plain_key_keep_the_key(self, monkeypatch):
+        from unittest.mock import MagicMock
+
+        import memory
+
+        client = MagicMock()
+        monkeypatch.setattr(memory, "_get_client", lambda: client)
+        assert memory.write_repo_learnings("mem-1", "acme/web", "task-1", "uses jest")
+        assert client.create_event.call_args.kwargs["actorId"] == "acme/web"

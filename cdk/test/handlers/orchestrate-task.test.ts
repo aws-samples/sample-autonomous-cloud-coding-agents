@@ -896,6 +896,18 @@ describe('pollTaskStatus', () => {
 });
 
 describe('loadBlueprintConfig', () => {
+  // ADR-030 §9: inadmissible keys fail before the RepoTable lookup.
+  test.each([
+    ['gitlab:gitlab.com/group/project', "provider prefix 'gitlab'"],
+    ['github:ghe.example.com/acme/app', "provider prefix 'github'"],
+    ['azure:dev.azure.com/org/project/repo', "unknown provider 'azure'"],
+    ['github:GitHub.com/acme/app', 'not canonical'],
+  ])('rejects repo key %s before loading repo config', async (repo, message) => {
+    mockLoadRepoConfig.mockClear();
+    await expect(loadBlueprintConfig({ ...baseTask, repo } as any)).rejects.toThrow(message);
+    expect(mockLoadRepoConfig).not.toHaveBeenCalled();
+  });
+
   test('returns platform defaults when no repo config exists', async () => {
     mockLoadRepoConfig.mockResolvedValueOnce(null);
     const config = await loadBlueprintConfig(baseTask as any);

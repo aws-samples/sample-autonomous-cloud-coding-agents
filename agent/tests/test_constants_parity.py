@@ -18,6 +18,7 @@ import config
 import jira_reactions
 import microvm_http
 import policy
+import repo_key
 import server
 
 _CONTRACT = json.loads(
@@ -63,6 +64,8 @@ _OWNED = [
         "LIFECYCLE_HOOK_TIMEOUT_S",
         ("microvm_hook_budgets", "lifecycle_hook_timeout_seconds"),
     ),
+    (repo_key, "GIT_PROVIDER_VOCABULARY", ("git_providers", "vocabulary")),
+    (repo_key, "IMPLEMENTED_GIT_PROVIDERS", ("git_providers", "implemented")),
 ]
 
 
@@ -76,5 +79,8 @@ def test_constant_holds_the_contract_value(module, name, path):
     if isinstance(actual, (set, frozenset)):
         # JSON has no set: the contract lists the members.
         assert sorted(actual) == sorted(expected)
+    elif isinstance(actual, tuple):
+        # An immutable copy of a contract list keeps its order.
+        assert list(actual) == expected
     else:
         assert actual == expected

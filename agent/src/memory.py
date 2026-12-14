@@ -12,6 +12,7 @@ import os
 import re
 import time
 
+from repo_key import memory_actor_id
 from sanitization import sanitize_external_content
 
 _client = None
@@ -65,6 +66,16 @@ def _validate_actor(actor: str) -> None:
             raise ValueError("actor 'user:' namespace requires a non-empty user id")
         return
     _validate_repo(actor)
+
+
+def _actor_id(actor: str) -> str:
+    """The AgentCore ``actorId`` for a validated actor (ADR-030 §6).
+
+    A repo key goes through ``memory_actor_id`` so a key outside the service's
+    ``actorId`` pattern (``acme/site.js``) is hashed instead of rejected. The
+    CDK read path maps the key the same way. ``user:{id}`` passes through.
+    """
+    return actor if actor.startswith("user:") else memory_actor_id(actor)
 
 
 def _log_error(func_name: str, err: Exception, memory_id: str, task_id: str) -> None:
@@ -139,7 +150,7 @@ def write_task_episode(
 
         client.create_event(
             memoryId=memory_id,
-            actorId=actor,
+            actorId=_actor_id(actor),
             sessionId=task_id,
             eventTimestamp=_iso_now(),
             payload=[
@@ -172,7 +183,7 @@ def write_repo_learnings(
     repository during task execution. Stored as a separate event so
     the semantic extraction strategy can surface them in future tasks.
 
-    Uses actorId=repo and sessionId=task_id so the extraction strategy
+    Uses actorId=memory_actor_id(repo) and sessionId=task_id so the extraction strategy
     namespace templates (/{actorId}/knowledge/) place records into
     the correct per-repo namespace.
 
@@ -196,7 +207,7 @@ def write_repo_learnings(
 
         client.create_event(
             memoryId=memory_id,
-            actorId=repo,
+            actorId=memory_actor_id(repo),
             sessionId=task_id,
             eventTimestamp=_iso_now(),
             payload=[

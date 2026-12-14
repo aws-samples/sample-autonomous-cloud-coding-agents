@@ -1,0 +1,176 @@
+{
+  "_comment": "ADR-030 §6 and §9: shared corpus for providerOfRepoKey and memoryActorId. The CDK (cdk/test/handlers/shared/repo-key.test.ts), agent (agent/tests/test_repo_key.py) and CLI (cli/test/repo-key.test.ts) implementations each pass every case. A case has either provider + memory_actor_id, or error (the reason code). Every memory_actor_id matches the AgentCore actorId pattern.",
+  "cases": [
+    {
+      "key": "acme/web",
+      "note": "bare GitHub key",
+      "provider": "github",
+      "memory_actor_id": "acme/web"
+    },
+    {
+      "key": "awslabs/agent-plugins",
+      "note": "bare key with dash",
+      "provider": "github",
+      "memory_actor_id": "awslabs/agent-plugins"
+    },
+    {
+      "key": "Acme_Org/Web_App",
+      "note": "bare key, mixed case and underscore: letter case is preserved",
+      "provider": "github",
+      "memory_actor_id": "Acme_Org/Web_App"
+    },
+    {
+      "key": "acme/site.js",
+      "note": "bare key with a period: valid GitHub key, not a valid actorId, so it is hashed",
+      "provider": "github",
+      "memory_actor_id": "github_5687ba87ec2a616192bfb8436d198ee4"
+    },
+    {
+      "key": "acme.io/web",
+      "note": "owner with a period",
+      "provider": "github",
+      "memory_actor_id": "github_ac5aeed7065442e1eb7d7b82175b32ad"
+    },
+    {
+      "key": "gitlab:gitlab.com/group/project",
+      "note": "GitLab.com project",
+      "provider": "gitlab",
+      "memory_actor_id": "gitlab_223ce39efa9d3785b0c0672c6164f106"
+    },
+    {
+      "key": "gitlab:gitlab.com/group/sub/project",
+      "note": "GitLab nested group",
+      "provider": "gitlab",
+      "memory_actor_id": "gitlab_d7b00df2f951097cb400a2d06056e44b"
+    },
+    {
+      "key": "gitlab:gitlab.example.com/team/app",
+      "note": "self-managed GitLab host",
+      "provider": "gitlab",
+      "memory_actor_id": "gitlab_671366dbe30c0f3f6fb0042c46b1189a"
+    },
+    {
+      "key": "bitbucket:bitbucket.org/workspace/repo",
+      "note": "Bitbucket Cloud",
+      "provider": "bitbucket",
+      "memory_actor_id": "bitbucket_787a46c8d11ddba56127ccc3b31b46d8"
+    },
+    {
+      "key": "github:ghe.example.com/acme/app",
+      "note": "GitHub Enterprise Server",
+      "provider": "github",
+      "memory_actor_id": "github_eff59980a9b4f80e079533728210d94c"
+    },
+    {
+      "key": "codecommit:git-codecommit.us-east-1.amazonaws.com/v1/repos",
+      "note": "CodeCommit (in vocabulary, not implemented)",
+      "provider": "codecommit",
+      "memory_actor_id": "codecommit_a33ef11528acc34785d586af4456fcf8"
+    },
+    {
+      "key": "",
+      "note": "empty key",
+      "error": "empty"
+    },
+    {
+      "key": "acme",
+      "note": "bare key with no slash",
+      "error": "invalid_bare_key"
+    },
+    {
+      "key": "acme/web/extra",
+      "note": "bare key with three segments",
+      "error": "invalid_bare_key"
+    },
+    {
+      "key": "../web",
+      "note": "owner made only of dots",
+      "error": "invalid_bare_key"
+    },
+    {
+      "key": "acme/..",
+      "note": "repo made only of dots",
+      "error": "invalid_bare_key"
+    },
+    {
+      "key": "acme/we b",
+      "note": "space in bare key",
+      "error": "invalid_bare_key"
+    },
+    {
+      "key": "azure:dev.azure.com/org/project/repo",
+      "note": "prefix not in the vocabulary (Azure DevOps has no id)",
+      "error": "unknown_provider"
+    },
+    {
+      "key": "GitLab:gitlab.com/group/project",
+      "note": "prefix is case-sensitive",
+      "error": "unknown_provider"
+    },
+    {
+      "key": "github:github.com/acme/app",
+      "note": "github.com must use the bare form",
+      "error": "github_com_must_be_bare"
+    },
+    {
+      "key": "github:GitHub.com/acme/app",
+      "note": "upper-case host",
+      "error": "non_canonical_host"
+    },
+    {
+      "key": "github:github.com./acme/app",
+      "note": "trailing dot on host",
+      "error": "non_canonical_host"
+    },
+    {
+      "key": "gitlab:gitlab.com:8443/group/project",
+      "note": "host with a port",
+      "error": "non_canonical_host"
+    },
+    {
+      "key": "gitlab:www.gitlab.com/group/project",
+      "note": "www. prefix on host",
+      "error": "non_canonical_host"
+    },
+    {
+      "key": "gitlab:gitlab..com/group/project",
+      "note": "empty host label",
+      "error": "non_canonical_host"
+    },
+    {
+      "key": "gitlab:/group/project",
+      "note": "empty host",
+      "error": "non_canonical_host"
+    },
+    {
+      "key": "gitlab:gitlab.com/project",
+      "note": "path with one segment",
+      "error": "invalid_path"
+    },
+    {
+      "key": "gitlab:gitlab.com/group//project",
+      "note": "empty path segment",
+      "error": "invalid_path"
+    },
+    {
+      "key": "gitlab:gitlab.com/group/..",
+      "note": "path segment made only of dots",
+      "error": "invalid_path"
+    },
+    {
+      "key": "gitlab:gitlab.com",
+      "note": "no path",
+      "error": "invalid_prefixed_key"
+    },
+    {
+      "key": "gitlab:gitläb.com/group/project",
+      "note": "non-ASCII host",
+      "error": "non_canonical_host"
+    },
+    {
+      "key": "a/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "note": "key longer than 256 characters",
+      "error": "too_long"
+    }
+  ]
+}

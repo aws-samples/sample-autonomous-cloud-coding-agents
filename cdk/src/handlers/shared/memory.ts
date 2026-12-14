@@ -25,6 +25,7 @@ import {
 } from '@aws-sdk/client-bedrock-agentcore';
 import type { TaskStatusType } from '../../constructs/task-status';
 import { logger } from './logger';
+import { memoryActorId } from './repo-key';
 import { sanitizeExternalContent } from './sanitization';
 import { makeClient } from './ua';
 
@@ -161,6 +162,17 @@ function getClient(): BedrockAgentCoreClient {
   return agentCoreClient;
 }
 
+/**
+ * The AgentCore `actorId` for a namespace key (ADR-030 §6). A repo key maps
+ * through `memoryActorId`, so a key outside the service pattern (`acme/site.js`)
+ * is hashed rather than rejected; the agent's writes map it the same way.
+ * `user:{id}` (repo-less workflows) passes through.
+ * @throws RepoKeyError when a repo key names no provider.
+ */
+export function toMemoryActorId(actorNamespace: string): string {
+  return actorNamespace.startsWith('user:') ? actorNamespace : memoryActorId(actorNamespace);
+}
+
 // ---------------------------------------------------------------------------
 // Memory read
 // ---------------------------------------------------------------------------
@@ -202,10 +214,11 @@ export async function loadMemoryContext(
     // Namespace paths derived from the strategy templates configured in agent-memory.ts.
     // Events are written with actorId = the namespace key (a repo for coding
     // tasks, ``user:{user_id}`` for repo-less workflows — ADR-014 addendum
-    // 2026-06-08), so extracted records land at /{actorNamespace}/knowledge/
-    // and /{actorNamespace}/episodes/{taskId}/.
-    const semanticNamespacePath = `/${actorNamespace}/knowledge/`;
-    const episodicNamespacePath = `/${actorNamespace}/episodes/`;
+    // 2026-06-08), mapped through toMemoryActorId (ADR-030 §6), so extracted
+    // records land at /{actorId}/knowledge/ and /{actorId}/episodes/{taskId}/.
+    const actorId = toMemoryActorId(actorNamespace);
+    const semanticNamespacePath = `/${actorId}/knowledge/`;
+    const episodicNamespacePath = `/${actorId}/episodes/`;
 
     // Run semantic and episodic searches in parallel
     // eslint-disable-next-line @cdklabs/promiseall-no-unbounded-parallelism
@@ -348,7 +361,7 @@ export async function writeMinimalEpisode(
 
     await client.send(new CreateEventCommand({
       memoryId,
-      actorId: actorNamespace,
+      actorId: toMemoryActorId(actorNamespace),
       sessionId: taskId,
       eventTimestamp: new Date(),
       payload: [{
