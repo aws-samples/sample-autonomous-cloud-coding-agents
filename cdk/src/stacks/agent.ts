@@ -94,6 +94,7 @@ import { UserConcurrencyTable } from '../constructs/user-concurrency-table';
 import { WebhookTable } from '../constructs/webhook-table';
 import { assertCapabilitiesAvailable } from '../deployment/capabilities';
 import { channelOauthSecretPatterns, DeploymentFeatures, enabledFeatures, resolveDeploymentFeatures } from '../deployment/features';
+import { propelAuthFromContext } from '../deployment/propelauth';
 import { resolveComputeBackends } from '../handlers/shared/compute-backend';
 import { WEBHOOK_METRIC_NAMESPACE, WEBHOOK_SCREENING_FAILED_METRIC } from '../handlers/shared/webhook-screening-metric';
 
@@ -666,7 +667,11 @@ export class AgentStack extends Stack {
     const maxConcurrentTasksPerUser = 10;
 
     // --- Task API (REST API + Cognito + Lambda handlers) ---
+    // A platform that installs this stack for its own users can let them in with its
+    // PropelAuth sign-in beside Cognito (see deployment/propelauth.ts).
+    const propelAuth = propelAuthFromContext(this.node);
     const taskApi = this.taskApi = new TaskApi(this, 'TaskApi', {
+      ...(propelAuth && { propelAuth }),
       nudgeRateLimitPerMinute: NUDGE_RATE_LIMIT_PER_MINUTE,
       taskTable: taskTable.table,
       taskEventsTable: taskEventsTable.table,
@@ -2421,6 +2426,14 @@ export class AgentStack extends Stack {
       value: taskApi.api.url,
       description: 'URL of the Task API',
     });
+
+    // Tells the platform that installed this stack that its users can call the API.
+    if (propelAuth) {
+      new CfnOutput(this, 'PropelAuthOrgId', {
+        value: propelAuth.orgId,
+        description: 'PropelAuth org whose members the Task API lets in beside Cognito users',
+      });
+    }
 
     if (registryApi) {
       new CfnOutput(this, 'RegistryApiUrl', {

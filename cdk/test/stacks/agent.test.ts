@@ -18,7 +18,7 @@
  */
 
 import * as fs from 'fs';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import * as path from 'path';
 import * as bedrock from '@aws-cdk/aws-bedrock-alpha';
 import { App, AspectPriority, Aspects, NestedStack, Stack } from 'aws-cdk-lib';
@@ -2599,4 +2599,44 @@ describe('AgentStack — Linear agent sessions gate (ADR-018 Phase 2, #990)', ()
     }));
     expect(envVarsWith(template, 'true')).toHaveLength(0);
   });
+});
+
+describe('AgentStack with a PropelAuth project in context', () => {
+  const verifierKeyPem = generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey
+    .export({ type: 'spki', format: 'pem' }).toString();
+  let template: Template;
+
+  beforeAll(() => {
+    const app = new App({
+      context: {
+        propelAuthIssuer: 'https://auth.example.com',
+        propelAuthVerifierKey: Buffer.from(verifierKeyPem).toString('base64'),
+        propelAuthOrgId: 'org-123',
+      },
+    });
+    template = Template.fromStack(new AgentStack(app, 'PropelAuthAgentStack', {
+      env: { account: '123456789012', region: 'us-east-1' },
+    }));
+  });
+
+  test('puts the user routes behind the user authorizer', () => {
+    template.hasResourceProperties('AWS::ApiGateway::Authorizer', {
+      Type: 'REQUEST',
+      IdentitySource: 'method.request.header.Authorization',
+    });
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      Environment: { Variables: Match.objectLike({ PROPELAUTH_ORG_ID: 'org-123', PROPELAUTH_VERIFIER_KEY_PEM: verifierKeyPem }) },
+    });
+  });
+
+  test('names the trusted org in an output, for the platform', () => {
+    template.hasOutput('PropelAuthOrgId', { Value: 'org-123' });
+  });
+});
+
+test('AgentStack without a PropelAuth project has no PropelAuthOrgId output', () => {
+  const template = Template.fromStack(new AgentStack(new App(), 'PlainAgentStack', {
+    env: { account: '123456789012', region: 'us-east-1' },
+  }));
+  expect(template.findOutputs('PropelAuthOrgId')).toEqual({});
 });
