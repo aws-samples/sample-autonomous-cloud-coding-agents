@@ -84,7 +84,7 @@ jobs:
         with:
           node-version: 22.x
 
-      - name: Report on first-pass acceptance
+      - name: Read last month's merged pull requests
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -93,7 +93,10 @@ jobs:
           while read -r number; do
             gh pr view "${number}" --repo "${GITHUB_REPOSITORY}" --json number,title,author,body,additions,deletions,changedFiles,files,mergedAt,commits,reviews
           done < "${RUNNER_TEMP}/merged.txt" > "${RUNNER_TEMP}/merged.jsonl"
-          node --experimental-strip-types scripts/monthly-pr-metrics.ts < "${RUNNER_TEMP}/merged.jsonl" > first_pass.md
+
+      # The script reads standard input only, so its step gets no token.
+      - name: Report on first-pass acceptance
+        run: node --experimental-strip-types scripts/monthly-pr-metrics.ts < "${RUNNER_TEMP}/merged.jsonl" > first_pass.md
 
       - name: Create report on first-pass acceptance
         uses: peter-evans/create-issue-from-file@fca9117c27cdc29c6c4db3b86c48e4115a786710 # v6.0.0
