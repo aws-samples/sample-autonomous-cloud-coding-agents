@@ -42,7 +42,13 @@ COPY --from=mise /usr/local/bin/mise /usr/local/bin/mise
 #   - git (repo operations)
 #   - build-essential (native compilation for some repos)
 #   - curl (downloads)
-RUN apt-get update && \
+# Debian's fixes reach the image only when this layer is rebuilt, and a build host keeps the layer
+# in its Docker cache for as long as the lines above are unchanged. `mise //agent:security:image`
+# and run.sh pass the day (UTC) as APT_REFRESH, so the layer they scan or run is at most a day old.
+# A build that does not pass it, such as the deploy, keeps the cached layer as before.
+ARG APT_REFRESH=0
+RUN echo "apt layer of ${APT_REFRESH}" && \
+    apt-get update && \
     # Patch any base-image CVEs that have a fix available in the
     # current Debian point release. Without this, transitive system-
     # library CVEs (e.g. libnghttp2 CVE-2026-27135) ride the base
