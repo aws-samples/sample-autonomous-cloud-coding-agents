@@ -105,7 +105,8 @@ def test_provider_mismatch_reason() -> None:
 
     assert provider_mismatch_reason("w/v1", None, "acme/web") is None
     assert provider_mismatch_reason("w/v1", "github", "acme/web") is None
-    assert provider_mismatch_reason("w/v1", "github", "not-a-key") is None
+    with pytest.raises(RepoKeyError):
+        provider_mismatch_reason("w/v1", "github", "not-a-key")
     reason = provider_mismatch_reason("w/v1", "gitlab", "acme/web")
     assert (
         reason == "workflow 'w/v1' requires provider 'gitlab', but repo 'acme/web' is on 'github'"

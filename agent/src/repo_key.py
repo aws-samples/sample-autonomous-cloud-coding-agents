@@ -150,15 +150,13 @@ def unimplemented_repo_key_reason(key: str) -> str | None:
 def provider_mismatch_reason(workflow_id: str, required: str | None, key: str) -> str | None:
     """Why a workflow that sets ``repo_config.provider`` cannot run on this key.
 
-    ``None`` when the workflow leaves the provider to the key, the key names
-    that provider, or the key does not parse (reported elsewhere). ADR-030 §9.
+    ``None`` when the workflow leaves the provider to the key, or the key names
+    that provider (ADR-030 §9). Call it only for a key that has passed
+    ``unimplemented_repo_key_reason``: an invalid key raises ``RepoKeyError``.
     """
     if required is None:
         return None
-    try:
-        provider = provider_of_repo_key(key)
-    except RepoKeyError:
-        return None
+    provider = provider_of_repo_key(key)
     if provider == required:
         return None
     return (
