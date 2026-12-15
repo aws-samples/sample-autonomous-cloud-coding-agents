@@ -31,6 +31,10 @@ FROM --platform=$TARGETPLATFORM jdxcode/mise:2026.11.6@sha256:d4de1845114f6d73e9
 # image's (#1112). As a FROM line Dependabot bumps it; agent-image-pins.test.ts requires its
 # tag to equal the `uv` version of mise.toml and agent/mise.toml, so bump the three together.
 FROM --platform=$TARGETPLATFORM ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 AS uv
+# Node.js 24 LTS (https://nodejs.org/en/about/previous-releases): the official build, which the
+# final stage copies into /usr/local. A bump stays on the 24 line and takes a release that is
+# at least 7 days old, tag and digest as described above.
+FROM --platform=$TARGETPLATFORM node:24.24.0-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS node
 
 FROM --platform=$TARGETPLATFORM python:3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90
 
@@ -90,12 +94,16 @@ RUN set -eu; \
     rm -rf "/tmp/${archive}" "/tmp/gh_${GH_VERSION}_linux_${arch}"; \
     gh --version
 
-# Node.js 24 LTS (https://nodejs.org/en/about/previous-releases)
-RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - && \
-    apt-get update && \
-    apt-get install -y --no-install-recommends nodejs && \
-    apt-get clean && \
-    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+# Node.js from the `node` stage: the binary, the headers that native add-ons compile against,
+# and npm and Corepack. A COPY of a link copies the file it points to, which then cannot find
+# its package, so the three commands are linked here.
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/include/node /usr/local/include/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
+    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx && \
+    ln -s ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack && \
+    node --version && npm --version
 
 # Enable Corepack so ``yarn`` / ``pnpm`` resolve out of the box. Many target
 # repos (including ABCA itself) drive installs with ``yarn install`` via their
@@ -104,7 +112,9 @@ RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - && \
 # we never actually built (live-caught 2026-06-29 dogfooding ABCA-on-ABCA: the
 # agent had to hand-build a ``~/bin/yarn`` shim every run). Corepack ships with
 # Node 24; ``enable`` installs the yarn/pnpm shims onto PATH.
-RUN corepack enable && corepack prepare yarn@stable --activate || corepack enable
+# yarn is named at an exact release. To bump: the release that https://repo.yarnpkg.com/tags
+# lists as ``stable``, once it is at least 7 days old.
+RUN corepack enable && corepack prepare yarn@4.19.0 --activate || corepack enable
 
 # pip of the base image (26.2.2) vendors urllib3 2.7.0 and msgpack 1.1.2, which
 # the image scan reports as HIGH (CVE-2026-97687, CVE-2026-97689,
@@ -130,7 +140,10 @@ RUN python -m pip install --no-cache-dir --root-user-action=ignore pip==26.3
 # present as an optional dep, just never wired up. Re-run install.cjs explicitly
 # after the install so the native binary is placed at build time, and hard-verify
 # it exec's (``claude --version`` fails the build if the shim is still on PATH).
-RUN npm install -g npm@latest && \
+# npm is named at an exact release too. To bump: what ``npm view npm dist-tags.latest`` prints,
+# once that release is at least 7 days old. agent/.trivyignore names the findings that wait
+# for an npm release.
+RUN npm install -g npm@12.2.3 && \
     npm install -g @anthropic-ai/claude-code@2.1.319 && \
     CLAUDE_NPM_ROOT="$(npm root -g)/@anthropic-ai/claude-code" && \
     npm --prefix "${CLAUDE_NPM_ROOT}" update tar minimatch glob cross-spawn picomatch && \

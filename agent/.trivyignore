@@ -28,7 +28,7 @@ CVE-2025-47273 exp:2026-12-30
 
 # node-tar 7.5.22, 17 advisories published on 2026-12-01 and 2026-12-02 (PAX and GNU header
 # parsing, NUL-byte truncation, linkpath injection, memory and CPU exhaustion), reported for the
-# copy that npm bundles (/usr/lib/node_modules/npm/node_modules/tar). It is the only tar in the
+# copy that npm bundles (/usr/local/lib/node_modules/npm/node_modules/tar). It is the only tar in the
 # image. On 2026-12-02 every current npm release (10.9.11, 11.21.3, 12.2.3 = latest) declares
 # tar ^7.5.22, and the fixes are in tar 8.0.0 and later (one, CVE-2026-140242, in 7.5.24).
 # Replacing npm's bundled tar with tar 8.0.5 makes `npm install` fail. npm extracts packages
