@@ -124,7 +124,27 @@ RUN python -m pip install --no-cache-dir --root-user-action=ignore pip==26.3
 # present as an optional dep, just never wired up. Re-run install.cjs explicitly
 # after the install so the native binary is placed at build time, and hard-verify
 # it exec's (``claude --version`` fails the build if the shim is still on PATH).
+#
+# npm bundles its own copy of node-tar (npm/node_modules/tar) and has no command that updates a
+# bundled dependency. npm 12.2.3, the latest release on 2026-12-15, bundles tar 7.5.22. tar 7.5.24
+# is inside the range npm declares (^7.5.22) and fixes CVE-2026-140242, so while the bundled copy
+# is older than the release pinned here it is replaced by that release, checked against the
+# SHA-512 pinned here (the registry's `dist.integrity` for it, in hex). npm's own later installs
+# in this file and in a task then run on it. Once npm bundles this release or a later one the
+# replacement is skipped: remove it and the two ARGs then. tar 8 is not an option here: npm
+# 12.2.3 fails every install with it.
+ARG NPM_TAR_VERSION=7.5.24
+ARG NPM_TAR_SHA512=b68fcec6e0a4e4379538d7238ce0d3eda7a846ae4d20f3e57cf734b4d30bfb02e59dfeaee41709cfded4ba4bf7a53de3ce8ae416151ebf296402206bf99995db
 RUN npm install -g npm@latest && \
+    NPM_TAR="$(npm root -g)/npm/node_modules/tar" && \
+    if node -e 'const [dir, pinned] = process.argv.slice(1); process.exit(require(dir + "/../semver").lt(require(dir + "/package.json").version, pinned) ? 0 : 1)' "${NPM_TAR}" "${NPM_TAR_VERSION}"; then \
+        curl -fsSLo /tmp/npm-tar.tgz "https://registry.npmjs.org/tar/-/tar-${NPM_TAR_VERSION}.tgz" && \
+        echo "${NPM_TAR_SHA512}  /tmp/npm-tar.tgz" | sha512sum -c - && \
+        rm -rf "${NPM_TAR}" && mkdir "${NPM_TAR}" && \
+        tar -xzf /tmp/npm-tar.tgz -C "${NPM_TAR}" --strip-components=1 --no-same-owner && \
+        rm /tmp/npm-tar.tgz; \
+    fi && \
+    echo "npm $(npm --version) runs on tar $(node -p 'require(process.argv[1] + "/package.json").version' "${NPM_TAR}")" && \
     npm install -g @anthropic-ai/claude-code@2.1.319 && \
     CLAUDE_NPM_ROOT="$(npm root -g)/@anthropic-ai/claude-code" && \
     npm --prefix "${CLAUDE_NPM_ROOT}" update tar minimatch glob cross-spawn picomatch && \
