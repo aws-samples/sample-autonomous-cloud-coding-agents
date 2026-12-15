@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC
 
 from models import AttachmentConfig, TaskConfig
-from repo_key import unimplemented_repo_key_reason
+from repo_key import provider_mismatch_reason, unimplemented_repo_key_reason
 from shared_constants import SHARED_CONSTANTS
 from shell import log
 
@@ -594,6 +594,7 @@ def build_config(
         workflow_read_only = workflow_obj.read_only
         workflow_requires_repo = workflow_obj.resolved_requires_repo
         workflow_allowed_tools = list(workflow_obj.agent_config.allowed_tools)
+        workflow_provider = workflow_obj.repo_config.provider if workflow_obj.repo_config else None
     except WorkflowValidationError as exc:
         # The pinned workflow file failed to load (corrupt YAML, schema drift, a
         # future registry-only id). This is the one place read_only/requires_repo
@@ -612,6 +613,8 @@ def build_config(
         # to its built-in full surface. read_only (above, fail-closed) still drops
         # Write/Edit, so the write-deny invariant holds even on this path.
         workflow_allowed_tools = []
+        # Unknown without the file: the repo key decides the provider.
+        workflow_provider = None
 
     errors = []
     # Repo + GitHub token are required only for repo-bound workflows; a repo-less
@@ -622,6 +625,10 @@ def build_config(
         elif reason := unimplemented_repo_key_reason(resolved_repo_url):
             # ADR-030 §9: fail before clone or any other repository side effect.
             errors.append(reason)
+        elif mismatch := provider_mismatch_reason(
+            workflow_id, workflow_provider, resolved_repo_url
+        ):
+            errors.append(mismatch)
         if not resolved_github_token:
             errors.append("github_token is required")
     if not resolved_aws_region:

@@ -34,7 +34,7 @@ agent_config:
   allowed_tools: [Bash, Read, Write, Edit, Glob, Grep, WebFetch]
   cedar_policy_modules: [builtin/hard_deny, builtin/soft_deny]
 repo_config:
-  provider: github
+  # No provider: the repo key decides it (ADR-030 §1).
   discover: true
 required_inputs:
   all_of: [pr_number]

@@ -34,6 +34,7 @@
  */
 
 import { BEDROCK_GEO_REGIONS, DEFAULT_BEDROCK_MODEL_IDS } from './bedrock-model-constants';
+import { providerOfRepoKey } from './repo-key';
 import { ResolvedWorkflow } from './types';
 // Bundle boundary: these come from the dependency-free constants module, NOT from
 // `constructs/bedrock-models.ts`. That module derives its geography list from an
@@ -69,6 +70,13 @@ export interface WorkflowDescriptor {
    * silent downgrade). Keep in lockstep with the YAML's `agent_config.model.id`.
    */
   readonly modelId?: string;
+  /**
+   * The workflow's `repo_config.provider`, if any. `undefined` (every shipped
+   * workflow) means "the repo key's provider" (ADR-030 §1); a set value
+   * constrains the workflow to repos of that provider, checked at blueprint
+   * load by {@link workflowProviderMismatch}. Keep in lockstep with the YAML.
+   */
+  readonly provider?: string;
 }
 
 /**
@@ -307,4 +315,23 @@ export function workflowIsReadOnly(id: string): boolean {
  */
 export function workflowUsesPr(id: string): boolean {
   return DESCRIPTORS[id]?.requiredInputs.allOf?.includes('pr_number') ?? false;
+}
+
+/**
+ * Why a workflow cannot run against a repo key, or `undefined` (ADR-030 §9).
+ *
+ * A workflow that sets `repo_config.provider` only runs on repos whose key
+ * names that provider. One that omits it (every shipped workflow) runs on any
+ * repo. An unknown workflow id or an unparsable key is reported elsewhere.
+ */
+export function workflowProviderMismatch(workflowId: string, repoKey: string): string | undefined {
+  return providerMismatch(workflowId, DESCRIPTORS[workflowId]?.provider, repoKey);
+}
+
+/** The rule behind {@link workflowProviderMismatch}, for a given required provider. */
+export function providerMismatch(workflowId: string, required: string | undefined, repoKey: string): string | undefined {
+  if (required === undefined) return undefined;
+  const result = providerOfRepoKey(repoKey);
+  if (!result.ok || result.provider === required) return undefined;
+  return `workflow '${workflowId}' requires provider '${required}', but repo '${repoKey}' is on '${result.provider}'`;
 }

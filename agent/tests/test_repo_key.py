@@ -98,3 +98,35 @@ def test_build_config_fails_before_clone_for_unimplemented_provider(monkeypatch)
             task_description="x",
             github_token="t",
         )
+
+
+def test_provider_mismatch_reason() -> None:
+    from repo_key import provider_mismatch_reason
+
+    assert provider_mismatch_reason("w/v1", None, "acme/web") is None
+    assert provider_mismatch_reason("w/v1", "github", "acme/web") is None
+    assert provider_mismatch_reason("w/v1", "github", "not-a-key") is None
+    reason = provider_mismatch_reason("w/v1", "gitlab", "acme/web")
+    assert (
+        reason == "workflow 'w/v1' requires provider 'gitlab', but repo 'acme/web' is on 'github'"
+    )
+
+
+def test_build_config_rejects_a_workflow_pinned_to_another_provider(monkeypatch) -> None:
+    import config
+    import workflow
+
+    real = workflow.load_workflow("coding/new-task-v1")
+    assert real.repo_config is not None
+    pinned = real.model_copy(
+        update={"repo_config": real.repo_config.model_copy(update={"provider": "gitlab"})}
+    )
+    monkeypatch.setattr(workflow, "load_workflow", lambda _id: pinned)
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+    with pytest.raises(ValueError, match="requires provider 'gitlab'"):
+        config.build_config(
+            repo_url="acme/web",
+            task_description="x",
+            github_token="t",
+            resolved_workflow={"id": "coding/new-task-v1", "version": "1.0.0"},
+        )

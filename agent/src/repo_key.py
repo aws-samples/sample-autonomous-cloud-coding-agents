@@ -145,3 +145,23 @@ def unimplemented_repo_key_reason(key: str) -> str | None:
     if provider not in IMPLEMENTED_GIT_PROVIDERS:
         return f"repo key '{key}' names provider '{provider}', which is not implemented"
     return None
+
+
+def provider_mismatch_reason(workflow_id: str, required: str | None, key: str) -> str | None:
+    """Why a workflow that sets ``repo_config.provider`` cannot run on this key.
+
+    ``None`` when the workflow leaves the provider to the key, the key names
+    that provider, or the key does not parse (reported elsewhere). ADR-030 §9.
+    """
+    if required is None:
+        return None
+    try:
+        provider = provider_of_repo_key(key)
+    except RepoKeyError:
+        return None
+    if provider == required:
+        return None
+    return (
+        f"workflow '{workflow_id}' requires provider '{required}', "
+        f"but repo '{key}' is on '{provider}'"
+    )

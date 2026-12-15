@@ -1,6 +1,6 @@
 {
-  "name": "rule14-gitlab-provider",
-  "description": "repo_config.provider is gitlab (not yet supported).",
+  "name": "rule14-unknown-provider",
+  "description": "repo_config.provider is azure_devops, which is not in the VcsProvider vocabulary (ADR-030 §1). The schema enum rejects it too.",
   "workflow": {
     "id": "coding/new-task-v1",
     "version": "1.0.0",
@@ -35,7 +35,7 @@
       ]
     },
     "repo_config": {
-      "provider": "gitlab",
+      "provider": "azure_devops",
       "discover": true
     },
     "required_inputs": {
@@ -84,7 +84,8 @@
   "expected": {
     "valid": false,
     "violations": [
-      "rule-14"
+      "rule-14",
+      "schema"
     ]
   }
 }

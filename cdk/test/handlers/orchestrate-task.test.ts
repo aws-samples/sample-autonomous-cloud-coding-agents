@@ -90,6 +90,7 @@ import {
   transitionTask,
 } from '../../src/handlers/shared/orchestrator';
 import { RegistryResolutionError } from '../../src/handlers/shared/registry/types';
+import * as workflows from '../../src/handlers/shared/workflows';
 
 const baseTask = {
   task_id: 'TASK001',
@@ -906,6 +907,18 @@ describe('loadBlueprintConfig', () => {
     mockLoadRepoConfig.mockClear();
     await expect(loadBlueprintConfig({ ...baseTask, repo } as any)).rejects.toThrow(message);
     expect(mockLoadRepoConfig).not.toHaveBeenCalled();
+  });
+
+  test('rejects a workflow pinned to a different provider than the repo key', async () => {
+    const spy = jest.spyOn(workflows, 'workflowProviderMismatch')
+      .mockReturnValueOnce("workflow 'coding/new-task-v1' requires provider 'gitlab', but repo 'org/repo' is on 'github'");
+    mockLoadRepoConfig.mockClear();
+    await expect(loadBlueprintConfig({
+      ...baseTask, resolved_workflow: { id: 'coding/new-task-v1', version: '1.0.0' },
+    } as any)).rejects.toThrow("requires provider 'gitlab'");
+    expect(spy).toHaveBeenCalledWith('coding/new-task-v1', baseTask.repo);
+    expect(mockLoadRepoConfig).not.toHaveBeenCalled();
+    spy.mockRestore();
   });
 
   test('returns platform defaults when no repo config exists', async () => {

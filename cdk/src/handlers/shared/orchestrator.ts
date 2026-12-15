@@ -40,6 +40,7 @@ import { resolveUrlAttachments } from './resolve-url-attachments';
 import { APPROVAL_GATE_CAP_MAX, APPROVAL_GATE_CAP_MIN, type AgentAttachmentPayload, type AttachmentRecord, type TaskRecord } from './types';
 import { makeClient, makeDocClient } from './ua';
 import { computeTtlEpoch, DEFAULT_MAX_TURNS } from './validation';
+import { workflowProviderMismatch } from './workflows';
 
 const ddb = makeDocClient();
 
@@ -389,6 +390,9 @@ export async function loadBlueprintConfig(task: TaskRecord): Promise<BlueprintCo
   if (task.repo) {
     const inadmissible = inadmissibleRepoKeyReason(task.repo);
     if (inadmissible) throw new Error(inadmissible);
+    // A workflow that sets repo_config.provider only runs on that provider's repos.
+    const mismatch = task.resolved_workflow && workflowProviderMismatch(task.resolved_workflow.id, task.repo);
+    if (mismatch) throw new Error(mismatch);
   }
 
   // Repo-less workflows (those with no target repository) have no per-repo
