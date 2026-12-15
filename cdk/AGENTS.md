@@ -38,7 +38,7 @@ mise //cdk:destroy          # destroy stack
 | MicroVM-only handler logic | `src/handlers/shared/microvm/`; tests in `test/handlers/shared/microvm/` |
 | Handler entrypoints | `cdk/test/handlers/orchestrate-task.test.ts`, `create-task.test.ts`, `webhook-create-task.test.ts` |
 | Constructs | `cdk/test/constructs/task-orchestrator.test.ts`, `task-api.test.ts` |
-| MicroVM lifecycle transactions | `test/handlers/shared/**/*-local.test.ts`; use a loopback DynamoDB Local endpoint in `ABCA_DDB_LOCAL_ENDPOINT` (mandatory in CI) |
+| Writes checked on DynamoDB Local (MicroVM lifecycle transactions, approve and deny decisions, the onboarding gate of task creation, the monthly budget rollup) | `test/handlers/**/*-local.test.ts`; use a loopback DynamoDB Local endpoint in `ABCA_DDB_LOCAL_ENDPOINT` (mandatory in CI; skipped without it elsewhere) |
 
 Construct tests: synthesize each distinct stack config once in `beforeAll`, assert against cached `Template` — do not re-synth per test. Bundling is disabled globally via `test/setup/disable-bundling.ts` (see Common mistakes).
 
