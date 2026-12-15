@@ -80,9 +80,20 @@ description = "Scan container image with trivy"
 # alongside agent/ — matches cdk/src/stacks/agent.ts. Without -f and
 # the .. context, the build fails because COPY agent/... can't find
 # agent/ inside the agent/ directory.
+#
+# The build passes nothing that changes what the image holds, so it reuses the
+# layers in this host's Docker build cache exactly as a deploy does, and the scan
+# reads what a deploy from this host would ship. That includes an apt layer built
+# weeks ago: Debian's fixes reach the image only when that layer is rebuilt. When
+# a finding is in a Debian package the task therefore says how to rebuild without
+# the cache (AGENT_IMAGE_NO_CACHE=1). The rebuilt layers replace the cached ones,
+# so later builds on this host, a deploy included, start from them. A deploy
+# builds for linux/arm64; on an x86-64 host this task builds linux/amd64, whose
+# layers are cached separately.
 run = [
-  "ARCH=\"$(uname -m)\"; PLATFORM=\"linux/arm64\"; if [ \"$ARCH\" = \"x86_64\" ]; then PLATFORM=\"linux/amd64\"; fi; docker build --build-arg TARGETPLATFORM=\"$PLATFORM\" --build-arg APT_REFRESH=\"$(date -u +%F)\" --build-arg CACHE_BUST=\"$(date +%s)\" -f Dockerfile -t bgagent-local:latest ..",
-  "trivy image --scanners vuln --ignore-unfixed --ignorefile .trivyignore --severity HIGH,CRITICAL --exit-code 1 bgagent-local:latest",
+  "ARCH=\"$(uname -m)\"; PLATFORM=\"linux/arm64\"; if [ \"$ARCH\" = \"x86_64\" ]; then PLATFORM=\"linux/amd64\"; fi; docker build ${AGENT_IMAGE_NO_CACHE:+--no-cache} --build-arg TARGETPLATFORM=\"$PLATFORM\" --build-arg CACHE_BUST=\"$(date +%s)\" -f Dockerfile -t bgagent-local:latest ..",
+  # A second pass over the operating-system packages alone exits 3 when one of them has a finding (1 is trivy's own failure).
+  "trivy image --scanners vuln --ignore-unfixed --ignorefile .trivyignore --severity HIGH,CRITICAL --exit-code 1 bgagent-local:latest || { trivy image --scanners vuln --pkg-types os --ignore-unfixed --ignorefile .trivyignore --severity HIGH,CRITICAL --exit-code 3 --quiet bgagent-local:latest >/dev/null 2>&1; if [ $? -eq 3 ]; then echo 'security:image: a finding above is in a Debian package. The apt layer of agent/Dockerfile comes from the Docker build cache of this host, so it can be older than the fix. Rebuild without the cache and scan again: AGENT_IMAGE_NO_CACHE=1 mise //agent:security:image' >&2; fi; exit 1; }",
 ]
 
 [tasks.quality]
