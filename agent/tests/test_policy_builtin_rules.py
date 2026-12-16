@@ -324,6 +324,13 @@ def test_rule_leaves_a_similar_call_alone(rule_id: str, call: Call) -> None:
         'git commit -m "refactor: drop table-driven tests"',
         'gh pr create --title "cleanup" --body "drop tables nobody reads"',
         'grep -c "drop table" a.sql',
+        'git commit -m "feat(db): drop table legacy_users in migration 0042"',
+        (
+            'gh pr create --repo owner/repo --head feature --base main --title "drop table users" '
+            '--body "This migration will drop table users."'
+        ),
+        "gh pr edit --body 'drop table legacy_users'",
+        'git log --oneline --grep="drop table"',
         "git push -u origin feature/x && git pull origin main",
         'git push -u origin feature/x && gh pr create --title "fix(api):prod config" --body b',
         "git push -u origin main-menu 2>&1 | tail -3",
@@ -366,9 +373,30 @@ def test_force_push_to_a_fully_qualified_protected_destination_has_high_severity
     assert decision.severity == "high"
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        'git commit -m "drop table" && psql -c "drop table users"',
+        'git commit -m "drop table"; psql -c "drop table users"',
+        'git commit -m "drop table" | psql -c "drop table users"',
+        'git commit -m "drop table" & psql -c "drop table users"',
+        'git commit -m "drop table"\npsql -c "drop table users"',
+        """git commit -m "$(psql -c 'drop table users')" """,
+        """git commit -m "`psql -c 'drop table users'`" """,
+        "git commit -m <(psql -c 'drop table users')",
+        r'git commit -m "drop table\" text"',
+        'CI=1 git commit -m "drop table"',
+        'cd repo && git commit -m "drop table"',
+        'git commit -m "DROP TABLE"',
+    ],
+)
+def test_sql_message_exception_requires_a_whole_plain_invocation(command: str) -> None:
+    assert _decide(Call("Bash", command)).reason == "Hard-deny: drop_table"
+
+
 # Shown red: search matched only part of the line (seeded locally on 007745f6, 2026-12-16)
 def test_an_unclassified_shell_line_keeps_the_sql_hard_deny() -> None:
-    decision = _decide(Call("Bash", "cd migrations && rg -n 'DROP TABLE' ."))
+    decision = _decide(Call("Bash", "cd migrations && rg -n 'drop table' ."))
     assert decision.outcome == Outcome.DENY
     assert decision.reason == "Hard-deny: drop_table"
 

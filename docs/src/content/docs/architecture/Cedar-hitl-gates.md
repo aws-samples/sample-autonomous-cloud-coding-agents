@@ -2232,7 +2232,7 @@ Built-in policies shipped with the agent:
 
 **Hard-deny (absolute, cannot be disabled by blueprint)**: `rm_slash`, `write_git_internals`, `write_git_internals_nested`, `drop_table`. Absolute; no scope bypasses them; blueprint `disable:` cannot remove them (§5.1, finding #9).
 
-The `drop_table` rule matches upper-case `DROP TABLE` in Bash command text, with an exception for a stand-alone literal search using the recognized `grep` or `rg` options. It also matches lower-case `drop table` in commands starting with `psql `, `mysql `, `mariadb ` or `sqlite3 `. Ordinary lower-case prose in a commit message or PR body can pass this rule.
+The `drop_table` rule matches upper-case `DROP TABLE` in Bash command text, with an exception for a stand-alone literal search using the recognized `grep` or `rg` options. Lower-case `drop table` also matches, with an additional exception for whole literal `git commit` messages, `gh pr create` or `edit` text arguments, and `git log --grep` searches. Shell operators outside quoted data, substitutions and unrecognized options keep the conservative match.
 
 **Soft-deny starter set (require approval by default, may be disabled by blueprint)**:
 - `force_push_any` — `like "*git push --force*"` — medium, 300s

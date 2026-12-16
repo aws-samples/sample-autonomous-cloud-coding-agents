@@ -159,9 +159,18 @@ TOOL_GROUPS: dict[str, frozenset[str]] = {
 # Recognize whole, literal invocations only. Other shell syntax and options keep the
 # existing rules on the raw command. Search options here only change matching or display.
 _LITERAL_SEARCH = re.compile(
-    r"""[ \t]*(?:rg|grep)(?:[ \t]+(?:-[FinrRElH]+|--fixed-strings|--line-number|--ignore-case))*"""
+    r"""[ \t]*(?:rg|grep)(?:[ \t]+(?:-[FcinrRElH]+|--fixed-strings|--line-number|--ignore-case))*"""
     r"""[ \t]+(?:--[ \t]+)?(?P<quote>['"])[A-Za-z0-9_][A-Za-z0-9_ .-]*(?P=quote)"""
     r"""(?:[ \t]+[A-Za-z0-9_./][A-Za-z0-9_./-]*)*[ \t]*"""
+)
+# Recognize only data arguments. Other options and compound shell commands keep
+# the conservative SQL rule. In double quotes the shell can still expand text.
+_MESSAGE_ARG = r"""(?:'[^']*'|"[^"$`\\]*"|[A-Za-z0-9_./:@=-]+)"""
+_LITERAL_MESSAGE = re.compile(
+    rf"[ \t]*(?:git[ \t]+commit(?:[ \t]+(?:-m|--message)[ \t]+{_MESSAGE_ARG})+"
+    rf"|gh[ \t]+pr[ \t]+(?:create|edit)(?:[ \t]+(?:--title|--body|--repo|--head|--base)"
+    rf"[ \t]+{_MESSAGE_ARG})+"
+    rf"|git[ \t]+log(?:[ \t]+--oneline)?[ \t]+--grep={_MESSAGE_ARG})[ \t]*"
 )
 _REF_NAME = r"[A-Za-z0-9_/][A-Za-z0-9_./-]*"
 _LITERAL_PUSH = re.compile(
@@ -180,6 +189,8 @@ def _bash_context(command: str) -> dict[str, str | bool]:
         "command": command,
         "literal_search": _LITERAL_SEARCH.fullmatch(command) is not None,
     }
+    if "drop table" in command and _LITERAL_MESSAGE.fullmatch(command):
+        context["literal_message"] = True
     push = _LITERAL_PUSH.fullmatch(command)
     if push and (push["remote"] == "origin" or push["source"] is not None):
         forced = push["option"] in {"-f", "--force"}
