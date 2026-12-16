@@ -30,7 +30,7 @@ Security subtasks: `mise run security:secrets`, `security:sast`, `security:sast:
 Accepting a dependency or image finding that cannot be fixed yet is a maintainer's decision. Ask first. An accepted finding carries a reason and an expiry date.
 
 - For the dependency scan (`security:deps`), add an `[[IgnoredVulns]]` entry with `id`, `effectiveUntil = YYYY-MM-DD` and `reason` to the `osv-scanner.toml` in the directory of the lockfile the finding is reported for.
-- For the image scan (`mise //agent:security:image`), add a line `<id> exp:YYYY-MM-DD` to `agent/.trivyignore`, with the reason in a comment above it. A finding without a fixed version needs no entry, because the scan hides it (`--ignore-unfixed`) until a fix is published.
+- For the image scan (`mise //agent:security:image`), add a line `<id> exp:YYYY-MM-DD` to `agent/.trivyignore`, with the reason in a comment above it. A finding without a fixed version needs no entry, because the scan hides it (`--ignore-unfixed`) until a fix is published. A finding in a Debian package needs no entry either when it comes from an old apt layer in the local Docker build cache: the task says so, and `AGENT_IMAGE_NO_CACHE=1 mise //agent:security:image` rebuilds without the cache.
 
 Say in the reason what was checked and what has to happen before the entry can go.
 
