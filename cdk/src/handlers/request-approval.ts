@@ -73,7 +73,7 @@ function createdEpoch(value: unknown): number {
 }
 
 /** Never copy decision, notification, retention or arbitrary caller fields. */
-function validateRequest(input: RequestInput, task: Record<string, any>): Record<string, unknown> {
+function validateRequest(input: RequestInput, task: Record<string, unknown>): Record<string, unknown> {
   const row = input.approval;
   if (!row || Object.keys(row).some(key => !REQUEST_FIELDS.has(key))
     || row.task_id !== input.task_id || row.request_id !== input.request_id
