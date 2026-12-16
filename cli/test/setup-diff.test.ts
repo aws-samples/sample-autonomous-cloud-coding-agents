@@ -36,6 +36,7 @@ describe('parseStateBearingChanges', () => {
     ]);
   });
 
+  // Shown red: bucket entry of setup-diff.ts removed (seeded locally on 681770d5, 2026-12-11)
   test('reads the impact word on resource lines', () => {
     const diff = [
       'Stack backgroundagent-dev',

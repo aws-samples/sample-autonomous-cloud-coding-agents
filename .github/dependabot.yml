@@ -29,7 +29,13 @@ updates:
     groups:
       all-docker:
         patterns: ["*"]
+    # agent/Dockerfile copies Node.js from the node image and stays on the 24 line.
+    # Releases of that line and digest updates still arrive; a move to another line
+    # is made by hand.
     ignore:
+      - dependency-name: "node"
+        update-types:
+          - "version-update:semver-major"
       # The agent image stays on the Python line the other pins name
       # (agent/mise.toml, agent/.python_version, ruff and ty target 3.13).
       # cedarpy 4.12.2 ships no Python 3.15 wheel for aarch64, so on 3.15 the

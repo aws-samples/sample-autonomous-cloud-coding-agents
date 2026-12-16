@@ -115,7 +115,7 @@ export function makeConfigureCommand(): Command {
       }
 
       // The next command would send a token of the previous user pool to the new API.
-      if (existing?.user_pool_id && existing.user_pool_id !== merged.user_pool_id) clearCredentials();
+      if (existing?.user_pool_id !== merged.user_pool_id) clearCredentials();
       saveConfig(merged as CliConfig);
       console.log('Configuration saved.');
     });

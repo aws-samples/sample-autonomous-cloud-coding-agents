@@ -19,6 +19,7 @@ from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError
 
 import microvm_checkpoint as checkpoint
+import task_state
 from microvm_lifecycle import ApprovalPark, ApprovalRecord, LifecycleUnavailable
 from progress_writer import _reset_circuit_breakers
 
@@ -437,3 +438,66 @@ class TestDynamoLocalCheckpoint:
             asyncio.run(exercise())
         finally:
             unregister_task(context)
+
+
+@pytest.mark.skipif(not LOCAL_ENDPOINT, reason="opt-in DynamoDB Local condition verification")
+class TestDynamoLocalTaskState:
+    @pytest.fixture
+    def tasks(self, local_tables, monkeypatch):
+        import boto3
+
+        _, names = local_tables
+        resource = boto3.resource(
+            "dynamodb",
+            endpoint_url=LOCAL_ENDPOINT,
+            region_name="us-west-2",
+            aws_access_key_id="SYNTHETIC",
+            aws_secret_access_key="synthetic",
+        )
+        monkeypatch.setattr("aws_session.tenant_resource", lambda *_a, **_kw: resource)
+        # task_state caches its table in a module global: start without one, restore it after.
+        monkeypatch.setattr(task_state, "_table", None)
+        return resource.Table(names["tasks"])
+
+    def test_heartbeat_is_written_only_while_the_task_is_running(self, tasks):
+        cancelled = {"task_id": "cancelled", "status": "CANCELLED"}
+        tasks.put_item(Item=cancelled)
+        tasks.put_item(Item={"task_id": "running", "status": "RUNNING"})
+        before = datetime.now(UTC).replace(microsecond=0)
+        for task_id in ("cancelled", "running"):
+            task_state.write_heartbeat(task_id)
+        rows = {row["task_id"]: row for row in tasks.scan(ConsistentRead=True)["Items"]}
+        assert rows["cancelled"] == cancelled
+        heartbeat = datetime.fromisoformat(rows["running"]["agent_heartbeat_at"])
+        assert before <= heartbeat <= datetime.now(UTC)
+
+    @pytest.mark.parametrize("waiting", ["SUBMITTED", "HYDRATING"])
+    def test_running_write_moves_a_waiting_task_and_leaves_a_cancelled_one(self, tasks, waiting):
+        cancelled = {"task_id": "cancelled", "status": "CANCELLED"}
+        tasks.put_item(Item=cancelled)
+        tasks.put_item(Item={"task_id": "waiting", "status": waiting})
+        for task_id in ("cancelled", "waiting"):
+            task_state.write_running(task_id)
+        rows = {row["task_id"]: row for row in tasks.scan(ConsistentRead=True)["Items"]}
+        assert rows["cancelled"] == cancelled
+        assert rows["waiting"]["status"] == "RUNNING"
+        assert rows["waiting"]["status_created_at"] == f"RUNNING#{rows['waiting']['started_at']}"
+
+    def test_terminal_write_after_a_cancel_leaves_the_task_cancelled(self, tasks):
+        cancelled = {"task_id": "cancelled", "status": "CANCELLED"}
+        tasks.put_item(Item=cancelled)
+        tasks.put_item(Item={"task_id": "running", "status": "RUNNING"})
+        result = {
+            "pr_url": "https://github.com/owner/repo/pull/1",
+            "cost_usd": 0.5,
+            "trace_s3_uri": "s3://bucket/traces/t.jsonl.gz",
+        }
+        for task_id in ("cancelled", "running"):
+            task_state.write_terminal(task_id, "COMPLETED", result)
+        rows = {row["task_id"]: row for row in tasks.scan(ConsistentRead=True)["Items"]}
+        # The trace is in S3 by then, so its location is the one field still recorded.
+        assert rows["cancelled"] == {**cancelled, "trace_s3_uri": result["trace_s3_uri"]}
+        completed = rows["running"]
+        assert completed["status"] == "COMPLETED"
+        assert completed["completed_at"]
+        assert {key: completed[key] for key in result} == {**result, "cost_usd": "0.5"}

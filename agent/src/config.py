@@ -185,7 +185,7 @@ def _resolve_linear_token_via_vault(
         return ""
 
 
-def resolve_linear_api_token(  # noqa: C901 -- 34 when the ceiling of 15 was set; must not grow
+def resolve_linear_api_token(  # noqa: C901 -- 17, down from 34 when the ceiling of 15 was set; must not grow
     channel_metadata: dict[str, str] | None = None, *, force: bool = False
 ) -> str:
     """Resolve the Linear OAuth access token from Secrets Manager.

@@ -186,6 +186,15 @@ describe('check-masking-suppression-placement', () => {
     expect(result.semgrepArgs).toEqual(expect.arrayContaining(['--config', '.semgrep/silent-success-masking.yaml', '--disable-nose' + 'm', '--json']));
   });
 
+  test('mise.toml pins the semgrep that this suite was measured against', () => {
+    // The cases below replay which spellings semgrep honours as a suppression and which files it reads, as
+    // measured against this version. Two entries of 'finds the word the way semgrep does' go further than
+    // semgrep, those with a sentence above the return: on the line above a finding it honours the word only
+    // when no ASCII letter or digit stands before it. The guard rejects them all the same. Measure the cases
+    // again when the pin moves, then change the version here.
+    expect(/^semgrep = "([^"]+)"$/m.exec(fs.readFileSync(path.join(REPO_ROOT, 'mise.toml'), 'utf-8'))?.[1]).toBe('1.185.0');
+  });
+
   describe('form', () => {
     test('rejects a bare suppression, which names no rule', () => {
       const result = run({ 'src/a.ts': tsCatch(` // ${WORD}`) }, [['src/a.ts', 5, TS_RULE]]);

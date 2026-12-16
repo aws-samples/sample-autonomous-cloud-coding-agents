@@ -54,6 +54,7 @@ const SENSITIVE_FIELDS = new Set([
   'authorization',
   'password',
   'token',
+  'upload_fields',
 ]);
 
 /**
@@ -61,5 +62,12 @@ const SENSITIVE_FIELDS = new Set([
  * `[REDACTED]`, for safe debug logging of request/response bodies.
  */
 export function redactedJson(value: unknown): string {
-  return JSON.stringify(value, (key, val: unknown) => (SENSITIVE_FIELDS.has(key.toLowerCase()) ? '[REDACTED]' : val));
+  return JSON.stringify(value, (key, val: unknown) => {
+    if (SENSITIVE_FIELDS.has(key.toLowerCase())) return '[REDACTED]';
+    if (typeof val !== 'string') return val;
+    // A presigned URL keeps its address and loses its query. With no `?` in
+    // front of the first signature, nothing of the value is kept.
+    const at = val.search(/X-Amz-Signature=/i);
+    return at < 0 ? val : `${val.slice(0, val.slice(0, at).indexOf('?') + 1)}[REDACTED]`;
+  });
 }
