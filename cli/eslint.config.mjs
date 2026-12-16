@@ -241,6 +241,9 @@ export default [
       '@typescript-eslint/no-implied-eval': 'error',
       '@typescript-eslint/no-unsafe-unary-minus': 'error',
       '@typescript-eslint/restrict-plus-operands': 'error',
+      // A switch over a union names every member or has a default, so that a member
+      // added later is not passed over in silence.
+      '@typescript-eslint/switch-exhaustiveness-check': ['error', { considerDefaultExhaustiveForUnions: true }],
 
       // Import rules (import/ -> import-x/)
       'import-x/no-extraneous-dependencies': ['error', {

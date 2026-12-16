@@ -4,6 +4,7 @@ title: "ADR-012: Operational knowledge as a three-layer stack (Decision → Guid
 
 **Status:** proposed
 **Date:** 2026-05-19
+**Enforced by:** review only
 
 ## Context
 

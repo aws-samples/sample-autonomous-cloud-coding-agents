@@ -16,7 +16,7 @@ mise //cdk:eslint:check     # ESLint without --fix: reports only; a warning fail
 mise //cdk:bootstrap:generate # regenerate cdk/bootstrap/ from src/bootstrap/ (policies JSON, template YAML, version and hash files)
 mise //cdk:bootstrap        # bootstrap:generate, then cdk bootstrap --force with the least-privilege template: replaces the bootstrap it finds (requires AWS creds)
 mise //cdk:preflight        # read-only: check the account's bootstrap against this checkout; deploy runs it first (requires AWS creds)
-mise //cdk:deploy           # deploy stack (requires AWS creds)
+mise //cdk:deploy           # raw deploy (requires AWS creds); operators deploy with `bgagent setup`
 mise //cdk:diff             # diff vs deployed
 mise //cdk:destroy          # destroy stack
 ```
@@ -38,7 +38,7 @@ mise //cdk:destroy          # destroy stack
 | MicroVM-only handler logic | `src/handlers/shared/microvm/`; tests in `test/handlers/shared/microvm/` |
 | Handler entrypoints | `cdk/test/handlers/orchestrate-task.test.ts`, `create-task.test.ts`, `webhook-create-task.test.ts` |
 | Constructs | `cdk/test/constructs/task-orchestrator.test.ts`, `task-api.test.ts` |
-| MicroVM lifecycle transactions | `test/handlers/shared/**/*-local.test.ts`; use a loopback DynamoDB Local endpoint in `ABCA_DDB_LOCAL_ENDPOINT` (mandatory in CI) |
+| Writes checked on DynamoDB Local (MicroVM lifecycle transactions, approve and deny decisions, the onboarding gate of task creation, the monthly budget rollup) | `test/handlers/**/*-local.test.ts`; use a loopback DynamoDB Local endpoint in `ABCA_DDB_LOCAL_ENDPOINT` (mandatory in CI; skipped without it elsewhere) |
 
 Construct tests: synthesize each distinct stack config once in `beforeAll`, assert against cached `Template` — do not re-synth per test. Bundling is disabled globally via `test/setup/disable-bundling.ts` (see Common mistakes).
 

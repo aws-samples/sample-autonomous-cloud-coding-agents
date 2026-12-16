@@ -148,21 +148,21 @@ never starts.
 The irreversible action is `createTaskCore`. I2 (exactly-once) requires a
 **single serialization point that gates the irreversible action**. Options:
 
-1. **create-then-flip** (current): create always happens; flip dedups the
-   row. → I2 broken under concurrency (S2). I3 safe.
+1. **create-then-flip** (replaced by 3): create always happens; flip dedups
+   the row. → I2 broken under concurrency (S2). I3 safe.
 2. **flip-then-create**: only the invocation that wins the conditional
    `blocked→released` flip calls createTaskCore. → I2 safe (one winner).
    New risk: crash/throw after flip, before create → `released` row, no
    task → I3 needs the #303 stranded sweep to recover (re-create for a
    `released` row with no live task).
-3. **atomic claim**: flip `blocked→releasing` (cond) as the claim; winner
-   creates + sets `released`+`task_id`; sweep recovers stuck `releasing`.
-   A 3-state version of (2).
+3. **atomic claim** (adopted, in `releaseChild`): flip `blocked→releasing`
+   (cond) as the claim; winner creates + sets `released`+`task_id`; sweep
+   recovers stuck `releasing`. A 3-state version of (2).
 
 Prove which of {2,3} gives I2 ∧ I3 (with the sweep as the I3 backstop),
 and whether (1) is salvageable at all under at-least-once + concurrent
 delivery. The integration test `concurrent predecessors (wired)` is the
-executable witness for S2.
+regression test for S1 and S2: D is released, by exactly one task.
 
 ---
 
@@ -171,11 +171,10 @@ executable witness for S2.
 - **F1 (= S1):** stale-snapshot release decision strands D under
   simultaneous predecessor completion. *Lost update.* (Fixed attempt:
   re-read fresh.)
-- **F2 (= S2):** the re-read fix then admits double task creation, because
-  `createTaskCore` idempotency is check-then-act (non-atomic) and
-  `releaseChild` is create-then-flip, so the flip (the only serialization
-  point) happens *after* the irreversible create. *Double create.*
-- **Open:** adopt flip-then-create (Option 2/3) so the conditional flip is
-  the gate, with #303's stranded sweep as the I3 backstop for a
-  crash-after-flip. Prove I2 ∧ I3 for the chosen option, then encode S1–S5
-  as tests.
+- **F2 (= S2):** under create-then-flip the re-read fix admits double task
+  creation, because `createTaskCore` idempotency is check-then-act
+  (non-atomic) and the flip (the only serialization point) happens *after*
+  the irreversible create. *Double create.* (Closed by Option 3:
+  `releaseChild` claims the row before it creates the task.)
+- **Open:** prove I2 ∧ I3 for Option 3, with #303's stranded sweep as the
+  I3 backstop for a crash after the claim, then encode S3–S5 as tests.

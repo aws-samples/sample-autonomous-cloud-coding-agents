@@ -78,13 +78,6 @@ jobs:
       # a core for the other build tasks (the ECS agent box runs four).
       JEST_MAX_WORKERS: "3"
     steps:
-      - name: Free Disk Space
-        shell: bash
-        run: |
-          sudo rm -rf \
-            /usr/local/lib/android \
-            /usr/share/dotnet \
-            /opt/hostedtoolcache || true
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -173,10 +166,10 @@ jobs:
           # The output is copied for "Summarize build failure". pipefail is what
           # keeps the pipe to tee from turning a failed build green: do not drop it.
           set -o pipefail
-          echo "::notice::Runner: $(nproc) cores, $(free -h | awk '/Mem:/{print $2}') RAM"
+          echo "::notice::Runner: $(nproc) cores, $(free -h | awk '/Mem:/{print $2}') RAM, $(df -h --output=avail / | tail -n 1 | tr -d ' ') free on / before the build"
           SECONDS=0
           mise run build 2>&1 | tee "$RUNNER_TEMP/build.log"
-          echo "::notice::Build completed in ${SECONDS}s ($(nproc) cores, mise parallel DAG)"
+          echo "::notice::Build completed in ${SECONDS}s ($(nproc) cores, mise parallel DAG), $(df -h --output=avail / | tail -n 1 | tr -d ' ') free on / after it"
       # A failed build must say which mise task failed and why, without anyone
       # reading a thousand interleaved log lines (#256, CA-06): the task name and
       # the last lines of its own output go to the job summary and an annotation.
@@ -217,13 +210,21 @@ jobs:
             done
           } >> "$GITHUB_STEP_SUMMARY"
           echo "::error title=Build failed::Failed mise task(s): $(printf '%s' "${failed:-none named by mise}" | tr '\n' ' '). The job summary shows the last lines of their output."
-      - name: Upload test reports
-        if: failure()
+      # On every run that was not cancelled, green ones included: the JUnit files
+      # and the lcov files are the record of what a run tested. A record only:
+      # a failed upload does not fail the job (continue-on-error), and a re-run
+      # replaces the artifact of the earlier attempt (overwrite).
+      - name: Upload test and coverage reports
+        if: ${{ !cancelled() }}
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-reports-${{ matrix.compute_type }}
-          path: "*/test-reports"
+          path: |
+            */test-reports
+            */coverage/lcov.info
           if-no-files-found: ignore
+          overwrite: true
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         continue-on-error: true

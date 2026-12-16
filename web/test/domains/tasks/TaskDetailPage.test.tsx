@@ -148,7 +148,8 @@ describe('TaskDetailPage', () => {
   it('shows a failed run that opened no pull request as a failure, with Try again', async () => {
     renderRoute(`/tasks/${MOCK_IDS.noChanges}`);
     expect(await screen.findByRole('link', { name: 'Try again' })).toBeInTheDocument();
-    expect(screen.queryByText('Finished with no changes')).not.toBeInTheDocument();
+    const banner = screen.getByText('The agent finished, but none of its changes were committed to the branch and no pull request was opened.').closest('[role="group"]');
+    expect(banner).toHaveTextContent(/^Stopped with an error/);
   });
 
   it('says so when it has gone quiet, and offers a message or cancel', async () => {

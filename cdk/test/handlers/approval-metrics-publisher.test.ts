@@ -371,6 +371,32 @@ describe('approval-metrics-publisher handler', () => {
     expect(names).toContain('MetricsPublisherHeartbeat');
   });
 
+  test('poison pill without a sequence number: nothing is reported for retry, sibling record still emitted', async () => {
+    const poison = streamRecord({ milestone: 'approval_requested', eventID: 'poison-1' });
+    delete poison.dynamodb!.SequenceNumber;
+    Object.defineProperty(poison.dynamodb!.NewImage!.metadata!, 'M', {
+      get() {
+        throw new Error('simulated parse poison');
+      },
+    });
+
+    const capture = captureEmfLines();
+    try {
+      const result = await handler(streamEvent([
+        poison,
+        streamRecord({ milestone: 'approval_requested', eventID: 'good-1', sequenceNumber: '4902' }),
+      ]));
+      // Lambda fails the whole batch on an entry whose itemIdentifier is null,
+      // and the retry would write the sibling's metric line a second time.
+      expect(result.batchItemFailures).toEqual([]);
+    } finally {
+      capture.restore();
+    }
+
+    const names = capture.lines.map(metricOf).filter((m) => m !== null).map((m) => m!.name);
+    expect(names.filter((n) => n === 'ApprovalRequestCount')).toHaveLength(1);
+  });
+
   test('returns empty batchItemFailures on happy-path batch', async () => {
     const capture = captureEmfLines();
     try {

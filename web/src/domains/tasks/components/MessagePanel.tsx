@@ -55,6 +55,13 @@ function seenTails(events: readonly TaskEvent[]): string {
     .join(' ');
 }
 
+/** Forgets the messages of every task; the console calls it once nobody is signed in. */
+export function forgetSentMessages(): void {
+  for (const key of Object.keys(sessionStorage)) {
+    if (key.startsWith(storageKey(''))) sessionStorage.removeItem(key);
+  }
+}
+
 export interface MessagePanelProps {
   readonly taskId: string;
   readonly events: readonly TaskEvent[];

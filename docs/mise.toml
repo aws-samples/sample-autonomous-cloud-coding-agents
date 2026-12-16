@@ -14,9 +14,19 @@ run = "node scripts/sync-starlight.mjs"
 [tasks.test]
 # The files are named, not globbed: a glob that matches nothing would pass.
 # One command per file: `node --test` reports a missing file only when it finds no file at
-# all, so with both names in one command a renamed or deleted test file would go unnoticed.
-description = "Tests for the mirror generator and for the Markdown structure lint (scripts/*.test.mjs)"
-run = ["node --test scripts/sync-starlight.test.mjs", "node --test scripts/markdown-lint.test.mjs"]
+# all, so with the names in one command a renamed or deleted test file would go unnoticed.
+# --experimental-test-coverage, on the two tests that import a script: prints the share of the
+# script's lines that the tests ran and the lines they did not. No floor is set.
+# `wait_for`, not `depends`: the site configuration test lists the generated pages, so in a
+# build this task starts after `sync` has written them. Run on its own, it does not sync first.
+description = "Tests for the mirror generator, the Markdown structure lint, the ADR index and the site configuration (scripts/*.test.mjs)"
+wait_for = [":sync"]
+run = [
+  "node --test --experimental-test-coverage scripts/sync-starlight.test.mjs",
+  "node --test --experimental-test-coverage scripts/markdown-lint.test.mjs",
+  "node --test scripts/adr-index.test.mjs",
+  "node --test scripts/site-config.test.mjs",
+]
 
 [tasks.build]
 # astro check (type errors in .astro components and config) runs first, in this task, so
