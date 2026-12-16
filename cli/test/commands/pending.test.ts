@@ -74,6 +74,33 @@ describe('pending command', () => {
     expect(out).toContain('high');
   });
 
+  test('says that a preview is shortened when the request holds only the start of the tool input, and only then', async () => {
+    const request = {
+      task_id: 'T1',
+      tool_name: 'Bash',
+      severity: 'high',
+      reason: 'force_push_any',
+      created_at: '2026-05-07T00:00:00Z',
+      timeout_s: 300,
+      expires_at: '2026-05-07T00:05:00Z',
+    };
+    // What the agent stores for a long input: 256 characters, the last three its marker.
+    const start = `{"command": "${'x'.repeat(240)}...`;
+    mockListPending.mockResolvedValue({
+      pending: [
+        { ...request, request_id: 'R1', tool_input_preview: start },
+        { ...request, request_id: 'R2', tool_input_preview: '{"command": "echo wait..."}' },
+      ],
+    });
+
+    await makePendingCommand().parseAsync(['node', 'test']);
+
+    const lines = consoleSpy.mock.calls.map((c) => c[0]).join('\n').split('\n');
+    const notes = lines.filter((line) => line.startsWith('  shortened:'));
+    expect(notes).toHaveLength(1);
+    expect(lines[lines.indexOf(`  preview:    ${start}`) + 1]).toBe(notes[0]);
+  });
+
   test('outputs JSON when --output json', async () => {
     const payload = { pending: [] };
     mockListPending.mockResolvedValue(payload);

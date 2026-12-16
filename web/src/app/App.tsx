@@ -21,6 +21,7 @@ import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/reac
 import { useEffect, useMemo, useState } from 'react';
 import { createBrowserRouter, RouterProvider } from 'react-router';
 import { ApiError, createApiClient } from '../core/api/client';
+import { forgetSentMessages } from '../domains/tasks/components/MessagePanel';
 import { routes } from '../routes';
 import type { RuntimeConfig } from './config/runtime-config';
 import { SignInPage } from './pages/SignInPage';
@@ -59,6 +60,12 @@ function SessionGate({ config }: { config: RuntimeConfig }) {
   useEffect(() => {
     if (!signedIn) queryClient.clear();
   }, [signedIn, queryClient]);
+
+  // The messages the tab remembers are forgotten once nobody is signed in, not before: a reload of a signed-in tab keeps them.
+  const signedOut = state.status === 'signed-out';
+  useEffect(() => {
+    if (signedOut) forgetSentMessages();
+  }, [signedOut]);
 
   return state.status === 'signed-in' ? <SignedInApp config={config} session={state.session} /> : <SignInPage />;
 }

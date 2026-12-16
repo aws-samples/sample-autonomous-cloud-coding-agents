@@ -201,6 +201,26 @@ describe('submit command', () => {
     ).rejects.toThrow('--max-turns must be an integer between 1 and 500');
   });
 
+  const submitWithBudget = (value: string) => makeSubmitCommand().parseAsync([
+    'node', 'test', '--repo', 'owner/repo', '--task', 'Fix it', '--max-budget', value,
+  ]);
+
+  test.each(['0', '0.009', '100.01', '-1', 'abc'])('refuses --max-budget %s before anything is sent', async (value) => {
+    await expect(submitWithBudget(value)).rejects.toThrow('--max-budget must be a number between 0.01 and 100.');
+    expect(mockCreateTask).not.toHaveBeenCalled();
+  });
+
+  test.each([['0.01', 0.01], ['2.5', 2.5], ['100', 100]])('sends --max-budget %s as max_budget_usd', async (value, sent) => {
+    mockCreateTask.mockResolvedValue({ task_id: 'abc', status: 'SUBMITTED' });
+
+    await submitWithBudget(value);
+
+    expect(mockCreateTask).toHaveBeenCalledWith(
+      { repo: 'owner/repo', task_description: 'Fix it', max_budget_usd: sent, workflow_ref: 'coding/new-task-v1' },
+      undefined,
+    );
+  });
+
   test('errors when neither --issue nor --task nor --pr provided', async () => {
     const cmd = makeSubmitCommand();
     await expect(
@@ -818,6 +838,46 @@ describe('submit command', () => {
 
       await expect(submitWith('diagram.png')).rejects.toThrow(message);
       expect(mockConfirmUploads).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      [403, '<Error><Code>AccessDenied</Code></Error>'],
+      [200, '<Error><Code>KMS.DisabledException</Code></Error>'],
+    ])('reports an upload that storage answers with status %i and an error document', async (status, body) => {
+      fs.writeFileSync(path.join(dir, 'diagram.png'), Buffer.alloc(600 * 1024));
+      mockCreateTask.mockResolvedValue(pendingUploads('diagram.png'));
+      jest.mocked(global.fetch).mockResolvedValue(new Response(body, { status }));
+
+      await expect(submitWith('diagram.png')).rejects.toThrow(`Presigned upload failed for diagram.png: HTTP ${status} — ${body}`);
+      expect(mockConfirmUploads).not.toHaveBeenCalled();
+    });
+
+    /** `submit` with each argument given to `--attachment` as it is, not as a file of the working directory. */
+    const submitAttaching = (...args: string[]) => makeSubmitCommand().parseAsync([
+      'node', 'test', '--repo', 'owner/repo', '--task', 'look at these',
+      ...args.flatMap(arg => ['--attachment', arg]),
+    ]);
+
+    test.each<[string, (dir: string) => string[], string]>([
+      ['a path that leaves the working directory through ..', d => [`${d}/../outside.png`], 'Attachment path must be within the working directory: '],
+      [
+        'a path in a directory beside the working directory whose name starts with its name',
+        d => [`${d}-other/shot.png`],
+        'Attachment path must be within the working directory: ',
+      ],
+      ['an http:// URL', () => ['http://example.com/shot.png'], 'URL attachments must use HTTPS: http://example.com/shot.png'],
+      ['a file that does not exist', d => [path.join(d, 'missing.png')], 'Attachment file not found: '],
+      ['a directory', d => [fs.mkdtempSync(path.join(d, 'folder-'))], 'Attachment path is not a file: '],
+      ['an eleventh attachment', () => Array<string>(11).fill('https://example.com/shot.png'), 'Maximum 10 attachments per task.'],
+    ])('refuses %s before anything is sent', async (_what, args, message) => {
+      await expect(submitAttaching(...args(dir))).rejects.toThrow(message);
+      expect(mockCreateTask).not.toHaveBeenCalled();
+    });
+
+    test('sends ten https:// URLs, the most a task takes, as url attachments', async () => {
+      await submitAttaching(...Array<string>(10).fill('https://example.com/spec.pdf'));
+
+      expect(mockCreateTask.mock.calls[0][0].attachments).toEqual(Array(10).fill({ type: 'url', url: 'https://example.com/spec.pdf' }));
     });
   });
 

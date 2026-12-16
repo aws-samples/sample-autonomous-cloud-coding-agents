@@ -17,8 +17,7 @@
  *  SOFTWARE.
  */
 
-// The forced detach of network interfaces and the exit code after a refused deletion are left untested on purpose.
-// #72 records that the detach cannot release the interfaces AgentCore holds. Its replacement has yet to settle the exit code.
+// The detach test pins which network interfaces the script names, not that AWS releases them: #72 records that AgentCore's are not released.
 
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -38,6 +37,8 @@ interface FakeStack {
   readonly listedAs?: string;
   readonly protected?: boolean;
   readonly deleteFails?: boolean;
+  /** The network interfaces in use in its security groups. */
+  readonly interfaces?: [group: string, eni: string, attachment: string][];
 }
 
 const AWS = `#!/usr/bin/env node
@@ -66,6 +67,17 @@ switch (command) {
     console.log([stack.description ?? 'None', stack.protected ? 'True' : 'False', stack.status].join('\\t'));
     break;
   case 'cloudformation list-stack-resources':
+    console.log([...new Set((stack.interfaces ?? []).map(([group]) => group))].join('\\t'));
+    break;
+  case 'ec2 describe-network-interfaces': {
+    const group = /Name=group-id,Values=(\\S+)/.exec(args.join(' '))?.[1];
+    const interfaces = fixture.stacks.flatMap((candidate) => candidate.interfaces ?? []).filter(([sg]) => !group || sg === group);
+    if (args.includes('Name=status,Values=available')) console.log(interfaces.map(([, eni]) => eni).join('\\t'));
+    else for (const [, eni, attachment] of interfaces) console.log(eni + '\\t' + attachment);
+    break;
+  }
+  case 'ec2 detach-network-interface':
+  case 'ec2 delete-network-interface':
     break;
   case 'cloudformation delete-stack':
     if (stack.deleteFails) refuse();
@@ -89,6 +101,8 @@ function sweep(stacks: FakeStack[], args: string[] = [], failing?: string): Swee
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'abca-cleanup-stacks-test-'));
   try {
     fs.writeFileSync(path.join(root, 'aws'), AWS, { mode: 0o755 });
+    // The script sleeps 15 seconds after a detach.
+    fs.writeFileSync(path.join(root, 'sleep'), '#!/bin/sh\n', { mode: 0o755 });
     fs.writeFileSync(path.join(root, 'calls.log'), '');
     fs.writeFileSync(path.join(root, 'fixture.json'), JSON.stringify({
       failing,
@@ -231,9 +245,24 @@ describe('cleanup-ephemeral-stacks.sh', () => {
     expect(result.calls.filter((call) => !/ --region eu-west-1( |$)/.test(call))).toEqual([]);
   });
 
-  test('goes on after a deletion that CloudFormation refuses, and shows the error', () => {
+  test('force-detaches, then deletes, the network interfaces of the security groups of the stack, and no others, before the stack', () => {
+    const result = sweep([
+      { name: 'old', interfaces: [['sg-1', 'eni-1', 'eni-attach-1']] },
+      { name: 'kept', protected: true, interfaces: [['sg-2', 'eni-2', 'eni-attach-2']] },
+    ]);
+
+    expect(result.status).toBe(0);
+    expect(result.calls.filter((call) => /^\S+ (detach|delete)-/.test(call))).toEqual([
+      'ec2 detach-network-interface --region us-east-1 --attachment-id eni-attach-1 --force',
+      'ec2 delete-network-interface --region us-east-1 --network-interface-id eni-1',
+      'cloudformation delete-stack --region us-east-1 --stack-name old',
+    ]);
+  });
+
+  test('goes on after a deletion that CloudFormation refuses, shows the error and fails at the end', () => {
     const result = sweep([{ name: 'refused', deleteFails: true }, { name: 'old' }]);
 
+    expect(result.status).toBe(1);
     expect(result.deleted).toEqual(['refused', 'old']);
     expect(result.stderr).toContain('AccessDenied');
     expect(result.stdout).toMatch(/Deleted:\s+1\b/);

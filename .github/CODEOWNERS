@@ -15,7 +15,14 @@
 .mergify.yml                        @aws-samples/coding-agents-admin
 .pre-commit-config.yaml             @aws-samples/coding-agents-admin
 .semgrep                            @aws-samples/coding-agents-admin
+.semgrepignore                      @aws-samples/coding-agents-admin
+**/.semgrepignore                   @aws-samples/coding-agents-admin
 .threat-composer                    @aws-samples/coding-agents-admin
+agent/.trivyignore                  @aws-samples/coding-agents-admin
+agent/policies                      @aws-samples/coding-agents-admin
+agent/src/hooks.py                  @aws-samples/coding-agents-admin
+agent/src/policy.py                 @aws-samples/coding-agents-admin
+agent/tests/test_policy_builtin_rules.py @aws-samples/coding-agents-admin
 AGENTS.md                           @aws-samples/coding-agents-admin
 **/AGENTS.md                        @aws-samples/coding-agents-admin
 CLAUDE.md                           @aws-samples/coding-agents-admin
@@ -25,6 +32,8 @@ CONTRIBUTING.md                     @aws-samples/coding-agents-admin
 LEGAL_DISCLAIMER.md                 @aws-samples/coding-agents-admin
 LICENSE                             @aws-samples/coding-agents-admin
 mise.toml                           @aws-samples/coding-agents-admin
+osv-scanner.toml                    @aws-samples/coding-agents-admin
+**/osv-scanner.toml                 @aws-samples/coding-agents-admin
 
 ## File must end with CODEOWNERS file
 

@@ -62,6 +62,33 @@ const STATE_BEARING_TYPES = new Set([
 ]);
 /** Root-stack resource counts of the inline feature cells, reused by the footprint check. */
 const featureRootResources = new Map<string, number>();
+/**
+ * Every synthesized type that is not in STATE_BEARING_TYPES: the data-loss gate does not ask
+ * about these. A new type goes here when replacing or deleting it loses no data, installation
+ * or ownership; otherwise into STATE_BEARING_TYPES and the gate's list (cli/src/setup-diff.ts).
+ */
+const STATELESS_TYPES = new Set([
+  'AWS::ApiGateway::Account', 'AWS::ApiGateway::Authorizer', 'AWS::ApiGateway::Deployment', 'AWS::ApiGateway::Method',
+  'AWS::ApiGateway::RequestValidator', 'AWS::ApiGateway::Resource', 'AWS::ApiGateway::RestApi', 'AWS::ApiGateway::Stage',
+  'AWS::Bedrock::Guardrail', 'AWS::Bedrock::GuardrailVersion',
+  'AWS::BedrockAgentCore::Gateway', 'AWS::BedrockAgentCore::GatewayTarget', 'AWS::BedrockAgentCore::Runtime',
+  'AWS::CDK::Metadata', 'AWS::CloudFront::Distribution', 'AWS::CloudFront::OriginAccessControl',
+  'AWS::CloudWatch::Alarm', 'AWS::CloudWatch::Dashboard', 'AWS::Cognito::UserPoolClient', 'AWS::Cognito::UserPoolGroup',
+  'AWS::EC2::EIP', 'AWS::EC2::FlowLog', 'AWS::EC2::InternetGateway', 'AWS::EC2::NatGateway', 'AWS::EC2::Route',
+  'AWS::EC2::RouteTable', 'AWS::EC2::SecurityGroup', 'AWS::EC2::Subnet', 'AWS::EC2::SubnetRouteTableAssociation',
+  'AWS::EC2::VPCEndpoint', 'AWS::EC2::VPCGatewayAttachment', 'AWS::ECS::Cluster', 'AWS::ECS::TaskDefinition',
+  'AWS::Events::Rule', 'AWS::IAM::ManagedPolicy', 'AWS::IAM::Policy', 'AWS::IAM::Role',
+  'AWS::Lambda::Alias', 'AWS::Lambda::EventInvokeConfig', 'AWS::Lambda::EventSourceMapping', 'AWS::Lambda::Function',
+  'AWS::Lambda::LayerVersion', 'AWS::Lambda::MicrovmImage', 'AWS::Lambda::NetworkConnector', 'AWS::Lambda::Permission',
+  'AWS::Lambda::Version', 'AWS::Logs::Delivery', 'AWS::Logs::DeliveryDestination', 'AWS::Logs::DeliverySource',
+  'AWS::Logs::ResourcePolicy', 'AWS::Route53Resolver::FirewallDomainList', 'AWS::Route53Resolver::FirewallRuleGroup',
+  'AWS::Route53Resolver::FirewallRuleGroupAssociation', 'AWS::Route53Resolver::ResolverQueryLoggingConfig',
+  'AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation', 'AWS::S3::BucketPolicy',
+  'AWS::SNS::Subscription', 'AWS::SNS::Topic', 'AWS::SNS::TopicPolicy', 'AWS::SQS::Queue', 'AWS::SQS::QueuePolicy',
+  'AWS::SSM::Parameter', 'AWS::StepFunctions::StateMachine', 'AWS::WAFv2::WebACL', 'AWS::WAFv2::WebACLAssociation',
+  'Custom::AWS', 'Custom::AgentRegistry', 'Custom::CDKBucketDeployment', 'Custom::LinearWorkloadIdentity',
+  'Custom::S3AutoDeleteObjects', 'Custom::VpcRestrictDefaultSG',
+]);
 
 async function synthesizeInto(directory: string, profile: SynthesisProfile) {
   const app = await buildApp({
@@ -205,6 +232,13 @@ describe.each(synthesisProfiles())('$name deployment', profile => {
     for (const source of sources) expect(source.platform).toBe('linux/arm64');
   });
 
+  test('classifies every synthesized resource type', () => {
+    const types = [...new Set(census.templates.flatMap(template => Object.keys(template.types)))];
+    // In neither list, or in both.
+    expect(types.filter(type => STATE_BEARING_TYPES.has(type) === STATELESS_TYPES.has(type))).toEqual([]);
+  });
+
+  // Shown red: passed APT_REFRESH only to the image scan (seeded locally on af15a956, 2026-12-16)
   test('builds agent/Dockerfile with the build arguments of the image scan, so the scan reads what a deploy ships (#1143)', () => {
     // An argument that one of the two builds passes and the other does not gives two images:
     // the scan then passes on packages a deploy does not have, or fails on ones it does not
@@ -212,16 +246,12 @@ describe.each(synthesisProfiles())('$name deployment', profile => {
     // content: the asset passes the platform itself, and CACHE_BUST only repeats the copy of
     // the agent's sources.
     const repoRoot = path.join(__dirname, '..', '..', '..');
-    const scanBuildArguments = (file: string): string[] => {
-      const builds = readFileSync(path.join(repoRoot, file), 'utf8').split('\n')
-        .filter(line => /docker build .*-t bgagent-local:latest/.test(line));
-      expect(builds).toHaveLength(1);
-      return [...builds[0].matchAll(/--build-arg ([A-Za-z_]+)=/g)].map(match => match[1])
-        .filter(name => name !== 'TARGETPLATFORM' && name !== 'CACHE_BUST').sort();
-    };
-    const scan = scanBuildArguments(path.join('agent', 'mise.toml'));
-    // The pull-request check says its build mirrors the scan's.
-    expect(scanBuildArguments(path.join('.github', 'workflows', 'security-pr.yml'))).toEqual(scan);
+    // The pull-request job runs this same mise task (security-pr-workflow.test.ts exercises the step).
+    const builds = readFileSync(path.join(repoRoot, 'agent', 'mise.toml'), 'utf8').split('\n')
+      .filter(line => /docker build .*-t bgagent-local:latest/.test(line));
+    expect(builds).toHaveLength(1);
+    const scan = [...builds[0].matchAll(/--build-arg ([A-Za-z_]+)=/g)].map(match => match[1])
+      .filter(name => name !== 'TARGETPLATFORM' && name !== 'CACHE_BUST').sort();
     for (const source of agentImageSources()) expect(Object.keys(source.dockerBuildArgs ?? {}).sort()).toEqual(scan);
   });
 
@@ -306,6 +336,14 @@ describe.each(synthesisProfiles())('$name deployment', profile => {
       expect([key, present]).toEqual([key, profile.context[key] === true]);
     }
   });
+});
+
+test('names the same state-bearing types as the data-loss gate of bgagent setup', () => {
+  const source = readFileSync(path.resolve(__dirname, '../../../cli/src/setup-diff.ts'), 'utf8');
+  const gate = /const STATE_BEARING_TYPES.*?\n\]\);/s.exec(source)?.[0] ?? '';
+  // ponytail: every single-quoted type name in the text of the map counts as a key, also inside a comment, and a key
+  // written any other way is not read. Upgrade path: read the map's keys with the TypeScript compiler API.
+  expect([...gate.matchAll(/'(\w+::[^']+)'/g)].map(match => match[1]).sort()).toEqual([...STATE_BEARING_TYPES].sort());
 });
 
 describe('deployment-profile footprints', () => {

@@ -202,4 +202,41 @@ describe('renderSlackBlocks', () => {
     expect(text.length).toBeLessThan(400);
     expect(text).toContain('...');
   });
+
+  test('truncates the raw reason before escaping Slack entities', () => {
+    const task = { ...baseTask, error_message: '&'.repeat(301) };
+    expect(sectionText(renderSlackBlocks('task_failed', task).blocks[0]))
+      .toContain('_Reason:_ ' + '&amp;'.repeat(297) + '...');
+  });
+
+  const TYPED = 'a < b && c > d <e> & f';
+  const SENT = 'a &lt; b &amp;&amp; c &gt; d &lt;e&gt; &amp; f';
+
+  test.each([
+    ['the failure reason of a task', 'task_failed', { error_message: TYPED }, undefined],
+    ['the failure reason of an event', 'task_failed', {}, { error: TYPED }],
+    ['a prior status', 'task_stranded', {}, { prior_status: TYPED }],
+    ['an agent error type and preview', 'agent_error', {}, { error_type: TYPED, message_preview: TYPED }],
+  ])('sends %s with &, < and > as entities', (_what, eventType, task, metadata) => {
+    const text = sectionText(renderSlackBlocks(eventType, { ...baseTask, ...task }, metadata).blocks[0]);
+    expect(text).toContain(SENT);
+    expect(text).not.toMatch(/[<>]|&(?!amp;|lt;|gt;)/);
+  });
+
+  test('sends a task description as Slack delivered it, without escaping its entities again', () => {
+    const task = { ...baseTask, task_description: 'a &lt; b &amp; c' };
+    expect(sectionText(renderSlackBlocks('task_created', task).blocks[0])).toContain('\na &lt; b &amp; c\n');
+  });
+
+  test('renders a failure reason that an event gives as a number', () => {
+    expect(sectionText(renderSlackBlocks('task_failed', baseTask, { error: 42 }).blocks[0])).toContain('_Reason:_ 42');
+  });
+
+  test.each([
+    'task_created', 'session_started', 'task_completed', 'task_failed', 'task_cancelled',
+    'task_timed_out', 'task_stranded', 'agent_error', 'another_event',
+  ])('sends the text of %s verbatim', (eventType) => {
+    expect(renderSlackBlocks(eventType, baseTask).blocks[0])
+      .toMatchObject({ type: 'section', text: { type: 'mrkdwn', verbatim: true } });
+  });
 });

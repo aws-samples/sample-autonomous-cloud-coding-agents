@@ -28,6 +28,19 @@ const NO_DISABLED_TESTS = [
   selector,
   message: 'A skipped, focused, todo or expected-to-fail test must not be committed: make the test pass or delete it.',
 }));
+// What jest/expect-expect does in cdk and cli: the function of a test calls expect(), a
+// member of expect (expect.soft, expect.assertions), a helper whose name starts with
+// "expect", or fc.assert() of a property test.
+// ponytail: presence only, read from the text of the test function, so a helper that
+// asserts under another name is reported: rename it to start with "expect". Upgrade
+// path: the expect-expect rule of the Vitest ESLint plugin.
+const TEST_CALL = '/^(it|test)$/';
+const NO_TEST_WITHOUT_EXPECT = {
+  selector: `CallExpression:matches([callee.name=${TEST_CALL}], :has(> .callee:has(Identifier.object[name=${TEST_CALL}])))`
+    + ' > :matches(ArrowFunctionExpression, FunctionExpression).arguments'
+    + ":not(:has(CallExpression:matches([callee.name=/^expect/], [callee.object.name='expect'], [callee.object.name='fc'][callee.property.name='assert'])))",
+  message: 'A test must assert: call expect(), or a helper whose name starts with "expect", inside the test function.',
+};
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -106,6 +119,9 @@ export default defineConfig(
       '@typescript-eslint/no-implied-eval': 'error',
       '@typescript-eslint/no-unsafe-unary-minus': 'error',
       '@typescript-eslint/restrict-plus-operands': 'error',
+      // A switch over a union names every member or has a default, so that a member
+      // added later is not passed over in silence.
+      '@typescript-eslint/switch-exhaustiveness-check': ['error', { considerDefaultExhaustiveForUnions: true }],
     },
   },
   {
@@ -126,7 +142,7 @@ export default defineConfig(
   {
     files: ['test/**/*.{ts,tsx,mts,cts}'],
     rules: {
-      'no-restricted-syntax': ['error', ...NO_DISABLED_TESTS],
+      'no-restricted-syntax': ['error', ...NO_DISABLED_TESTS, NO_TEST_WITHOUT_EXPECT],
     },
   },
 );

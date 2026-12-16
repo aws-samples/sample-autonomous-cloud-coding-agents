@@ -1,0 +1,6 @@
+# Read by ripgrep and the tools built on it (editor search, coding agents). Git does not read it.
+# Keeps the generated pages out of search results; their sources are docs/guides, docs/design,
+# docs/decisions and CONTRIBUTING.md. The hand-written home page, index.md, stays searchable.
+# Lives here and not at the repository root: started in docs/ (`rg <text> docs`), ripgrep before
+# 15.0 does not apply a rule for a nested path that a parent directory's ignore file holds.
+/src/content/docs/*/

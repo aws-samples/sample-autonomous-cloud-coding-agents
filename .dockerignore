@@ -78,6 +78,8 @@ coverage/
 **/.jest-cache/
 .ruff_cache/
 **/.ruff_cache/
+.hypothesis/
+**/.hypothesis/
 test-reports/
 **/test-reports/
 *.tsbuildinfo

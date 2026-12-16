@@ -135,7 +135,7 @@ function row(text: string, label: string): string[] {
 }
 
 describe('formatScoreboard', () => {
-  test('prints the numbers under the four headings of the page, then the outcomes', () => {
+  test('prints the numbers under the four headings of the page, then the outcomes (SB-01 to SB-18)', () => {
     expect(formatScoreboard(BOARD)).toBe(`
 Scoreboard of your tasks, 2026-10-20T12:00:00.000Z to 2026-11-19T12:00:00.000Z
 
@@ -326,7 +326,7 @@ describe('the numbers of the console page', () => {
     };
   }
 
-  test('are the numbers of the command, with the lines above and under them, for any response', () => {
+  test('are the numbers of the command, with the lines above and under them, for any response (SB-01 to SB-18)', () => {
     expect(Object.keys(page)).toEqual(expect.arrayContaining(['SECTIONS', 'contextLine', 'nothingFinished', 'previousLine', 'outcomeRows']));
 
     const random = generator(20261120);
@@ -356,7 +356,7 @@ describe('a caller with nothing finished', () => {
       .toEqual(['', 'No tasks finished in the last 30 days. The scoreboard fills in as your tasks finish.']);
   });
 
-  test('sees the pull requests that wait from the period before, and under every other number why there is none', () => {
+  test('sees the pull requests that wait from the period before, and under every other number why there is none (SB-01, SB-03, SB-05 to SB-13, SB-15 to SB-18)', () => {
     const text = formatScoreboard({ ...BOARD, current: EMPTY, previous: EMPTY, open_over_7d: { count: 2, task_ids: ['01M4C', '01M4D'] } });
 
     expect(text.split('\n')[2]).toBe('0 tasks finished in the last 30 days: 0 asked for a new pull request, 0 delivered a verified one.');
@@ -432,7 +432,7 @@ describe('a response that covers part of the range', () => {
       .toBe('No tasks finished since 2026-11-05T08:00:00.000Z. The scoreboard fills in as your tasks finish.');
   });
 
-  test('has no number of the period before, and says why the waiting pull requests are not counted', () => {
+  test('has no number of the period before, and says why the waiting pull requests are not counted (SB-06)', () => {
     const text = formatScoreboard(board(since, cut));
 
     expect(text).not.toContain('days before');
@@ -440,7 +440,7 @@ describe('a response that covers part of the range', () => {
   });
 });
 
-describe('Tasks finished', () => {
+describe('Tasks finished (SB-18)', () => {
   test('lines the shares up under one another', () => {
     const finished = { verified_pr: 1500, unverified_pr: 0, no_new_pr: 0, failed: 500, cancelled: 0, timed_out: 0 };
     const text = formatScoreboard(board({ finished: 2000, outcomes: finished })).split('\n');

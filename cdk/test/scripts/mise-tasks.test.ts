@@ -313,3 +313,136 @@ process.exit(${shellcheckStatus});
     expect(fs.readFileSync(path.resolve(__dirname, '../../../mise.toml'), 'utf-8')).toMatch(/^shellcheck = "\d+\.\d+\.\d+"$/m);
   });
 });
+
+describe('the task lists of build, drift-prevention and the masking scans', () => {
+  const entries = (name: string) => task(name).map((line) => line.trim().replace(/,$/, ''));
+
+  // A row per entry, not the whole list: taking a check out of the build fails here, adding one does not.
+  test.each([
+    'sync:abca-commands', 'check:hygiene', 'check:scripts', 'check:shell', 'check:constants-sync', 'check:types-sync',
+    'check:coverage-thresholds-sync', 'check:mise-version-sync', 'check:transitive-pin-sync', 'check:requirements', 'check:deadcode',
+    '//docs:link-check',
+  ])('drift-prevention runs %s', (name) => {
+    expect(entries('drift-prevention')).toContain(`{ task = "${name}" }`);
+  });
+
+  test.each([
+    '//agent:quality', '//cdk:build', '//cli:build', '//web:build', '//docs:build', ':test:jira-forge-app', ':drift-prevention',
+  ])('build depends on %s', (name) => {
+    expect(entries('build')).toContain(`"${name}"`);
+  });
+
+  // First, so that a weakened rule or a broken fixture fails before anything is scanned.
+  test.each(['security:sast:masking', 'security:sast:masking:range'])('%s tests the rules against their fixtures first', (name) => {
+    const lines = entries(name);
+
+    expect(lines[lines.indexOf('run = [') + 1]).toBe('"semgrep test .semgrep/"');
+  });
+});
+
+describe('the file counts that the tasks of cdk, cli, web and agent take from git', () => {
+  const ROOT = path.resolve(__dirname, '../../..');
+  // The label of each count, its package and its command, from the package files.
+  // ponytail: a command is found by its text, a string that starts with `git` and ends with the helper's call. A count that asks
+  // git in another form is not seen: read the `run` lists with a TOML parser when one is written.
+  const COUNTS = ['cdk', 'cli', 'web', 'agent'].flatMap((pkg) =>
+    [...fs.readFileSync(path.join(ROOT, pkg, 'mise.toml'), 'utf-8').matchAll(/"(git [^"\n]*\/gate-scope\.sh '([^'\n]*)')"/g)]
+      .map((match): [string, string, string] => [match[2], pkg, match[1]]));
+  // A checkout laid out like this one, with files for every listing.
+  const FILES = [
+    'cdk/src/a.ts', 'cdk/test/a.ts', 'cdk/scripts/a.ts', 'cli/src/a.ts', 'cli/test/a.ts', 'web/src/a.tsx', 'web/test/a.ts',
+    'agent/src/a.py', 'agent/tests/a.py', 'agent/.vulture_allowlist.py', 'scripts/a.py', 'scripts/a.ts',
+  ];
+
+  // git exports GIT_DIR to a hook in a linked worktree and, with it set, takes the directory it is run in for the top of the
+  // checkout. A listing asked from the package directory then names other files or none, and with none the commit hook fails.
+  test.each(COUNTS)('%s: the same count when git is given its directory in GIT_DIR', (_label, pkg, command) => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'abca-scope-counts-'));
+    try {
+      for (const file of FILES) {
+        fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+        fs.writeFileSync(path.join(repo, file), '');
+      }
+      fs.copyFileSync(path.join(ROOT, 'scripts/gate-scope.sh'), path.join(repo, 'scripts/gate-scope.sh'));
+      // No inherited GIT_* variable: under a git hook they point at the real repository.
+      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+      for (const args of [['init', '-q'], ['add', '--all']]) {
+        expect(spawnSync('git', args, { cwd: repo, env }).status).toBe(0);
+      }
+      const run = (extra: NodeJS.ProcessEnv = {}) =>
+        spawnSync('sh', ['-c', command], { cwd: path.join(repo, pkg), encoding: 'utf-8', env: { ...env, ...extra } });
+      const plain = run();
+
+      expect(plain.stdout).toMatch(/^gate scope: .*: [1-9]\d*\n$/);
+      expect(run({ GIT_DIR: path.join(repo, '.git') }).stdout).toBe(plain.stdout);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('the commands that tasks of the root, cdk, cli, web, agent and docs run', () => {
+  const ROOT = path.resolve(__dirname, '../../..');
+
+  // The lines of one task table of a task file, without its description and its comment lines, indented ones included.
+  // ponytail: the table is read as text and each line is taken for one command: two commands on one line count as one,
+  // a command on two lines as two. Parse the `run` values instead when cdk gets a TOML parser.
+  const table = (file: string, name: string): string[] => {
+    const lines = fs.readFileSync(path.join(ROOT, file), 'utf-8').split('\n');
+    const start = lines.findIndex((line) => line === `[tasks.${name}]` || line === `[tasks."${name}"]`);
+    if (start < 0) {
+      throw new Error(`${file} has no task ${name}`);
+    }
+    const end = lines.findIndex((line, index) => index > start && line.startsWith('['));
+    return lines.slice(start + 1, end < 0 ? undefined : end).filter((line) => !/^\s*#|^description\s*=/.test(line));
+  };
+
+  // A row per command, not the whole list of a task: taking the command out fails here, adding one does not.
+  test('install checks the lockfile of the Jira Forge app with a dry run of npm ci', () => {
+    expect(table('mise.toml', 'install')).toContainEqual(
+      expect.stringContaining('npm ci --dry-run --ignore-scripts --no-audit --no-fund --prefix integrations/jira-forge-app'),
+    );
+  });
+
+  test('//web:bundle runs scripts/check-web-dist.ts after the vite build', () => {
+    expect(table('web/mise.toml', 'bundle').join('\n')).toMatch(/yarn vite build.*\.\.\/scripts\/check-web-dist\.ts/s);
+  });
+
+  // lint:fix runs ruff twice: to fix, then to count the files it examined.
+  test.each([['lint', 'ruff check'], ['lint:fix', 'ruff check'], ['typecheck', 'ty check']])('//agent:%s runs %s over . and ../scripts', (name, tool) => {
+    const commands = table('agent/mise.toml', name).filter((line) => line.includes(tool));
+
+    expect(commands).not.toEqual([]);
+    expect(commands.filter((line) => !line.includes(' . ../scripts'))).toEqual([]);
+  });
+
+  // One command per file, as docs/mise.toml explains. The files are read from the directory, so a test file that no
+  // command names fails too.
+  const DOCS_TESTS = fs.readdirSync(path.join(ROOT, 'docs/scripts')).filter((file) => file.endsWith('.test.mjs'));
+  test.each(DOCS_TESTS)('//docs:test runs scripts/%s in a command of its own', (file) => {
+    const named = table('docs/mise.toml', 'test').filter((line) => line.includes('node --test')).map((line) => line.match(/[^\s"]+\.test\.mjs/g));
+
+    expect(named).toContainEqual([`scripts/${file}`]);
+  });
+
+  // --quiet, or -q for short, would keep the summary of the scan, with the number of files scanned, out of the log.
+  test.each(['security:sast:masking', 'security:sast:masking:range'])('%s runs semgrep scan without --quiet', (name) => {
+    const scans = table('mise.toml', name).filter((line) => line.includes('semgrep scan '));
+
+    expect(scans).not.toEqual([]);
+    expect(scans.filter((line) => /\s(--quiet|-q)/.test(line))).toEqual([]);
+  });
+
+  // A line comes from scripts/gate-scope.sh, from an echo of the same form or from the knip reporter. synth:quiet prints
+  // three, from the cdk-nag reports.
+  test.each<[string, string, number?]>([
+    ['check:scripts', 'mise.toml'], ['check:deadcode', 'mise.toml'], ['check:shell', 'mise.toml'], ['check:hygiene', 'mise.toml'],
+    ['eslint', 'cdk/mise.toml'], ['typecheck', 'cdk/mise.toml'], ['synth:quiet', 'cdk/mise.toml', 3],
+    ['eslint', 'cli/mise.toml'], ['typecheck', 'cli/mise.toml'], ['eslint', 'web/mise.toml'], ['typecheck', 'web/mise.toml'],
+    ['lint:fix', 'agent/mise.toml'], ['typecheck', 'agent/mise.toml'], ['lint:deadcode', 'agent/mise.toml'],
+  ])('%s of %s prints its `gate scope:` lines', (name, file, count = 1) => {
+    const printing = table(file, name).filter((line) => /gate-scope\.sh|gate scope: |knip-scope-reporter\.ts/.test(line));
+
+    expect(printing.length).toBeGreaterThanOrEqual(count);
+  });
+});

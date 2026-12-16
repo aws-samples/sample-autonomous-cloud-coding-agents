@@ -103,18 +103,24 @@ const fakeSend = jest.fn(async (cmd: { _type: string; input: Record<string, unkn
   if (_type === 'Update') {
     const item = t.get(keyOf(input.Key as Stored));
     const vals = input.ExpressionAttributeValues as Stored;
-    // Evaluate the two ConditionExpressions our code uses.
+    // The conditions this fake evaluates; an update under any other one passes.
     const cond = input.ConditionExpression as string | undefined;
     if (cond && item) {
       if (cond.includes('child_status IN')) {
-        const ok = item.child_status === vals[':blocked'] || item.child_status === vals[':ready'];
+        const ok = (cond.match(/:\w+/g) ?? []).some((name) => item.child_status === vals[name]);
         if (!ok) { const e = new Error('c'); e.name = 'ConditionalCheckFailedException'; throw e; }
       } else if (cond.includes('child_status <> :s')) {
         if (item.child_status === vals[':s']) { const e = new Error('c'); e.name = 'ConditionalCheckFailedException'; throw e; }
+      } else if (cond.includes('child_status = :releasing')) {
+        if (item.child_status !== vals[':releasing']) { const e = new Error('c'); e.name = 'ConditionalCheckFailedException'; throw e; }
       }
     }
     const next: Stored = { ...(item ?? input.Key as Stored) };
     // Minimal SET parser for the expressions our code issues.
+    // The claim of a release: blocked|ready → releasing.
+    // ponytail: the claim's rollback (→ ready) and terminal failure (→ failed)
+    // are not applied: no test here makes a create fail. Add them with the first test that does.
+    if (String(input.UpdateExpression).includes('child_status = :releasing')) next.child_status = vals[':releasing'];
     if (vals[':released'] !== undefined) {
       next.child_status = vals[':released'];
       next.child_task_id = vals[':tid'];
@@ -409,17 +415,11 @@ describe('orchestration integration — real createTaskCore', () => {
     expect(bRows?.child_task_id).toBeUndefined();
   });
 
-  // KNOWN FAILURE — executable witness for double task creation under
-  // concurrent predecessor completion. See
-  // docs/research/orchestration-reconciler-correctness.md §4 schedule S2.
-  // The reconciler's release is create-then-flip, so the conditional row
-  // flip (the only serialization point) happens AFTER the irreversible
-  // createTaskCore → two predecessors racing D each create a task. The fix
-  // is flip-then-create, with the stranded-task sweep as the backstop for a
-  // crash between flip and create; un-skip when that lands. Kept as
-  // `test.failing` so the suite stays green AND CI flags us the day the bug
-  // is fixed.
-  test.failing('concurrent predecessors (wired): two terminal events racing the same dependent release it once', async () => {
+  // The release claims the row (blocked|ready → releasing) before it creates
+  // the task. Both invocations find D releasable and meet at that claim; the
+  // one that loses it creates no task. Schedules S1 and S2 of
+  // docs/research/orchestration-reconciler-correctness.md §4.
+  test('concurrent predecessors (wired): two terminal events racing the same dependent release it once', async () => {
     // D depends on B and C; both succeed "simultaneously" — fire both
     // reconciler events without awaiting between them, then assert D
     // released exactly once (one task).

@@ -140,10 +140,13 @@ ids for on-demand invocation, and the IAM grant is scoped to one geography's pro
 Granting a **new** model is a deploy-time change, not a construct edit: the list is overridable via CDK context, either on the command line or in `cdk.json`. Both forms behave identically — the resolver JSON-parses the string `-c` delivers.
 
 ```bash
-cdk deploy -c bedrockModels='["anthropic.claude-opus-5-5","anthropic.claude-haiku-5-5","anthropic.claude-sonnet-4-6"]'
+bgagent setup --region <region> --stack-name <stack> --features <DeploymentFeatures output> --yes \
+  -c bedrockModels='["anthropic.claude-opus-5-5","anthropic.claude-haiku-5-5","anthropic.claude-sonnet-4-6"]'
 ```
 
-The override **REPLACES** the default list rather than adding to it, so it must include the two models the stack injects as `ANTHROPIC_MODEL` and `ANTHROPIC_DEFAULT_HAIKU_MODEL` — Opus 5.5 and Haiku 5.5. Omitting either fails at synth, naming the missing model, because every substrate is told to invoke them regardless of this list. (`--context-file` does not work for this: it is accepted and silently ignored.)
+Setup passes `-c` on to the CDK diff and deploy and does not store it: give it at every deploy, or keep the list in `cdk.json` (below).
+
+The override **REPLACES** the default list rather than adding to it, so it must include the two models the stack injects as `ANTHROPIC_MODEL` and `ANTHROPIC_DEFAULT_HAIKU_MODEL` — Opus 5.5 and Haiku 5.5. Omitting either fails at synth, naming the missing model, because every substrate is told to invoke them regardless of this list. (`--context-file` does not work for this: setup rejects it, and the CDK CLI ignores it.)
 
 For a persistent setting, put the same array in the `context` block of `cdk.json`:
 

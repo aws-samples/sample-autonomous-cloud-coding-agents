@@ -211,6 +211,20 @@ describe.each([
       expect(grants).toContain('bgagent-jira-oauth-*');
     }
   });
+
+  test('grants no deployed compute role access to the per-user concurrency table', () => {
+    const table = Object.keys(template.findResources('AWS::DynamoDB::Table'))
+      .find(id => id.startsWith('UserConcurrencyTable'))!;
+    const granted = Object.entries({
+      ...template.findResources('AWS::IAM::Policy'),
+      ...template.findResources('AWS::IAM::ManagedPolicy'),
+    }).filter(([, policy]) => JSON.stringify(policy.Properties.PolicyDocument).includes(table))
+      .map(([id]) => id);
+    // The orchestrator keeps the counter, so the search does find the table's grants.
+    expect(granted).toContainEqual(expect.stringMatching(/^TaskOrchestrator/));
+    expect(granted.filter(id => /^(RuntimeExecutionRole|EcsAgentClusterTaskRole|LambdaMicrovmComputeExecutionRole)/.test(id)))
+      .toEqual([]);
+  });
 });
 
 describe('MicroVM layout context', () => {
