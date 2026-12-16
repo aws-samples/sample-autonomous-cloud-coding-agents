@@ -4,6 +4,7 @@ title: "ADR-006: Feature flags for concurrent development"
 
 **Status:** proposed
 **Date:** 2026-05-19
+**Enforced by:** review only
 
 ## Context
 

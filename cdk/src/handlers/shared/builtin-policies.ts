@@ -85,6 +85,12 @@ when { context.read_only == true };
 @rule_id("rm_slash")
 forbid (principal, action == Agent::Action::"execute_bash", resource)
 when { context.command like "*rm -rf /*"
+    || context.command like "*rm -Rf /*"
+    || context.command like "*rm -fR /*"
+    || context.command like "*rm -r -f /*"
+    || context.command like "*rm -f -r /*"
+    || context.command like "*rm --recursive --force /*"
+    || context.command like "*rm --force --recursive /*"
     || context.command like "*rm -fr /*" };
 
 // Reject writes into \`.git/\` at the repo root (breaks local git state).
@@ -106,7 +112,10 @@ when { context.file_path like "*/.git/*" };
 @tier("hard")
 @rule_id("drop_table")
 forbid (principal, action == Agent::Action::"execute_bash", resource)
-when { context.command like "*DROP TABLE*" };
+when { context.command like "*DROP TABLE*"
+    || (context.command like "*drop table*"
+        && !(context has literal_message && context.literal_message)) }
+unless { context has literal_search && context.literal_search };
 `;
 
 export const BUILTIN_SOFT_DENY_POLICIES = `// Base catch-all permit. Without it, cedarpy's default-deny would turn
@@ -146,15 +155,22 @@ permit (principal, action, resource);
 // after \`git push\`, \`-f\` is matched whatever follows it, as in
 // \`git push -f;echo ok\` or \`git push -fu origin feature\`: git push has no
 // other option that begins with \`-f\`.
+// A refspec that begins with + forces the push as well. It is matched
+// after origin, with or without options before the remote, as in
+// git push origin +feature or git push -u origin +HEAD:feature.
+// push_to_protected_branch below repeats this list of patterns.
 @tier("soft")
 @rule_id("force_push_any")
 @approval_timeout_s("300")
 @severity("medium")
 @category("destructive")
 forbid (principal, action == Agent::Action::"execute_bash", resource)
-when { context.command like "*git push --force*"
+when { context has force_push_destination
+    || context.command like "*git push --force*"
     || context.command like "*git push -f*"
     || context.command like "*git push * --force*"
+    || context.command like "*git push origin +*"
+    || context.command like "*git push * origin +*"
     || context.command like "*git push * -f"
     || context.command like "*git push * -f\\n*"
     || context.command like "*git push * -f;*"
@@ -176,22 +192,62 @@ when { context.command like "*git push --force*"
 @severity("high")
 @category("destructive")
 forbid (principal, action == Agent::Action::"execute_bash", resource)
-when { context.command like "*git push --force origin main*"
+when { if context has force_push_destination
+    then ["main", "prod", "production"].contains(context.force_push_destination)
+        || context.force_push_destination like "prod-*"
+    else context.command like "*git push --force origin main*"
     || context.command like "*git push --force origin prod*"
     || context.command like "*git push -f origin main*"
     || context.command like "*git push -f origin prod*" };
 
 // Non-force pushes to protected branches — catches the case where an
 // agent bypasses PR workflow by pushing directly.
+// Compare the whole destination of a single literal push. For other command lines,
+// use the conservative text patterns below.
+// Also matched with options before the remote (git push -u origin main)
+// and with the branch as a refspec target (git push origin HEAD:main).
+// These two forms look for the remote and branch, or for the colon and
+// branch, anywhere after git push: a later command of the same line
+// (&& git pull origin main) asks for approval too. Neither form applies
+// to a command that force_push_any matches: the group under ! repeats
+// the patterns of that rule, and the two lists have to stay the same.
 @tier("soft")
 @rule_id("push_to_protected_branch")
 @approval_timeout_s("300")
 @severity("medium")
 @category("destructive")
 forbid (principal, action == Agent::Action::"execute_bash", resource)
-when { context.command like "*git push origin main*"
+when { if context has push_destination
+    then ["main", "master", "prod", "production"].contains(context.push_destination)
+        || context.push_destination like "prod-*"
+        || context.push_destination like "release/*"
+    else context.command like "*git push origin main*"
     || context.command like "*git push origin master*"
     || context.command like "*git push origin prod*"
+    || ((context.command like "*git push * origin main*"
+         || context.command like "*git push *:main*"
+         || context.command like "*git push * origin master*"
+         || context.command like "*git push *:master*"
+         || context.command like "*git push * origin prod*"
+         || context.command like "*git push *:prod*"
+         || context.command like "*git push * origin release/*"
+         || context.command like "*git push *:release/*")
+        && !(context.command like "*git push --force*"
+             || context.command like "*git push -f*"
+             || context.command like "*git push * --force*"
+             || context.command like "*git push origin +*"
+             || context.command like "*git push * origin +*"
+             || context.command like "*git push * -f"
+             || context.command like "*git push * -f\\n*"
+             || context.command like "*git push * -f;*"
+             || context.command like "*git push * -f ;*"
+             || context.command like "*git push * -f&*"
+             || context.command like "*git push * -f &*"
+             || context.command like "*git push * -f|*"
+             || context.command like "*git push * -f |*"
+             || context.command like "*git push * -f>*"
+             || context.command like "*git push * -f >*"
+             || context.command like "*git push * -f 2>*"))
     || context.command like "*git push origin release/*" };
 
 // Writes to \`.env\` files typically contain secrets. 600s window, high severity.

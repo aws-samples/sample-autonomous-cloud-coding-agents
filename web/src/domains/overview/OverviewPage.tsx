@@ -150,6 +150,8 @@ export function OverviewPage() {
   }, [tasks, pendingQuery.data]);
   const attention = useMemo(() => tasks.filter((t) => attentionReason(t) !== null), [tasks]);
   const truncated = tasksQuery.data?.pages[0]?.pagination.has_more ?? false;
+  // The query behind a counter: the pending approvals for "Approval requests", the task list for the others.
+  const queryOf = (counter: Counter) => (counter.href === '/approvals' ? pendingQuery : tasksQuery);
 
   return (
     <ContentLayout
@@ -182,13 +184,13 @@ export function OverviewPage() {
                     <Link
                       variant="awsui-value-large"
                       href={counter.href}
-                      ariaLabel={`${counter.label}: ${tasksQuery.isPending ? 'loading' : counts[i]}`}
+                      ariaLabel={`${counter.label}: ${queryOf(counter).isPending ? 'loading' : queryOf(counter).data ? counts[i] : 'not loaded'}`}
                       onFollow={(event) => {
                         event.preventDefault();
                         void navigate(counter.href);
                       }}
                     >
-                      {tasksQuery.isPending ? '-' : counts[i]}
+                      {queryOf(counter).data ? counts[i] : '-'}
                     </Link>
                   </>
                 )}
@@ -224,7 +226,7 @@ export function OverviewPage() {
             { id: 'repo', header: 'Repository', cell: (t) => (t.repo ? <RouterLink href={repoHref(t.repo)}>{t.repo}</RouterLink> : '-') },
             { id: 'updated', header: 'Updated', cell: (t) => formatRelativeTime(t.updated_at) },
           ]}
-          empty={<Box textAlign="center" color="inherit">Nothing needs you right now.</Box>}
+          empty={<Box textAlign="center" color="inherit">{tasksQuery.data ? 'Nothing needs you right now.' : 'Not loaded.'}</Box>}
         />
       </SpaceBetween>
     </ContentLayout>

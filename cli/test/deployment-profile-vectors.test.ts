@@ -87,3 +87,8 @@ describe('deployment-profile vectors: the profile file of a stack', () => {
     expect(deploymentProfileCandidates(stackName)).toEqual(expected);
   });
 });
+
+// ponytail: floors, not exact counts. Raise one when its file gains cases: until then a new case can be lost unnoticed.
+test.each([['parse.json', 27], ['context.json', 13], ['profile-files.json', 14]])('deployment-profile vectors: %s holds at least %i cases', (file, count) => {
+  expect(load(file).length).toBeGreaterThanOrEqual(count);
+});

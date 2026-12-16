@@ -331,7 +331,7 @@ If the app has been edited repeatedly through failed saves, creating a fresh app
 - Is the workspace registered? Scan `LinearWorkspaceRegistryTable` for the payload's `organizationId`.
 - Is **Comments** ticked on the webhook as well as **Issues**? Without it, labels still work but `@bgagent` replies silently never arrive.
 - Is the label spelled as configured? Matching is case-insensitive but must be the same word.
-- Check CloudWatch for `WebhookFn` and `WebhookProcessorFn`. Common: `Invalid Linear webhook signature`, `Linear workspace is not onboarded`, `Linear project is not onboarded`, `Linear actor has no linked platform user`.
+- Check CloudWatch for `WebhookFn` and `WebhookProcessorFn`. Common: `Invalid Linear webhook signature`, `Refusing the stack-wide fallback on a multi-workspace stack`, `Linear webhook from revoked workspace — rejecting without stack-wide fallback`, `Linear workspace is not onboarded`, `Linear project is not onboarded`, `Linear actor has no linked platform user`.
 
 ### Linear stops responding and an "authorization revoked" alert arrives
 

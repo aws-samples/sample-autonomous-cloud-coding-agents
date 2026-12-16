@@ -91,8 +91,8 @@ describe('events command', () => {
     await cmd.parseAsync(['node', 'test', 'abc', '--all']);
 
     expect(mockGetTaskEvents).toHaveBeenCalledTimes(2);
-    expect(mockGetTaskEvents).toHaveBeenNthCalledWith(1, 'abc', { nextToken: undefined });
-    expect(mockGetTaskEvents).toHaveBeenNthCalledWith(2, 'abc', { nextToken: 'tok-1' });
+    expect(mockGetTaskEvents).toHaveBeenNthCalledWith(1, 'abc', { nextToken: undefined, limit: 100 });
+    expect(mockGetTaskEvents).toHaveBeenNthCalledWith(2, 'abc', { nextToken: 'tok-1', limit: 100 });
     const output = consoleSpy.mock.calls[0][0] as string;
     expect(output).toContain('A');
     expect(output).toContain('B');
@@ -146,7 +146,7 @@ describe('events command', () => {
 
     // Limit satisfied by the first page — no second fetch, output truncated.
     expect(mockGetTaskEvents).toHaveBeenCalledTimes(1);
-    expect(mockGetTaskEvents).toHaveBeenCalledWith('abc', { nextToken: undefined });
+    expect(mockGetTaskEvents).toHaveBeenCalledWith('abc', { nextToken: undefined, limit: 100 });
     const parsed = JSON.parse(consoleSpy.mock.calls[0][0] as string);
     expect(parsed.data).toHaveLength(2);
     expect(parsed.data.map((e: { event_id: string }) => e.event_id)).toEqual(['e1', 'e2']);

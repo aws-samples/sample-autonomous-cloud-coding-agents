@@ -18,7 +18,7 @@
  */
 
 import createWrapper from '@cloudscape-design/components/test-utils/dom';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import { MOCK_NOT_ONBOARDED_REPO } from '../../../src/mocks/handlers';
@@ -77,10 +77,10 @@ describe('NewTaskPage', () => {
     fireEvent.click(await screen.findByRole('radio', { name: 'Fix a GitHub issue' }));
     const picker = screen.getByRole('combobox', { name: 'Issue' });
     const autosuggest = createWrapper(document.body).findAutosuggest(`[data-testid="issue-picker"]`)!;
-    autosuggest.focus();
+    act(() => autosuggest.focus());
     fireEvent.change(picker, { target: { value: 'refund' } });
     await waitFor(() => expect(autosuggest.findDropdown().findOptions().length).toBeGreaterThan(0));
-    autosuggest.selectSuggestionByValue('198');
+    act(() => autosuggest.selectSuggestionByValue('198'));
     expect(picker).toHaveValue('198');
     expect(screen.getByText('#198: Refund webhook retries forever on 410')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Start task' }));

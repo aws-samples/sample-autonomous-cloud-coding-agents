@@ -22,7 +22,10 @@ run = "yarn compile"
 [tasks.typecheck]
 description = "Type-check src and test (tsc --noEmit); jest does not check types"
 wait_for = [":compile"]
-run = "yarn typecheck"
+run = [
+  "yarn typecheck",
+  "yarn --silent typecheck --listFilesOnly | sh ../scripts/gate-scope.sh 'tsc cli: files of src and test examined'",
+]
 
 [tasks.build]
 description = "Compile, type-check, test, and lint CLI"
@@ -40,7 +43,11 @@ run = "yarn test"
 # --config in both eslint tasks: see the note on the same tasks in cdk/mise.toml.
 [tasks.eslint]
 description = "Run ESLint"
-run = "../node_modules/.bin/eslint --config eslint.config.mjs --max-warnings 0 --fix src test"
+run = [
+  "../node_modules/.bin/eslint --config eslint.config.mjs --max-warnings 0 --fix src test",
+  # git -C ..: see the note on the eslint task in cdk/mise.toml.
+  "git -C .. ls-files -- cli/src cli/test | grep -E '[.](ts|tsx|mts|cts)$' | sh ../scripts/gate-scope.sh 'eslint cli: files tracked under src and test'",
+]
 
 # The same command without --fix, for checks that must not rewrite files (the root
 # `lint` task). Keep the targets of the two tasks identical. --max-warnings 0 in both:
