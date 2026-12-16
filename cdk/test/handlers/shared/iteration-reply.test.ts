@@ -176,6 +176,22 @@ describe('renderMaturingReply — the edit-in-place states', () => {
   });
 });
 
+describe('renderMaturingReply — a run that changed nothing on purpose', () => {
+  test('says "No change made" with the reason, not the "No change made:" prefix twice', () => {
+    expect(renderMaturingReply({
+      state: 'no_change',
+      noChangeReason: 'No change made: the approval to run `git push` was denied.',
+      costUsd: 0.5,
+    })).toBe('➖ No change made.\n_$0.50_\n\nthe approval to run `git push` was denied.');
+  });
+
+  test('names the PR an iteration left unchanged', () => {
+    expect(renderMaturingReply({
+      state: 'no_change', prNumber: 7, prUrl: 'https://x/pull/7', noChangeReason: 'A platform control blocked it.',
+    })).toBe('➖ No change made — [PR #7](https://x/pull/7).\n\nA platform control blocked it.');
+  });
+});
+
 describe('renderIterationSuccessReply — changed (a real edit)', () => {
   test('code changed + PR number → "✅ Updated — PR #N"', () => {
     expect(renderIterationSuccessReply({ codeChanged: true, prNumber: 290 }))
@@ -248,11 +264,12 @@ describe('isTerminalMaturingReply — stop a late progress edit clobbering an ou
   // settle — observed just two seconds behind it — and the body is the ground
   // truth about which has landed.
   test('every TERMINAL render is recognised as settled', () => {
-    for (const state of ['updated', 'answered', 'failed'] as const) {
+    for (const state of ['updated', 'answered', 'no_change', 'failed'] as const) {
       const body = renderMaturingReply({
         state,
         prNumber: 42,
         ...(state === 'answered' ? { answerText: 'no change needed' } : {}),
+        ...(state === 'no_change' ? { noChangeReason: 'No change made: denied.' } : {}),
       });
       expect(isTerminalMaturingReply(body)).toBe(true);
     }
