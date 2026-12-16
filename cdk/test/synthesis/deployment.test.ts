@@ -190,16 +190,39 @@ describe.each(synthesisProfiles())('$name deployment', profile => {
       : { [application]: [] });
   });
 
+  /** How the assembly builds each image of agent/Dockerfile. */
+  const agentImageSources = () => readdirSync(directory).filter(file => file.endsWith('.assets.json')).flatMap(file => Object.values(
+    (JSON.parse(readFileSync(path.join(directory, file), 'utf8')) as {
+      dockerImages?: Record<string, { source: { dockerFile?: string; platform?: string; dockerBuildArgs?: Record<string, string> } }>;
+    }).dockerImages ?? {},
+  )).map(image => image.source).filter(source => source.dockerFile === 'agent/Dockerfile');
+
   test('builds every image of agent/Dockerfile for linux/arm64 (#1112)', () => {
     // A second layer: the Dockerfile selects its own binaries by the image's architecture.
-    const sources = readdirSync(directory).filter(file => file.endsWith('.assets.json')).flatMap(file => Object.values(
-      (JSON.parse(readFileSync(path.join(directory, file), 'utf8')) as {
-        dockerImages?: Record<string, { source: { dockerFile?: string; platform?: string } }>;
-      }).dockerImages ?? {},
-    )).map(image => image.source).filter(source => source.dockerFile === 'agent/Dockerfile');
+    const sources = agentImageSources();
     const backends = resolveComputeBackends(profile.context.compute_types, profile.context.compute_type);
     expect(sources.length > 0).toBe(backends.includes('agentcore') || backends.includes('ecs'));
     for (const source of sources) expect(source.platform).toBe('linux/arm64');
+  });
+
+  test('builds agent/Dockerfile with the build arguments of the image scan, so the scan reads what a deploy ships (#1143)', () => {
+    // An argument that one of the two builds passes and the other does not gives two images:
+    // the scan then passes on packages a deploy does not have, or fails on ones it does not
+    // ship. TARGETPLATFORM and CACHE_BUST are left out of the comparison. They change no
+    // content: the asset passes the platform itself, and CACHE_BUST only repeats the copy of
+    // the agent's sources.
+    const repoRoot = path.join(__dirname, '..', '..', '..');
+    const scanBuildArguments = (file: string): string[] => {
+      const builds = readFileSync(path.join(repoRoot, file), 'utf8').split('\n')
+        .filter(line => /docker build .*-t bgagent-local:latest/.test(line));
+      expect(builds).toHaveLength(1);
+      return [...builds[0].matchAll(/--build-arg ([A-Za-z_]+)=/g)].map(match => match[1])
+        .filter(name => name !== 'TARGETPLATFORM' && name !== 'CACHE_BUST').sort();
+    };
+    const scan = scanBuildArguments(path.join('agent', 'mise.toml'));
+    // The pull-request check says its build mirrors the scan's.
+    expect(scanBuildArguments(path.join('.github', 'workflows', 'security-pr.yml'))).toEqual(scan);
+    for (const source of agentImageSources()) expect(Object.keys(source.dockerBuildArgs ?? {}).sort()).toEqual(scan);
   });
 
   test('provisions only the selected compute backends across the assembly', () => {
