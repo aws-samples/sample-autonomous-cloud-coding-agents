@@ -72,7 +72,7 @@ export function unverifiedIssuer(token: string): string | undefined {
     const iss = decodeSegment(parts[1], 'payload').iss;
     return typeof iss === 'string' ? iss : undefined;
   } catch {
-    return undefined;
+    return undefined; // nosemgrep: ts-silent-success-masking -- an unreadable token is no PropelAuth token: the authorizer hands it to the Cognito verifier, which refuses it, so this never lets a request in
   }
 }
 
