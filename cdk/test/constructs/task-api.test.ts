@@ -17,6 +17,7 @@
  *  SOFTWARE.
  */
 
+import * as crypto from 'crypto';
 import { App, Stack } from 'aws-cdk-lib';
 import { Template, Match } from 'aws-cdk-lib/assertions';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
@@ -1054,5 +1055,57 @@ describe('MicroVM approval wake wiring', () => {
       expect(resource.Properties.Timeout).toBe(15);
       expect(resource.Properties.Environment.Variables.MICROVM_IMAGE_IDENTIFIER).toBeUndefined();
     }
+  });
+});
+
+describe('TaskApi construct — PropelAuth sign-in beside Cognito', () => {
+  const { publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const propelAuth = {
+    issuer: 'https://auth.example.com',
+    verifierKeyPem: publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+    orgId: 'org-123',
+  };
+  let template: Template;
+
+  beforeAll(() => {
+    template = createStack({ propelAuth }).template;
+  });
+
+  test('replaces the Cognito authorizer with one REQUEST authorizer keyed on Authorization', () => {
+    template.resourceCountIs('AWS::ApiGateway::Authorizer', 1);
+    template.hasResourceProperties('AWS::ApiGateway::Authorizer', {
+      Type: 'REQUEST',
+      IdentitySource: 'method.request.header.Authorization',
+      AuthorizerResultTtlInSeconds: 300,
+    });
+  });
+
+  test('puts every user route behind it', () => {
+    const methods = Object.values(template.findResources('AWS::ApiGateway::Method'))
+      .map(m => (m as { Properties: { HttpMethod: string; AuthorizationType?: string } }).Properties)
+      .filter(p => p.HttpMethod !== 'OPTIONS');
+    expect(methods.length).toBeGreaterThan(0);
+    for (const method of methods) {
+      expect(method.AuthorizationType).toBe('CUSTOM');
+    }
+  });
+
+  test('gives the authorizer the user pool and the trusted project', () => {
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      Environment: {
+        Variables: Match.objectLike({
+          USER_POOL_ID: Match.anyValue(),
+          PROPELAUTH_ISSUER: propelAuth.issuer,
+          PROPELAUTH_VERIFIER_KEY_PEM: propelAuth.verifierKeyPem,
+          PROPELAUTH_ORG_ID: propelAuth.orgId,
+        }),
+      },
+    });
+  });
+
+  test('leaves the Cognito authorizer in place without it', () => {
+    const base = createStack().template;
+    base.resourceCountIs('AWS::ApiGateway::Authorizer', 1);
+    base.hasResourceProperties('AWS::ApiGateway::Authorizer', { Type: 'COGNITO_USER_POOLS' });
   });
 });

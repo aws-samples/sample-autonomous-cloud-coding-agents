@@ -59,9 +59,14 @@ export function extractUserId(event: APIGatewayProxyEvent): string | null {
 /**
  * Extract Cognito group membership from the authenticated JWT. Group names are
  * the platform's team identifiers for monthly budgets.
+ *
+ * The native Cognito authorizer passes them as `claims['cognito:groups']`; the
+ * user authorizer (user-authorizer.ts) passes a Cognito user's groups as
+ * `groups`, comma-separated.
  */
 export function extractUserGroups(event: APIGatewayProxyEvent): string[] {
-  const raw = event.requestContext.authorizer?.claims?.['cognito:groups'];
+  const authorizer = event.requestContext.authorizer;
+  const raw = authorizer?.claims?.['cognito:groups'] ?? authorizer?.groups;
   if (!raw) return [];
   const groups = Array.isArray(raw) ? raw : String(raw).split(/[,\s]+/);
   return [...new Set(groups.filter((group): group is string =>
