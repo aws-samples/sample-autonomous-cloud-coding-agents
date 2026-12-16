@@ -103,4 +103,12 @@ describe('agent image base pins', () => {
     expect(dockerfile).toContain('sha256sum -c -');
     expect(dockerfile).not.toMatch(/go install/);
   });
+
+  test('replaces the tar that npm bundles with a pinned release, checked against a pinned SHA-512 (#1143)', () => {
+    // npm cannot update a dependency it bundles; the archive comes from the registry.
+    expect(dockerfile).toMatch(/^ARG NPM_TAR_VERSION=\d+\.\d+\.\d+$/m);
+    expect(dockerfile).toMatch(/^ARG NPM_TAR_SHA512=[a-f0-9]{128}$/m);
+    expect(dockerfile).toContain('registry.npmjs.org/tar/-/tar-${NPM_TAR_VERSION}.tgz');
+    expect(dockerfile).toContain('sha512sum -c -');
+  });
 });
