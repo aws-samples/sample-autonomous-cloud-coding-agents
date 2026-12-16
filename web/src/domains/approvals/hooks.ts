@@ -19,6 +19,7 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApi } from '../../app/providers/api/ApiProvider';
+import { ApiError } from '../../core/api/client';
 
 /** Approval requests time out in minutes, so the inbox refreshes faster than the task list. */
 const PENDING_REFRESH_MS = 10_000;
@@ -41,19 +42,34 @@ export function usePendingApprovals() {
 
 export type Decision = { readonly kind: 'approve' } | { readonly kind: 'deny'; readonly reason?: string };
 
+/** A lost response can follow a committed decision. Only an explicit rejection establishes the outcome. */
+export function decisionErrorMessage(error: unknown): string {
+  if (error instanceof ApiError && [400, 401, 403, 404, 409, 429].includes(error.status)) {
+    return `Your answer was not saved: ${error.message}`;
+  }
+  const detail = error instanceof ApiError && error.status > 0 ? ` ${error.message}` : '';
+  return `We could not confirm whether your answer was saved.${detail} Check the task activity before trying again.`;
+}
+
 /**
  * Approves or denies one request. `onDecided` runs from the hook, not from `mutate`:
  * refreshing the pending list removes the card that asked, and React Query skips
  * `mutate` callbacks once their component has unmounted.
  */
-export function useDecide(taskId: string, requestId: string, onDecided?: (decision: Decision) => void) {
+export function useDecide(taskId: string, requestId: string, onDecided?: (decision: Decision, errorMessage?: string) => void) {
   const api = useApi();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (decision: Decision) => (decision.kind === 'approve'
-      ? api.approve(taskId, requestId)
-      : api.deny(taskId, requestId, decision.reason)),
+    mutationFn: async (decision: Decision) => {
+      const approved = decision.kind === 'approve';
+      const result = approved ? await api.approve(taskId, requestId) : await api.deny(taskId, requestId, decision.reason);
+      if (result?.task_id !== taskId || result.request_id !== requestId || result.status !== (approved ? 'APPROVED' : 'DENIED')) {
+        throw new Error('The response did not confirm the requested decision.');
+      }
+      return result;
+    },
     onSuccess: (_result, decision) => onDecided?.(decision),
+    onError: (error, decision) => onDecided?.(decision, decisionErrorMessage(error)),
     onSettled: async () => {
       await queryClient.invalidateQueries({ queryKey: approvalKeys.pending });
       await queryClient.invalidateQueries({ queryKey: ['tasks'] });

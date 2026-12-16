@@ -17,7 +17,11 @@
  *  SOFTWARE.
  */
 
-import type { DynamoDBRecord } from 'aws-lambda';
+import type { AttributeValue, DynamoDBRecord } from 'aws-lambda';
+import { MAX_BUDGET_USD_MAX } from '../../src/handlers/shared/types';
+
+/** The bound the scoreboard applies to one task's cost: a hundred times the largest task budget. */
+const LARGEST_COST_USD = 100 * MAX_BUDGET_USD_MAX;
 
 const sendMock = jest.fn();
 
@@ -58,10 +62,18 @@ function record(): DynamoDBRecord {
   };
 }
 
+/** `record()` with fields of its image replaced, or removed with `undefined`. */
+function recordWith(fields: Record<string, AttributeValue | undefined>): DynamoDBRecord {
+  const changed = record();
+  Object.assign(changed.dynamodb!.NewImage!, fields);
+  return changed;
+}
+
 afterEach(() => {
   jest.dontMock('../../src/handlers/shared/ua');
   delete process.env.BUDGET_TABLE_NAME;
   jest.restoreAllMocks();
+  jest.useRealTimers();
 });
 
 describe('budget rollup handler', () => {
@@ -81,6 +93,70 @@ describe('budget rollup handler', () => {
       period: '2026-08',
       costUsd: 8.5,
     });
+  });
+
+  /** What `record()` parses to. A row below gives the fields that differ, or null for a record that is not counted. */
+  const PARSED = { taskId: 'task-1', userId: 'user-1', teamIds: ['Platform'], period: '2026-08', costUsd: 8.5 };
+
+  test.each<[string, DynamoDBRecord, Partial<typeof PARSED> | null]>([
+    ['counts an insert', { ...record(), eventName: 'INSERT' }, {}],
+    ['does not count a removal', { ...record(), eventName: 'REMOVE' }, null],
+    ['does not count a record without a new image', { ...record(), dynamodb: {} }, null],
+    ['does not count a status that is not terminal', recordWith({ status: { S: 'RUNNING' } }), null],
+    ['counts a failed task', recordWith({ status: { S: 'FAILED' } }), {}],
+    ['counts a cancelled task', recordWith({ status: { S: 'CANCELLED' } }), {}],
+    ['counts a timed-out task', recordWith({ status: { S: 'TIMED_OUT' } }), {}],
+    ['does not count a record without a task id', recordWith({ task_id: undefined }), null],
+    ['does not count a record without a user id', recordWith({ user_id: undefined }), null],
+    ['reads a cost stored as a number', recordWith({ cost_usd: { N: '2.25' } }), { costUsd: 2.25 }],
+    ['counts the largest cost the scoreboard takes', recordWith({ cost_usd: { S: String(LARGEST_COST_USD) } }), { costUsd: LARGEST_COST_USD }],
+    ['does not count a cost of zero', recordWith({ cost_usd: { S: '0' } }), null],
+    ['does not count a negative cost', recordWith({ cost_usd: { S: '-1' } }), null],
+    ['does not count a cost that is no number', recordWith({ cost_usd: { S: 'abc' } }), null],
+    ['does not count an infinite cost', recordWith({ cost_usd: { S: 'Infinity' } }), null],
+    ['gives no teams for a record without any', recordWith({ team_ids: undefined }), { teamIds: [] }],
+    [
+      'sorts the teams and drops a repeated one and one that is no string',
+      recordWith({ team_ids: { L: [{ S: 'B' }, { S: 'A' }, { S: 'B' }, { N: '1' }] } }),
+      { teamIds: ['A', 'B'] },
+    ],
+    [
+      'takes the month of completed_at, from its first second, when updated_at is in a later month',
+      recordWith({ completed_at: { S: '2026-08-01T00:00:00Z' }, updated_at: { S: '2026-09-01T00:00:00Z' } }),
+      { period: '2026-08' },
+    ],
+    [
+      'takes the month of updated_at when there is no completed_at',
+      recordWith({ completed_at: undefined, updated_at: { S: '2026-07-31T23:59:59Z' } }),
+      { period: '2026-07' },
+    ],
+    ['takes the current month when there is no finish time', recordWith({ completed_at: undefined }), { period: '2026-03' }],
+    ['takes the current month when the finish time is no date', recordWith({ completed_at: { S: 'not a date' } }), { period: '2026-03' }],
+  ])('parseTaskCostEvent %s', async (_title, changed, expected) => {
+    const rollup = await loadRollup();
+    jest.useFakeTimers({ now: Date.parse('2026-03-01T00:00:00Z') });
+    const parsed = rollup.parseTaskCostEvent(changed);
+
+    expect(parsed).toStrictEqual(expected && { ...PARSED, ...expected });
+  });
+
+  // Shown red: returned null above the scoreboard bound (seeded locally on 007745f6, 2026-12-16)
+  test('counts the exact scoreboard bound without warning', async () => {
+    const rollup = await loadRollup();
+    const stdout = jest.spyOn(process.stdout, 'write').mockReturnValue(true);
+    expect(rollup.parseTaskCostEvent(recordWith({ cost_usd: { S: String(LARGEST_COST_USD) } })))
+      .toEqual({ ...PARSED, costUsd: LARGEST_COST_USD });
+    expect(stdout).not.toHaveBeenCalled();
+  });
+
+  test.each([LARGEST_COST_USD + 0.01, 1e9])('warns and counts a cost above the scoreboard bound: %s', async cost => {
+    const rollup = await loadRollup();
+    const stdout = jest.spyOn(process.stdout, 'write').mockReturnValue(true);
+
+    expect(rollup.parseTaskCostEvent(recordWith({ cost_usd: { S: String(cost) } }))).toEqual({ ...PARSED, costUsd: cost });
+    expect(stdout.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([expect.objectContaining({
+      level: 'WARN', task_id: 'task-1', cost_usd: cost, max_task_cost_usd: LARGEST_COST_USD,
+    })]);
   });
 
   test('rejects a task with more scopes than one transaction supports', async () => {

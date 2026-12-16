@@ -13,6 +13,8 @@
 #   --prefix PREFIX     Only target stacks matching this prefix (default: all ABCA stacks)
 #   --region REGION     AWS region to operate in (default: $AWS_DEFAULT_REGION or us-east-1)
 #
+# Exit status: 0 when every deletion it asked for was accepted or none was due, 1 when one was refused or the run could not start.
+#
 # Safety:
 #   - Never touches stacks with termination protection enabled
 #   - Only targets stacks whose description starts with "ABCA Development Stack"
@@ -252,3 +254,6 @@ if [[ "$DELETED" -gt 0 && "$DRY_RUN" == "false" ]]; then
   echo "Note: Stack deletion is asynchronous. Monitor with:"
   echo "  aws cloudformation list-stacks --stack-status-filter DELETE_IN_PROGRESS --region $REGION"
 fi
+
+# Every stack was tried; a refused deletion fails the run.
+[[ "$FAILED" -eq 0 ]]

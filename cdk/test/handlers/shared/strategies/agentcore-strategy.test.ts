@@ -25,6 +25,7 @@ jest.mock('@aws-sdk/client-bedrock-agentcore', () => ({
 }));
 
 import { BedrockAgentCoreClient } from '@aws-sdk/client-bedrock-agentcore';
+import { logger } from '../../../../src/handlers/shared/logger';
 import { AgentCoreComputeStrategy } from '../../../../src/handlers/shared/strategies/agentcore-strategy';
 
 const MockedClient = jest.mocked(BedrockAgentCoreClient);
@@ -107,6 +108,22 @@ describe('AgentCoreComputeStrategy', () => {
       expect(callsAfter - callsBefore).toBeLessThanOrEqual(1);
       expect(mockSend).toHaveBeenCalledTimes(2);
     });
+
+    test('sends the payload as UTF-8 JSON under the key `input`', async () => {
+      mockSend.mockResolvedValueOnce({});
+      const payload = { repo_url: 'org/repo', prompt: 'Réparer le café' };
+
+      await new AgentCoreComputeStrategy().startSession({
+        taskId: 'TASK001',
+        userId: 'cognito-user-1',
+        payload,
+        blueprintConfig: { compute_type: 'agentcore', runtime_arn: defaultRuntimeArn },
+      });
+
+      const { input } = mockSend.mock.calls[0][0];
+      expect(input.contentType).toBe('application/json');
+      expect(JSON.parse(new TextDecoder().decode(input.payload))).toEqual({ input: payload });
+    });
   });
 
   describe('pollSession', () => {
@@ -122,6 +139,20 @@ describe('AgentCoreComputeStrategy', () => {
   });
 
   describe('stopSession', () => {
+    let info: jest.SpyInstance;
+    let warn: jest.SpyInstance;
+    let error: jest.SpyInstance;
+
+    beforeEach(() => {
+      info = jest.spyOn(logger, 'info').mockImplementation(() => undefined);
+      warn = jest.spyOn(logger, 'warn').mockImplementation(() => undefined);
+      error = jest.spyOn(logger, 'error').mockImplementation(() => undefined);
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
     test('sends StopRuntimeSessionCommand', async () => {
       mockSend.mockResolvedValueOnce({});
       const strategy = new AgentCoreComputeStrategy();
@@ -151,6 +182,9 @@ describe('AgentCoreComputeStrategy', () => {
           runtimeArn: defaultRuntimeArn,
         }),
       ).resolves.toBeUndefined();
+      expect(info.mock.calls).toEqual([['AgentCore session already gone', { session_id: 'test-session' }]]);
+      expect(warn).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
     });
 
     test('logs error for ThrottlingException', async () => {
@@ -166,6 +200,9 @@ describe('AgentCoreComputeStrategy', () => {
           runtimeArn: defaultRuntimeArn,
         }),
       ).resolves.toBeUndefined();
+      expect(error.mock.calls).toEqual([['Failed to stop AgentCore session', { session_id: 'test-session', error_type: 'ThrottlingException', error: 'Rate exceeded' }]]);
+      expect(info).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
     });
 
     test('logs error for AccessDeniedException', async () => {
@@ -181,6 +218,9 @@ describe('AgentCoreComputeStrategy', () => {
           runtimeArn: defaultRuntimeArn,
         }),
       ).resolves.toBeUndefined();
+      expect(error.mock.calls).toEqual([['Failed to stop AgentCore session', { session_id: 'test-session', error_type: 'AccessDeniedException', error: 'Access denied' }]]);
+      expect(info).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
     });
 
     test('logs warn for unknown errors (best-effort)', async () => {
@@ -194,6 +234,9 @@ describe('AgentCoreComputeStrategy', () => {
           runtimeArn: defaultRuntimeArn,
         }),
       ).resolves.toBeUndefined();
+      expect(warn.mock.calls).toEqual([['Failed to stop AgentCore session (best-effort)', { session_id: 'test-session', error: 'Network error' }]]);
+      expect(info).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
     });
 
     test('throws when handle is not agentcore type', async () => {

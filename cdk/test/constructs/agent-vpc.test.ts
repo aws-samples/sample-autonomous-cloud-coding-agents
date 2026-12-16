@@ -60,23 +60,22 @@ describe('AgentVpc', () => {
     });
   });
 
-  test('creates a security group that denies all outbound by default', () => {
+  test('runtime security group allows TCP 443 egress only', () => {
     template.hasResourceProperties('AWS::EC2::SecurityGroup', {
       GroupDescription: 'AgentCore Runtime - egress TCP 443 only',
-    });
-  });
-
-  test('security group allows TCP 443 egress', () => {
-    template.hasResourceProperties('AWS::EC2::SecurityGroup', {
-      SecurityGroupEgress: Match.arrayWith([
+      SecurityGroupEgress: [
         Match.objectLike({
           IpProtocol: 'tcp',
           FromPort: 443,
           ToPort: 443,
           CidrIp: '0.0.0.0/0',
         }),
-      ]),
+      ],
+      SecurityGroupIngress: Match.absent(),
     });
+    // A rule can also be attached as a resource of its own.
+    template.resourceCountIs('AWS::EC2::SecurityGroupEgress', 0);
+    template.resourceCountIs('AWS::EC2::SecurityGroupIngress', 0);
   });
 
   test('creates S3 gateway endpoint', () => {

@@ -201,3 +201,53 @@ def ok_return_in_try_body(items: list) -> list:
         return [i.strip() for i in items]
     except Exception as exc:
         raise RuntimeError("strip failed") from exc
+
+
+def masked_single_quoted_string() -> str:
+    try:
+        return str(fetch_items())
+    except Exception:
+        # ruleid: py-silent-success-masking
+        return ''
+
+
+def masked_empty_tuple() -> tuple:
+    try:
+        return tuple(fetch_items())
+    except Exception:
+        # ruleid: py-silent-success-masking
+        return ()
+
+
+def masked_set_constructor() -> set:
+    try:
+        return set(fetch_items())
+    except Exception:
+        # ruleid: py-silent-success-masking
+        return set()
+
+
+def masked_list_constructor() -> list:
+    try:
+        return fetch_items()
+    except Exception:
+        # ruleid: py-silent-success-masking
+        return list()
+
+
+def masked_tuple_constructor() -> tuple:
+    try:
+        return tuple(fetch_items())
+    except Exception:
+        # ruleid: py-silent-success-masking
+        return tuple()
+
+
+def ok_classify_then_reraise_by_name(fetch, is_not_found):
+    try:
+        return fetch()
+    except Exception as exc:
+        if is_not_found(exc):
+            # ok: py-silent-success-masking
+            return None
+        raise exc

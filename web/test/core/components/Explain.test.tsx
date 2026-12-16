@@ -62,7 +62,7 @@ function rest(target: HTMLElement): void {
 }
 
 /** For the next 400 ms, in steps of 10: the bubble is on screen all the time, or never. */
-function staysFor400ms(shown: boolean): void {
+function expectStaysFor400ms(shown: boolean): void {
   for (let ms = 0; ms < 400; ms += 10) {
     pass(10);
     expect(bubble() !== null).toBe(shown);
@@ -110,7 +110,7 @@ describe('Explain', () => {
       fireEvent.pointerMove(metric);
       pass(200);
       fireEvent.pointerLeave(metric);
-      staysFor400ms(false);
+      expectStaysFor400ms(false);
     });
 
     it('opens for a pointer that comes back and rests, after one that only passed', () => {
@@ -139,7 +139,7 @@ describe('Explain', () => {
       fireEvent.pointerLeave(metric);
       pass(100);
       fireEvent.pointerMove(screen.getByRole('tooltip'));
-      staysFor400ms(true);
+      expectStaysFor400ms(true);
 
       fireEvent.pointerLeave(screen.getByRole('tooltip'));
       pass(120);
@@ -204,7 +204,7 @@ describe('Explain', () => {
       fireEvent.pointerMove(metric);
       pass(100);
       fireEvent.pointerLeave(metric);
-      staysFor400ms(false);
+      expectStaysFor400ms(false);
     });
 
     it('closes on Escape', () => {

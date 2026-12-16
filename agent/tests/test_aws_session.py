@@ -74,6 +74,7 @@ class TestSuccessiveTasks:
         assert second is not first
         assert aws_session._tags["task_id"] == "t-2"
 
+    # Shown red: identity check of aws_session.py disabled (seeded locally on 681770d5, 2026-12-11)
     def test_a_running_task_still_cannot_change_identity(self, monkeypatch):
         from aws_session import SessionScopingError
 
