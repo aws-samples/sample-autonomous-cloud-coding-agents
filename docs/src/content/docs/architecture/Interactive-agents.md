@@ -225,8 +225,8 @@ Consumer: agent between-turns hook reads pending nudges, emits `nudge_acknowledg
 ### 3.7 TaskApprovalsTable (Phase 3)
 
 Phase 3 approval-request spine. Detailed schema in [`CEDAR_HITL_GATES.md`](/sample-autonomous-cloud-coding-agents/architecture/cedar-hitl-gates). Semantics summary:
-- Agent writes an approval row with the request context.
-- Agent transitions `RUNNING → AWAITING_APPROVAL` and enters a poll loop.
+- The agent sends the request context to the trusted approval writer ([ADR-025](/sample-autonomous-cloud-coding-agents/decisions/adr-025-trusted-approval-writer)), the request-approval Lambda behind an IAM-authenticated API. The writer stores the approval row and moves the task `RUNNING → AWAITING_APPROVAL` in one transaction. The agent cannot write approval rows itself.
+- The agent then enters a poll loop on the row.
 - User responds via REST (`POST /tasks/{id}/approvals/{request_id}`) or via a Slack button dispatched by the notification plane.
 - On decision, agent transitions back to `RUNNING`; denial reasons are injected as Stop-hook steering on the next turn.
 
