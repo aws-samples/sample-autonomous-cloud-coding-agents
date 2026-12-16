@@ -70,6 +70,8 @@ def test_engine_requests_conform_to_the_schema(monkeypatch: pytest.MonkeyPatch) 
         ("Write", {"file_path": "src/main.py"}),
         ("Edit", {"file_path": "src/main.py"}),
         ("Bash", {"command": "ls"}),
+        ("Bash", {"command": "git push -u origin main"}),
+        ("Bash", {"command": "git push --force origin maintenance/cleanup"}),
     ):
         engine.evaluate_tool_use(tool, tool_input)
 

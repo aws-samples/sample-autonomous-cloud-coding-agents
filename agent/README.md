@@ -201,7 +201,7 @@ To be safe, the agent isolates each task into its own workspace directory:
 
 **`GET /ping`** — Health check. Returns `{"status": "healthy"}` while the last accepted task completed normally (or no task has failed in the background thread). If the background pipeline thread raised after `/invocations` returned, returns **503** with `{"status":"unhealthy","reason":"background_pipeline_failed"}` so a live process is not mistaken for successful work. The task should also be marked **FAILED** in DynamoDB (written from both `pipeline.run_task` and the server thread as a backup). A separate daemon thread writes a DynamoDB heartbeat (`agent_heartbeat_at`) every 45 seconds while a task is running; the orchestrator uses this to detect agent crashes (see [ORCHESTRATOR.md](../docs/design/ORCHESTRATOR.md)). The heartbeat worker is resilient to transient DynamoDB errors — each write is wrapped in try/except so a single failure does not kill the thread.
 
-**`POST /invocations`** — Accept a task and start the agent in a **background thread**. The handler returns **immediately** with an acceptance payload; it does not wait for the agent to finish. While the task runs, progress and the final outcome are written to **DynamoDB** when `TASK_TABLE_NAME` is set (see `task_state.py`); the deployed platform polls that table via the orchestrator. For ad-hoc local testing without DynamoDB, follow **`docker logs -f bgagent-run`** (or your container name). The server runs one task at a time, because the pipeline keeps the task's state in the process (its environment and module globals): while a task is running, a request for another task (or one without a `task_id`) gets **409** `TASK_ALREADY_RUNNING`, and a repeated request for the running task gets the acceptance again without a second start. The MicroVM `/run` hook answers the same way.
+**`POST /invocations`** — Accept a task and start the agent in a **background thread**. The handler returns **immediately** with an acceptance payload; it does not wait for the agent to finish. While the task runs, progress and the final outcome are written to **DynamoDB** when `TASK_TABLE_NAME` is set (see `task_state.py`); the deployed platform polls that table via the orchestrator. For ad-hoc local testing without DynamoDB, follow **`docker logs -f bgagent-run`** (or your container name). The server reserves the process before installing task configuration. Both `/invocations` and the MicroVM `/run` hook return **409** `TASK_ALREADY_RUNNING` for a different or anonymous task during preparation or execution. A concurrent retry with the same task ID waits for the first start to succeed or fail. It receives acceptance only after the pipeline thread starts. A validation or startup failure releases the reservation for a later request.
 
 Request payload (representative fields — the API orchestrator sends a fuller object including hydrated GitHub/issue context):
 
@@ -412,6 +412,12 @@ The agent pipeline (shared by both modes). Behavior varies by task type (`new_ta
 7. **Status resolution** — `_resolve_overall_task_status()` maps the agent outcome (success/end_turn/error/unknown) and build gate into a final task status. `agent_status=unknown` (SDK stream ended without a ResultMessage) always fails — success is never inferred from PR or build alone. If a post-hook raises after the agent ran, `_chain_prior_agent_error()` preserves the agent-layer error so it is not masked by the later exception.
 8. **Metrics** — returns duration, disk usage, turn count, cost, and PR URL
 
+### Tool output limits
+
+The SDK accepts a complete CLI protocol message up to 16,777,216 characters of decoded JSON. This includes the tool result and its envelope. A larger message fails the SDK stream before any hook can read it.
+
+The output scanner examines up to 5,000,000 characters of each string in a tool result. For an oversized text value, it returns complete screened lines followed by a redaction marker. It omits a partial final line and any unfinished PEM private key. For an oversized image, PDF, or other structured content block that cannot contain a text marker, the hook replaces the result with text. The trajectory records `SCAN_LIMIT exceeded`.
+
 ### Commit trailers
 
 The `prepare-commit-msg` hook (`prepare-commit-msg.sh`, installed into the clone at the end of the pre-hooks) adds attribution trailers to every commit made in the clone from then on: the agent's commits, and the safety-net commit of work the agent left uncommitted. It reads the values from environment variables that the agent sets itself (they are not inputs of `run.sh`):
@@ -492,7 +498,7 @@ agent/
 │   ├── repo.py          Repository setup: clone, branch, git auth, mise trust/install/build/lint
 │   ├── shell.py         Shell utilities: log(), run_cmd(), redact_secrets(), slugify(), truncate()
 │   ├── telemetry.py     Metrics, disk usage, trajectory writer (_TrajectoryWriter with write_policy_decision)
-│   ├── server.py        FastAPI — async /invocations (background thread), /ping health check, MicroVM /ready + /run lifecycle hooks, heartbeat daemon; OTEL session correlation
+│   ├── server.py        FastAPI — /invocations (background pipeline thread), /ping health check, MicroVM /ready + /run lifecycle hooks, heartbeat daemon; OTEL session correlation
 │   ├── task_state.py    Best-effort DynamoDB task status and heartbeat writes (no-op if TASK_TABLE_NAME unset)
 │   ├── observability.py OpenTelemetry helpers (e.g. AgentCore session id)
 │   ├── memory.py        Optional memory / episode integration for the agent

@@ -23,9 +23,9 @@
  *
  * A statement is one line of `docs/decisions/ADR-NNN-*.md`: a list item that starts with
  * an ID, `- **ADR-NNN-RNN** `, or contains the word `shall`. A test covers a statement by
- * naming its ID in the title of a `describe`, `test` or `it` call under `cdk/test`,
- * `cli/test` or `web/test`; a `todo` or `failing` call does not count. A statement that
- * only a reviewer can hold carries `[verified-by: review]` on its line.
+ * naming its ID in the title of a `describe`, `test` or `it` call in a suite collected
+ * by the cdk, cli or web unit-test runner. Calls marked `skip`, `todo` or `failing`
+ * are ignored. A statement that only a reviewer can hold carries `[verified-by: review]`.
  *
  * The script fails on:
  *   - a statement without an ID, in a record that numbers one;
@@ -38,7 +38,9 @@
  *   node --experimental-strip-types scripts/check-requirement-coverage.ts
  */
 
-import { readFileSync, readdirSync } from 'node:fs';
+import { globSync, readFileSync, readdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import thresholds from '../contracts/coverage-thresholds.json' with { type: 'json' };
 
 const fail = (message: string): void => {
   console.error(message);
@@ -71,18 +73,22 @@ for (const file of readdirSync(decisions).sort()) {
   }
 }
 
-// ponytail: titles are read as text, one line at a time, in the TypeScript suites of these
-// three directories. A title on a later line of its call, as after the table of a `test.each`,
+// Titles are read as text, one line at a time. A title on a later line of its call, as after the table of a `test.each`,
 // is not seen (tag the enclosing `describe`), and a call line inside a block comment or a
 // template string counts. Upgrade: read the calls with the TypeScript parser, as
 // check-types-sync.ts does; for Python, `agent/tests` with a registered `req` marker, when the
 // first statement that a Python test covers is numbered.
 const named = new Set<string>();
-for (const dir of ['cdk/test', 'cli/test', 'web/test']) {
-  for (const file of readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter((name) => /\.tsx?$/.test(name)).sort()) {
-    const path = `${dir}/${file}`;
+for (const pkg of ['cdk', 'cli', 'web'] as const) {
+  // check:coverage-thresholds-sync verifies these collection patterns against Jest and Vitest.
+  const patterns = pkg === 'web' ? thresholds.vitest.web.include
+    : thresholds.jest[pkg].testMatch.map(pattern => pattern.replace(/^<rootDir>\//, ''));
+  const ignored = pkg === 'web' ? [] : thresholds.jest[pkg].testPathIgnorePatterns.map(pattern => new RegExp(pattern));
+  for (const file of globSync(patterns, { cwd: pkg, exclude: ['**/node_modules/**'] }).sort()) {
+    const path = `${pkg}/${file}`;
+    if (ignored.some(pattern => pattern.test(resolve(path)))) continue;
     for (const [index, line] of readFileSync(path, 'utf8').split('\n').entries()) {
-      if (!/^\s*(describe|test|it)\b(?![.\w]*\.(todo|failing)\b)/.test(line)) continue;
+      if (!/^\s*(describe|test|it)\b(?![.\w]*\.(skip|todo|failing)\b)/.test(line)) continue;
       // Any number of digits: a mistyped ID is reported below, not skipped.
       for (const [id] of line.matchAll(/ADR-\d+-R\d+/g)) {
         if (statements.has(id)) named.add(id);

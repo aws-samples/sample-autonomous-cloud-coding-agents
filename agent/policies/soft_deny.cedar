@@ -45,7 +45,8 @@ permit (principal, action, resource);
 @severity("medium")
 @category("destructive")
 forbid (principal, action == Agent::Action::"execute_bash", resource)
-when { context.command like "*git push --force*"
+when { context has force_push_destination
+    || context.command like "*git push --force*"
     || context.command like "*git push -f*"
     || context.command like "*git push * --force*"
     || context.command like "*git push origin +*"
@@ -71,13 +72,17 @@ when { context.command like "*git push --force*"
 @severity("high")
 @category("destructive")
 forbid (principal, action == Agent::Action::"execute_bash", resource)
-when { context.command like "*git push --force origin main*"
+when { if context has force_push_destination
+    then ["main", "prod"].contains(context.force_push_destination)
+    else context.command like "*git push --force origin main*"
     || context.command like "*git push --force origin prod*"
     || context.command like "*git push -f origin main*"
     || context.command like "*git push -f origin prod*" };
 
 // Non-force pushes to protected branches — catches the case where an
 // agent bypasses PR workflow by pushing directly.
+// Compare the whole destination of a single literal push. For other command lines,
+// use the conservative text patterns below.
 // Also matched with options before the remote (git push -u origin main)
 // and with the branch as a refspec target (git push origin HEAD:main).
 // These two forms look for the remote and branch, or for the colon and
@@ -91,7 +96,10 @@ when { context.command like "*git push --force origin main*"
 @severity("medium")
 @category("destructive")
 forbid (principal, action == Agent::Action::"execute_bash", resource)
-when { context.command like "*git push origin main*"
+when { if context has push_destination
+    then ["main", "master", "prod"].contains(context.push_destination)
+        || context.push_destination like "release/*"
+    else context.command like "*git push origin main*"
     || context.command like "*git push origin master*"
     || context.command like "*git push origin prod*"
     || ((context.command like "*git push * origin main*"

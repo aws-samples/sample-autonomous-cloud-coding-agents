@@ -88,7 +88,32 @@ describe('check-requirement-coverage', () => {
     expect(result.status).toBe(0);
   });
 
+  // Shown red: only TypeScript files under test/ collected (seeded locally on 007745f6, 2026-12-16)
+  test('recognizes co-located Jest specs and modules collected under __tests__', () => {
+    const result = run({
+      ...clean,
+      [CDK]: '',
+      [CLI]: '',
+      'cdk/src/handlers/answer.spec.ts': title('it', 1),
+      'cli/test/__tests__/answer.ts': title('test', 2),
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('3 named by a test');
+  });
+
+  // Shown red: every TypeScript file under test/ counted as a suite (seeded locally on 007745f6, 2026-12-16)
   test.each<[string, Record<string, string>, string]>([
+    [
+      'a helper that Jest never collects cannot cover a requirement',
+      { ...clean, [CDK]: '', 'cdk/test/helper.ts': title('test', 1) },
+      `${id(1)} (${NUMBERED}:1) has no covering test.`,
+    ],
+    [
+      'a spec outside the Vitest include pattern cannot cover a requirement',
+      { ...clean, [WEB]: '', 'web/test/answer.spec.tsx': title('it', 3) },
+      `${id(3)} (${NUMBERED}:3) has no covering test.`,
+    ],
     [
       'fails on a statement without an ID in a record that numbers its statements',
       { ...clean, [NUMBERED]: `${numbered}- The handler shall not answer twice.\n` },

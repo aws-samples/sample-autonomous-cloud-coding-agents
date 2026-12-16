@@ -15,6 +15,7 @@ namespace Agent {
   };
   action execute_bash appliesTo {
     principal: [TaskAgent], resource: [BashCommand],
-    context: { task_type: String, repo: String, read_only: Bool, command: String }
+    context: { task_type: String, repo: String, read_only: Bool, command: String,
+               literal_search: Bool, push_destination?: String, force_push_destination?: String }
   };
 }

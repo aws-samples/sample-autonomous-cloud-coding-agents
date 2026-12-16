@@ -803,7 +803,7 @@ bgagent watch <TASK_ID>
 bgagent watch <TASK_ID> --output json
 ```
 
-Exit codes: `0` on `COMPLETED`, `1` on `FAILED` / `CANCELLED` / `TIMED_OUT`, `2` when the CLI gives up because the API kept failing (the task may still be running: run the command again to resume). Press Ctrl+C to exit early without affecting the task.
+The command exits with `0` on `COMPLETED`, `1` on `FAILED` / `CANCELLED` / `TIMED_OUT`, or `2` when repeated API failures prevent it from continuing. Run the command again to resume. Pressing Ctrl+C exits with `130`, including while the CLI is reading a finished task's events. The task itself keeps its status.
 
 ### Steering a running task (nudge)
 
@@ -906,6 +906,8 @@ When a rule marked `@tier("soft")` matches a tool call:
 5. On approval, the agent proceeds; on denial, the deny reason is best-effort injected back into the agent's context so it can adapt; on timeout, the gate is treated as a denial with `timed_out` as the reason.
 
 A decision is recorded at most once per request. Replaying approve/deny on the same `(task_id, request_id)` is idempotent.
+
+If the operator console cannot confirm your answer, the API may already have recorded it. Check the task's activity before answering again. A request can also leave the pending list because it expired or was answered elsewhere.
 
 ### Listing pending approvals
 

@@ -20,6 +20,8 @@ When a rule marked `@tier("soft")` matches a tool call:
 
 A decision is recorded at most once per request. Replaying approve/deny on the same `(task_id, request_id)` is idempotent.
 
+If the operator console cannot confirm your answer, the API may already have recorded it. Check the task's activity before answering again. A request can also leave the pending list because it expired or was answered elsewhere.
+
 ### Listing pending approvals
 
 ```bash

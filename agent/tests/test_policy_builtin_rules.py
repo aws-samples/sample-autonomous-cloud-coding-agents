@@ -309,6 +309,72 @@ def test_rule_leaves_a_similar_call_alone(rule_id: str, call: Call) -> None:
     )
 
 
+# Shown red: literal Bash context discarded (seeded locally on 007745f6, 2026-12-16)
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rg -n 'drop table' migrations",
+        'grep -Rni "DROP TABLE" db/migrations',
+        "git push -u origin maintenance/cleanup",
+        "git push origin HEAD:production-fix",
+        "git push upstream HEAD:maintenance/cleanup",
+        "git push origin refs/heads/masterpiece",
+    ],
+)
+def test_literal_search_and_nonprotected_push_do_not_require_approval(command: str) -> None:
+    assert _decide(Call("Bash", command)).outcome == Outcome.ALLOW
+
+
+# Shown red: refs/heads/ left in target (seeded locally on 007745f6, 2026-12-16)
+@pytest.mark.parametrize("branch", ["main", "master", "prod", "release/1.2"])
+def test_push_to_a_fully_qualified_protected_destination_needs_approval(branch: str) -> None:
+    decision = _decide(Call("Bash", f"git push -u origin HEAD:refs/heads/{branch}"))
+    assert decision.outcome == Outcome.REQUIRE_APPROVAL
+    assert decision.matching_rule_ids == ("push_to_protected_branch",)
+
+
+# Shown red: force push treated as ordinary (seeded locally on 007745f6, 2026-12-16)
+def test_force_push_to_an_unprotected_destination_keeps_the_general_approval() -> None:
+    decision = _decide(Call("Bash", "git push --force origin maintenance/cleanup"))
+    assert decision.outcome == Outcome.REQUIRE_APPROVAL
+    assert decision.matching_rule_ids == ("force_push_any",)
+    assert decision.severity == "medium"
+
+
+# Shown red: refs/heads/ left in force target (seeded locally on 007745f6, 2026-12-16)
+@pytest.mark.parametrize("branch", ["main", "prod"])
+def test_force_push_to_a_fully_qualified_protected_destination_has_high_severity(
+    branch: str,
+) -> None:
+    decision = _decide(Call("Bash", f"git push --force origin HEAD:refs/heads/{branch}"))
+    assert decision.outcome == Outcome.REQUIRE_APPROVAL
+    assert set(decision.matching_rule_ids) == {"force_push_any", "force_push_main"}
+    assert decision.severity == "high"
+
+
+# Shown red: search matched only part of the line (seeded locally on 007745f6, 2026-12-16)
+def test_an_unclassified_shell_line_keeps_the_sql_hard_deny() -> None:
+    decision = _decide(Call("Bash", "cd migrations && rg -n 'drop table' ."))
+    assert decision.outcome == Outcome.DENY
+    assert decision.reason == "Hard-deny: drop_table"
+
+
+# Shown red: raw command cleared (seeded locally on 007745f6, 2026-12-16)
+def test_blueprint_still_sees_the_original_search_command() -> None:
+    engine = PolicyEngine(
+        task_type="new_task",
+        repo="owner/repo",
+        blueprint_hard_policies=(
+            '@tier("hard") @rule_id("migration_search") '
+            'forbid (principal, action == Agent::Action::"execute_bash", resource) '
+            'when { context.command like "*drop table*" };'
+        ),
+    )
+    decision = engine.evaluate_tool_use("Bash", {"command": "rg -n 'drop table' migrations"})
+    assert decision.outcome == Outcome.DENY
+    assert decision.reason == "Hard-deny: migration_search"
+
+
 @pytest.mark.parametrize(
     "then",
     [

@@ -26,9 +26,8 @@
  * prints it, and writes the report to stdout. It takes no option and reads nothing else.
  *
  * Pull requests of bots are counted and left out. For the others:
- *   - cohort `tool-marked`: the description or a commit message has a `Co-authored-by:`
- *     line that names an AI coding tool, or the description says
- *     `Generated with [Claude Code]`; otherwise `no marker`;
+ *   - cohort `tool-marked`: the PR declares AI assistance in the template, has a tool
+ *     co-author trailer in the description or a commit, or has the Claude Code footer;
  *   - change type: `fix` or `feat` from the title, otherwise `other`;
  *   - a review counts when someone other than the author wrote it and has an association
  *     with the repository (a code-scanning comment has none);
@@ -81,6 +80,29 @@ const TOOL_CO_AUTHOR = /^[ \t]*co-authored-by:([ \t]*claude|.*(anthropic|cursor|
 /** The docs mirror, the bootstrap policies, lockfiles and Jest snapshots. */
 const GENERATED = /^(docs\/src\/content\/docs|cdk\/bootstrap)\/|\.(lock|snap)$|(^|\/)package-lock\.json$/;
 
+/** Read the PR template's disclosure, ignoring its HTML instructions and sample headings inside code fences. */
+function declaresAiAssistance(body: string): boolean {
+  let sectionLevel = 0;
+  let fence = '';
+  const answer: string[] = [];
+  for (const line of body.replace(/<!--[\s\S]*?(?:-->|$)/g, '').split(/\r?\n/)) {
+    const heading = !fence && /^ {0,3}(#{1,6})[ \t]+(.+?)\s*$/.exec(line);
+    if (heading && sectionLevel && heading[1].length <= sectionLevel) break;
+    if (heading && /^AI assistance(?:[ \t]+#+)?$/i.test(heading[2])) {
+      sectionLevel = heading[1].length;
+      continue;
+    }
+    const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (delimiter && (!fence || (delimiter[1].startsWith(fence) && !delimiter[2].trim()))) {
+      fence = fence ? '' : delimiter[1];
+    } else if (sectionLevel) {
+      answer.push(line);
+    }
+  }
+  const disclosure = answer.join('\n').trim();
+  return disclosure !== '' && !/^[*`_]*(?:none|n\/a)\.?[*`_]*\.?$/i.test(disclosure);
+}
+
 /** What the report counts of one pull request. */
 function measure(pr: PullRequest) {
   const reviews = pr.reviews.filter((review) => review.authorAssociation !== 'NONE' && review.author?.login !== pr.author.login);
@@ -125,7 +147,7 @@ function measure(pr: PullRequest) {
   const written = pr.files.filter((file) => !GENERATED.test(file.path));
   return {
     pr,
-    cohort: TOOL_CO_AUTHOR.test(pr.body) || pr.body.includes('Generated with [Claude Code]')
+    cohort: declaresAiAssistance(pr.body) || TOOL_CO_AUTHOR.test(pr.body) || pr.body.includes('Generated with [Claude Code]')
       || pr.commits.some((commit) => TOOL_CO_AUTHOR.test(commit.messageBody)) ? 'tool-marked' : 'no marker',
     type: /^(fix|feat)(\(.*?\))?!?:/.exec(pr.title)?.[1] ?? 'other',
     a,
@@ -159,7 +181,7 @@ function report(input: readonly PullRequest[]): string[] {
   out.push(
     `Pull requests by people: ${rows.length}, merged ${dates[0]} to ${dates.at(-1)}. ${bots}`,
     '',
-    '- **tool-marked**: the description or a commit message names an AI coding tool (a `Co-authored-by:` line, or `Generated with [Claude Code]`). **no marker** says nothing about how a change was written: only these two forms are read.',
+    '- **tool-marked** includes a disclosure in the PR template’s “AI assistance” field, a tool’s `Co-authored-by:` trailer in the description or a commit, or a `Generated with [Claude Code]` footer. **no marker** means the report found none of these.',
     '- **A**: no reviewer requested changes, and no reviewer committed to the branch.',
     '- **B**, merged as submitted: A, and no commit after the first review.',
     '- **Rounds**: how many times a commit followed a review.',

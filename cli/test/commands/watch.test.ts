@@ -266,12 +266,14 @@ describe('watch command — polling', () => {
   let stderrSpy: jest.SpiedFunction<typeof process.stderr.write>;
   const mockGetTaskEvents = jest.fn();
   const mockGetTask = jest.fn();
+  const catchUpEvents = jest.fn();
 
   beforeEach(() => {
     consoleSpy = jest.spyOn(console, 'log').mockImplementation();
     stderrSpy = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
     mockGetTaskEvents.mockReset();
     mockGetTask.mockReset();
+    catchUpEvents.mockReset().mockResolvedValue([]);
     loadConfig.mockReset();
     loadConfig.mockReturnValue(CONFIG_POLLING);
     process.exitCode = undefined;
@@ -285,7 +287,7 @@ describe('watch command — polling', () => {
       getTask: mockGetTask,
       cancelTask: jest.fn(),
       getTaskEvents: mockGetTaskEvents,
-      catchUpEvents: jest.fn().mockResolvedValue([]),
+      catchUpEvents,
       createWebhook: jest.fn(),
       listWebhooks: jest.fn(),
       revokeWebhook: jest.fn(),
@@ -299,6 +301,31 @@ describe('watch command — polling', () => {
     process.exitCode = undefined;
     consoleSpy.mockRestore();
     stderrSpy.mockRestore();
+  });
+
+  // Shown red: rethrew the interrupted page read (seeded locally on 007745f6, 2026-12-16)
+  test.each(['SIGINT', 'SIGTERM'] as const)('%s while paging a terminal task exits 130', async signal => {
+    mockGetTaskEvents.mockResolvedValue({ data: [makeEvent({ event_type: 'task_created' })], pagination: { has_more: true, next_token: 'next' } });
+    mockGetTask.mockResolvedValue({ status: 'COMPLETED' });
+    catchUpEvents.mockImplementation(async (_taskId, _cursor, opts: { signal: AbortSignal }) => {
+      process.emit(signal);
+      opts.signal.throwIfAborted();
+    });
+    await makeWatchCommand().parseAsync(['node', 'test', 'task-interrupted', '--output', 'json']);
+    expect(process.exitCode).toBe(130);
+    expect(consoleSpy).toHaveBeenCalledTimes(1);
+  });
+
+  // Shown red: treated any error after a signal as an interrupt (seeded locally on 007745f6, 2026-12-16)
+  test('an authorization failure during terminal paging still propagates when interrupted', async () => {
+    mockGetTaskEvents.mockResolvedValue({ data: [makeEvent({ event_type: 'task_created' })], pagination: { has_more: true, next_token: 'next' } });
+    mockGetTask.mockResolvedValue({ status: 'COMPLETED' });
+    catchUpEvents.mockImplementation(async () => {
+      process.emit('SIGINT');
+      throw new ApiError(401, 'UNAUTHORIZED', 'token expired', 'request');
+    });
+    await expect(makeWatchCommand().parseAsync(['node', 'test', 'task-interrupted'])).rejects.toThrow('token expired');
+    expect(process.exitCode).not.toBe(130);
   });
 
   test('polls events and exits on terminal state', async () => {

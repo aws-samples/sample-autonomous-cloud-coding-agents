@@ -42,7 +42,8 @@ describe('ApprovalCard', () => {
     expect(screen.queryByText(/^Shortened: /)).not.toBeInTheDocument();
   });
 
-  it('says what the API answered when an approval is not saved, and still offers both answers', async () => {
+  // Shown red: ambiguous responses reported as unsaved (seeded locally on 007745f6, 2026-12-16)
+  it('shows an unconfirmed approval and the server error while the request stays pending', async () => {
     let asked = 0;
     server.use(http.post(`${TEST_API_BASE}/tasks/:taskId/approve`, () => {
       asked += 1;
@@ -50,7 +51,7 @@ describe('ApprovalCard', () => {
     }));
     renderRoute('/approvals');
     fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
-    expect(await screen.findByText('Internal server error.')).toBeInTheDocument();
+    expect(await screen.findByText(/could not confirm whether your answer was saved\. Internal server error\./i)).toBeInTheDocument();
     expect(screen.queryByText('Approved. The agent carries on.')).not.toBeInTheDocument();
     expect(asked).toBe(1);
     // A Cloudscape button that is loading is aria-disabled, not disabled.
@@ -59,6 +60,7 @@ describe('ApprovalCard', () => {
     expect(mockData.tasks.find((t) => t.task_id === MOCK_IDS.awaiting)?.status).toBe('AWAITING_APPROVAL');
   });
 
+  // Shown red: classified an explicit rate-limit rejection as unconfirmed (seeded locally on 007745f6, 2026-12-16)
   it('says what the API answered when a refusal is not saved', async () => {
     const message = 'Rate limit exceeded: at most 30 approve/deny decisions per minute.';
     server.use(http.post(`${TEST_API_BASE}/tasks/:taskId/deny`, () => HttpResponse.json(
@@ -68,7 +70,7 @@ describe('ApprovalCard', () => {
     renderRoute('/approvals');
     fireEvent.click(await screen.findByRole('button', { name: 'Say no' }));
     fireEvent.click(screen.getByRole('button', { name: 'Say no' }));
-    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(await screen.findByText(`Your answer was not saved: ${message}`)).toBeInTheDocument();
     expect(screen.queryByText(/^Declined\./)).not.toBeInTheDocument();
   });
 });

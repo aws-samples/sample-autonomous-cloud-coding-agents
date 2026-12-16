@@ -74,15 +74,14 @@ export function parseTaskCostEvent(record: DynamoDBRecord): TaskCostEvent | null
   if (!status || !TERMINAL.has(status) || !taskId || !userId || costUsd === null || costUsd <= 0) {
     return null;
   }
-  // Above the scoreboard's bound on one task's cost: logged, not added. No marker is
-  // written, so a later record of the task with a cost within the bound is counted.
+  // A task without a per-task budget can exceed the scoreboard's plausibility bound.
+  // Include its reported spend in monthly alerts and admission decisions.
   if (costUsd > MAX_TASK_COST_USD) {
-    logger.error('Budget rollup skipped: task cost above the bound', {
+    logger.warn('Budget rollup: task cost exceeds the scoreboard bound', {
       task_id: taskId,
       cost_usd: costUsd,
       max_task_cost_usd: MAX_TASK_COST_USD,
     });
-    return null;
   }
 
   const teamIds = (image.team_ids?.L ?? [])

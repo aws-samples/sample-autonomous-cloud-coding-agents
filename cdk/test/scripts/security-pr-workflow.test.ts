@@ -37,6 +37,7 @@ const WORKFLOW = yaml.load(fs.readFileSync(path.join(ROOT, '.github/workflows/se
   jobs: { 'secrets-deps-actions': { steps: Step[] } };
 };
 const STEP = WORKFLOW.jobs['secrets-deps-actions'].steps.find((step) => step.name === 'Dependency scan (osv-scanner)');
+const IMAGE_STEP = WORKFLOW.jobs['secrets-deps-actions'].steps.find((step) => step.name === 'Build and scan agent image when its inputs changed');
 
 // What the scan reads: each `--lockfile` of the task `security:deps`. The command has to have this one shape: in another
 // (`--lockfile=<path>`, `-L <path>`, a directory, a second call) the task could read a lockfile that gets no row below.
@@ -48,7 +49,7 @@ if (LOCKFILES.length === 0) {
 }
 
 /** The files of the base commit. */
-const BASE = [...LOCKFILES, 'osv-scanner.toml', 'agent/osv-scanner.toml', 'mise.toml', 'cdk/src/main.ts'];
+const BASE = [...LOCKFILES, 'osv-scanner.toml', 'agent/osv-scanner.toml', 'agent/.trivyignore', 'mise.toml', 'cdk/src/main.ts'];
 
 /** The new contents of each file of a change; `null` deletes the file. */
 type Change = Record<string, string | null>;
@@ -66,9 +67,9 @@ interface Result {
 }
 
 /** Runs the step on a head commit that makes `change` to the base commit. `baseline` is what the range step gives it: by default the base commit. */
-function run(change: Change, baseline?: string): Result {
-  if (STEP?.run === undefined) {
-    throw new Error('security-pr.yml has no step named "Dependency scan (osv-scanner)" in the job secrets-deps-actions');
+function run(change: Change, baseline?: string, step = STEP): Result {
+  if (step?.run === undefined) {
+    throw new Error('security-pr.yml is missing a scan step in the job secrets-deps-actions');
   }
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'abca-security-pr-workflow-'));
   const root = path.join(work, 'repo');
@@ -106,9 +107,9 @@ function run(change: Change, baseline?: string): Result {
     commit(change);
 
     // `bash -e` is how Actions runs a step that names no shell. The timeout is spawnSync's own: jest cannot stop a synchronous child.
-    const result = spawnSync('bash', ['-e', '-c', `${MISE}\n${STEP.run}`], {
+    const result = spawnSync('bash', ['-e', '-c', `${MISE}\n${step.run}`], {
       cwd: root,
-      env: { ...env, DEPS_BASELINE: baseline ?? base },
+      env: { ...env, DEPS_BASELINE: baseline ?? base, IMAGE_BASELINE: baseline ?? base },
       encoding: 'utf-8',
       timeout: 30_000,
     });
@@ -156,5 +157,15 @@ describe('the dependency scan of the required pull-request job', () => {
 
   test('takes the base commit from the range step', () => {
     expect(STEP?.env).toEqual({ DEPS_BASELINE: '${{ steps.range.outputs.baseline }}' });
+  });
+});
+
+describe('the image scan of the required pull-request job', () => {
+  // Shown red: agent/.trivyignore removed from the image scan inputs (seeded locally on 007745f6, 2026-12-16)
+  test.each([['edit', '# exception removed\n'], ['deletion', null]])('scans a standalone %s of the Trivy exception list', (_change, contents) => {
+    expect(IMAGE_STEP?.env).toEqual({ IMAGE_BASELINE: '${{ steps.range.outputs.baseline }}' });
+    const result = run({ 'agent/.trivyignore': contents }, undefined, IMAGE_STEP);
+
+    expect(result).toMatchObject({ status: 0, scans: ['//agent:security:image'] });
   });
 });

@@ -518,6 +518,10 @@ async function fetchInitialSnapshot(
 /*  Command definition                                                        */
 /* ------------------------------------------------------------------------ */
 
+function isWatchInterrupt(error: unknown, signal: AbortSignal): boolean {
+  return signal.aborted && (error === signal.reason || (error instanceof Error && error.name === 'AbortError'));
+}
+
 export function makeWatchCommand(): Command {
   return new Command('watch')
     .description('Watch task progress in real-time')
@@ -544,29 +548,10 @@ export function makeWatchCommand(): Command {
         try {
           snapshot = await fetchInitialSnapshot(apiClient, taskId, { signal: abortController.signal });
         } catch (err) {
-          // Capture the pre-abort state so the SIGINT-vs-real-error
-          // disambiguation below works. Then abort the shared controller
-          // so any sibling ``Promise.all`` leg still inside
-          // ``withTransientRetry`` stops backing off and burning retries
-          // against the API. Idempotent — calling ``abort`` on an
-          // already-aborted controller is a no-op.
-          const wasUserAborted = abortController.signal.aborted;
-          abortController.abort();
-
-          // Only exit 130 if the error IS the abort — i.e., an AbortError
-          // from our signal THAT WAS ALREADY ABORTED when the error fired.
-          // Checking post-abort state would swallow a real 401 from an
-          // expired token that happens to throw at the same moment the
-          // user Ctrl+Cs as a clean interrupt, and the user would miss
-          // the ``bgagent login`` hint.
-          const isAbortError = err instanceof Error && err.name === 'AbortError';
-          if (isAbortError && wasUserAborted) {
-            process.exitCode = EXIT_CODE_SIGINT;
-            return;
+          if (!isWatchInterrupt(err, abortController.signal)) {
+            logError(`Initial snapshot failed: ${err instanceof Error ? err.message : String(err)}`);
           }
-          const e = err instanceof Error ? err : new Error(String(err));
-          logError(`Initial snapshot failed: ${e.message}`);
-          throw e;
+          throw err;
         }
 
         const formatter = makeFormatter(isJson);
@@ -585,6 +570,7 @@ export function makeWatchCommand(): Command {
               abortController.signal,
               'alreadyTerminal.catchUpEvents',
             );
+            abortController.signal.throwIfAborted();
             for (const ev of rest) {
               formatter.emit(ev);
             }
@@ -611,9 +597,10 @@ export function makeWatchCommand(): Command {
             } catch (err) {
               debug(`[watch] already-terminal getTask failed — printing minimal message: ${String(err)}`);
             }
+            abortController.signal.throwIfAborted();
             logInfo(isJson, formatTerminalMessage(terminalTask));
           }
-          process.exitCode = exitCodeForStatus(snapshot.taskStatus);
+          process.exitCode = abortController.signal.aborted ? EXIT_CODE_SIGINT : exitCodeForStatus(snapshot.taskStatus);
           return;
         }
 
@@ -629,6 +616,12 @@ export function makeWatchCommand(): Command {
         }
 
         await runPolling(apiClient, taskId, seedCursor, formatter, abortController.signal, isJson);
+      } catch (error) {
+        // Check for a user interrupt before stopping any sibling snapshot read. A coincident 401 still propagates.
+        const interrupted = isWatchInterrupt(error, abortController.signal);
+        abortController.abort();
+        if (!interrupted) throw error;
+        process.exitCode = EXIT_CODE_SIGINT;
       } finally {
         process.removeListener('SIGINT', onSignal);
         process.removeListener('SIGTERM', onSignal);

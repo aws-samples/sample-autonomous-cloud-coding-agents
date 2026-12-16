@@ -217,14 +217,15 @@ jobs:
       # `security:image` of agent/mise.toml: the build (linux/amd64 on this
       # runner), then the Trivy scan of the image, which fails on a HIGH or
       # CRITICAL finding that has a fixed version and no entry in
-      # agent/.trivyignore. The weekly suite scans the image whatever changed.
+      # agent/.trivyignore. Changes to that exception list also trigger the scan.
+      # The weekly suite scans the image whatever changed.
       - name: Build and scan agent image when its inputs changed
         if: ${{ !cancelled() }}
         env:
           IMAGE_BASELINE: ${{ steps.range.outputs.baseline }}
         run: |
           set -euo pipefail
-          changed="$(git diff --name-only "${IMAGE_BASELINE}" HEAD -- agent/Dockerfile agent/pyproject.toml agent/uv.lock .dockerignore agent/prepare-commit-msg.sh agent/managed-settings.json)"
+          changed="$(git diff --name-only "${IMAGE_BASELINE}" HEAD -- agent/Dockerfile agent/pyproject.toml agent/uv.lock .dockerignore agent/prepare-commit-msg.sh agent/managed-settings.json agent/.trivyignore)"
           # --no-renames: a rename then shows as its old path deleted.
           removed="$(git diff --name-only --no-renames --diff-filter=D "${IMAGE_BASELINE}" HEAD -- agent/src agent/policies agent/workflows contracts)"
           if [ -z "${changed}${removed}" ]; then

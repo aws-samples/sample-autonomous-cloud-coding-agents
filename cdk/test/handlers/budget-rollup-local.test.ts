@@ -65,7 +65,7 @@ const table = `budget-rollup-${randomUUID()}`;
 process.env.BUDGET_TABLE_NAME = table;
 import { rollupTaskCost } from '../../src/handlers/budget-rollup';
 import {
-  BUDGET_CONFIG_PERIOD, BUDGET_ROLLUP_PERIOD, taskBudgetMarkerKey, teamBudgetScopeKey, userBudgetScopeKey,
+  BUDGET_CONFIG_PERIOD, BUDGET_ROLLUP_PERIOD, checkBudgetAdmission, taskBudgetMarkerKey, teamBudgetScopeKey, userBudgetScopeKey,
 } from '../../src/handlers/shared/budgets';
 
 const raw = new DynamoDBClient({
@@ -205,6 +205,25 @@ local('budget rollup against DynamoDB Local', () => {
 
     expect(await rows(d)).toMatchObject({ ...ONCE, marker: { cost_usd: 8.5 } });
     expect(again).toBe(false);
+  });
+
+  // Shown red: returned null above the scoreboard bound (seeded locally on 007745f6, 2026-12-16)
+  test('a task above the scoreboard bound charges its team once and activates the monthly hard stop', async () => {
+    const d = delivery(10_001);
+    await admin.send(new PutCommand({
+      TableName: table,
+      Item: { scope_key: teamBudgetScopeKey(d.team), period: BUDGET_CONFIG_PERIOD, monthly_limit_usd: 10_000, hard_stop: true },
+    }));
+
+    await expect(rollupTaskCost(d.record)).resolves.toBe(true);
+    await expect(rollupTaskCost(d.record)).resolves.toBe(false);
+    expect(await rows(d)).toMatchObject({
+      marker: { cost_usd: 10_001 },
+      user: { spend_usd: 10_001, task_count: 1 },
+      team: { spend_usd: 10_001, task_count: 1, alerted_100_at: expect.any(String) },
+    });
+    const admission = await checkBudgetAdmission(d.user, [d.team], new Date('2026-08-19T00:00:00Z'));
+    expect(admission.blocked).toMatchObject({ scopeType: 'team', scopeId: d.team, spendUsd: 10_001 });
   });
 
   test('a warning threshold that a task crosses is reported once over two deliveries and claimed on the spend row', async () => {

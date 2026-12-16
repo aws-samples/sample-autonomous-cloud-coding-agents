@@ -140,24 +140,15 @@ describe('budget rollup handler', () => {
     expect(parsed).toStrictEqual(expected && { ...PARSED, ...expected });
   });
 
-  test.each([String(LARGEST_COST_USD + 0.01), '1e9'])('logs a cost above the bound of the scoreboard and writes nothing: %s', async cost => {
+  // Shown red: returned null above the scoreboard bound (seeded locally on 007745f6, 2026-12-16)
+  test.each([LARGEST_COST_USD + 0.01, 1e9])('warns and counts a cost above the scoreboard bound: %s', async cost => {
     const rollup = await loadRollup();
-    // The client answers, so that a write, which must not happen, fails the assertions below.
-    sendMock.mockResolvedValue({});
-    const stderr = jest.spyOn(process.stderr, 'write').mockReturnValue(true);
-    const rolledUp = await rollup.rollupTaskCost(recordWith({ cost_usd: { S: cost } }));
-    const lines = stderr.mock.calls.map(([line]) => JSON.parse(String(line)));
-    stderr.mockRestore();
+    const stdout = jest.spyOn(process.stdout, 'write').mockReturnValue(true);
 
-    expect(rolledUp).toBe(false);
-    expect(sendMock).not.toHaveBeenCalled();
-    expect(lines).toEqual([{
-      level: 'ERROR',
-      message: 'Budget rollup skipped: task cost above the bound',
-      task_id: 'task-1',
-      cost_usd: Number(cost),
-      max_task_cost_usd: LARGEST_COST_USD,
-    }]);
+    expect(rollup.parseTaskCostEvent(recordWith({ cost_usd: { S: String(cost) } }))).toEqual({ ...PARSED, costUsd: cost });
+    expect(stdout.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([expect.objectContaining({
+      level: 'WARN', task_id: 'task-1', cost_usd: cost, max_task_cost_usd: LARGEST_COST_USD,
+    })]);
   });
 
   test('rejects a task with more scopes than one transaction supports', async () => {

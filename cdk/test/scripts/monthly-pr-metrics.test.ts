@@ -193,6 +193,19 @@ describe('monthly-pr-metrics', () => {
     ]);
   });
 
+  // Shown red: omitted the template disclosure from the cohort check (seeded locally on 007745f6, 2026-12-16)
+  test.each([
+    ['a tool and model', '#### AI assistance\r\n\r\nClaude Code with Claude Fable 5.2.\r\n\r\n#### Human owner\r\nAda', 'tool-marked'],
+    ['a different tool', '## AI assistance\n\nNew editor and model\n\n## Security', 'tool-marked'],
+    ['the untouched template', '#### AI assistance\n<!-- Tool and model that helped with this change, or "none". -->\n\n#### Human owner\nAda', 'no marker'],
+    ['a blank section', '#### AI assistance\n\n#### Human owner\nAda', 'no marker'],
+    ['an explicit negative', '#### AI assistance\n\nNone.\n\n### Security\nMention of Codex elsewhere.', 'no marker'],
+    ['a quoted template example', '```markdown\n#### AI assistance\nCodex\n```', 'no marker'],
+    ['a legacy footer beside a blank field', '#### AI assistance\n\n#### Changes\nGenerated with [Claude Code]', 'tool-marked'],
+  ])('classifies %s', (_case, body, cohort) => {
+    expect(run([{ ...MERGED[0], body, commits: [] }])).toContain(`| ${cohort} | 1 |`);
+  });
+
   test('lists a revert that its description or its title shows, with the pull request it reverts', () => {
     expect(section('Reverts')).toEqual(['- #6 reverts #1', '- #7']);
   });

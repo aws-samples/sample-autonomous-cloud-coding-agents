@@ -979,7 +979,8 @@ class TestPostToolUseHook:
             {"type": "text", "text": "clean"},
         ]
 
-    def test_a_string_longer_than_the_scan_limit_is_cut_where_the_scan_ended(self, monkeypatch):
+    # Shown red: keep a partial final line (seeded locally on 007745f6, 2026-12-16)
+    def test_long_text_returns_only_complete_screened_lines(self, monkeypatch):
         # The scanner reads a string up to its limit. The model is handed that
         # part and a marker in place of the rest, which the marker guard knows.
         import output_scanner
@@ -994,10 +995,53 @@ class TestPostToolUseHook:
             hook_input = {
                 "hook_event_name": "PostToolUse",
                 "tool_name": "Bash",
-                "tool_response": {"stdout": "y" * 100, "stderr": stderr},
+                "tool_response": {"stdout": "complete line\n" + "y" * 100, "stderr": stderr},
             }
             output = _run(post_tool_use_hook(hook_input, "test-long", {}))["hookSpecificOutput"]
-            assert output["updatedToolOutput"] == {"stdout": "y" * 40 + marker, "stderr": screened}
+            assert output["updatedToolOutput"] == {
+                "stdout": "complete line\n" + marker,
+                "stderr": screened,
+            }
+
+    @pytest.mark.parametrize(
+        ("name", "response"),
+        [
+            (
+                "Read",
+                {
+                    "type": "image",
+                    "file": {"base64": "A" * 64, "type": "image/png", "originalSize": 48},
+                },
+            ),
+            ("mcp__srv__tool", [{"type": "image", "data": "A" * 64, "mimeType": "image/png"}]),
+        ],
+    )
+    # Shown red: retain truncated image blocks (seeded locally on 007745f6, 2026-12-16)
+    def test_oversized_encoded_output_is_replaced_by_valid_text(self, monkeypatch, name, response):
+        import output_scanner
+
+        monkeypatch.setattr(output_scanner, "_MAX_SCAN_LENGTH", 40)
+        marker = output_scanner._SCAN_LIMIT_MARKER
+        hook_input = {
+            "hook_event_name": "PostToolUse",
+            "tool_name": name,
+            "tool_response": response,
+        }
+        result = _run(post_tool_use_hook(hook_input, "test-image", {}))
+        replacement = result["hookSpecificOutput"]["updatedToolOutput"]
+        if name == "Read":
+            assert replacement == {
+                "type": "text",
+                "file": {
+                    "filePath": marker,
+                    "content": marker,
+                    "numLines": 1,
+                    "startLine": 1,
+                    "totalLines": 1,
+                },
+            }
+        else:
+            assert replacement == marker
 
     def test_clean_structured_output_is_not_rewritten(self):
         hook_input = {

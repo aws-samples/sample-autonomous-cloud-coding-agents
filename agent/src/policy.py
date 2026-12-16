@@ -156,6 +156,35 @@ TOOL_GROUPS: dict[str, frozenset[str]] = {
     "file_write": frozenset({"Write", "Edit"}),
 }
 
+# Recognize whole, literal invocations only. Other shell syntax and options keep the
+# existing rules on the raw command. Search options here only change matching or display.
+_LITERAL_SEARCH = re.compile(
+    r"""[ \t]*(?:rg|grep)(?:[ \t]+(?:-[FinrRElH]+|--fixed-strings|--line-number|--ignore-case))*"""
+    r"""[ \t]+(?:--[ \t]+)?(?P<quote>['"])[A-Za-z0-9_][A-Za-z0-9_ .-]*(?P=quote)"""
+    r"""(?:[ \t]+[A-Za-z0-9_./][A-Za-z0-9_./-]*)*[ \t]*"""
+)
+_REF_NAME = r"[A-Za-z0-9_/][A-Za-z0-9_./-]*"
+_LITERAL_PUSH = re.compile(
+    r"[ \t]*git[ \t]+push[ \t]+(?:(?P<option>-u|--set-upstream|-f|--force)[ \t]+)?"
+    r"(?P<remote>[A-Za-z0-9][A-Za-z0-9_.-]*)[ \t]+"
+    rf"(?:(?P<source>{_REF_NAME}):)?(?P<destination>{_REF_NAME})[ \t]*"
+)
+
+
+def _bash_context(command: str) -> dict[str, str | bool]:
+    """Keep the original command for every rule, including custom blueprint policies."""
+    context: dict[str, str | bool] = {
+        "command": command,
+        "literal_search": _LITERAL_SEARCH.fullmatch(command) is not None,
+    }
+    push = _LITERAL_PUSH.fullmatch(command)
+    if push and (push["remote"] == "origin" or push["source"] is not None):
+        forced = push["option"] in {"-f", "--force"}
+        key = "force_push_destination" if forced else "push_destination"
+        context[key] = push["destination"].removeprefix("refs/heads/")
+    return context
+
+
 # Location of built-in policy files. Resolved relative to this module so the
 # Docker image can ship them alongside src/.
 _POLICIES_DIR = Path(__file__).resolve().parent.parent / "policies"
@@ -1354,7 +1383,7 @@ class PolicyEngine:
                     "execute_bash",
                     "Agent::BashCommand",
                     "command",
-                    {**base_context, "command": command},
+                    {**base_context, **_bash_context(command)},
                 )
                 if bash_decision == "deny":
                     return ("deny", bash_reasons)

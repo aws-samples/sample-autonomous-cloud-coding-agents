@@ -32,7 +32,7 @@ import { RouterLink } from '../../core/components/RouterLink';
 import { SeverityBadge } from '../../core/components/StatusBadge';
 import { formatRelativeTime, taskHref } from '../../core/util/format';
 import { isCutOff } from '../../core/util/tool-input';
-import { useDecide, type Decision } from './hooks';
+import { decisionErrorMessage, useDecide, type Decision } from './hooks';
 
 const RISK_LABEL: Readonly<Record<Severity, string>> = { low: 'Low risk', medium: 'Medium risk', high: 'High risk' };
 
@@ -40,8 +40,8 @@ const RISK_LABEL: Readonly<Record<Severity, string>> = { low: 'Low risk', medium
 export function ApprovalCard({ request, taskTitle, onDecided }: {
   request: PendingApprovalSummary;
   taskTitle?: string;
-  /** Called when an attempt to answer has ended; `notSaved` is the sentence to show when the answer was not saved. */
-  onDecided?: (decision: Decision, notSaved?: string) => void;
+  /** An error message accompanies a rejected or unconfirmed decision. */
+  onDecided?: (decision: Decision, errorMessage?: string) => void;
 }) {
   const decide = useDecide(request.task_id, request.request_id, onDecided);
   const [denying, setDenying] = useState(false);
@@ -84,7 +84,7 @@ export function ApprovalCard({ request, taskTitle, onDecided }: {
           ]}
         />
         {decide.isError && (
-          <Alert type="error">{decide.error instanceof Error ? decide.error.message : 'Your answer was not saved.'}</Alert>
+          <Alert type="error">{decisionErrorMessage(decide.error)}</Alert>
         )}
         {denying ? (
           <SpaceBetween size="s">
