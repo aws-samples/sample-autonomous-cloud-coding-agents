@@ -1,9 +1,9 @@
 ARG TARGETPLATFORM=linux/arm64
-ARG GH_VERSION=2.103.3
+ARG GH_VERSION=2.107.0
 # SHA-256 of gh_${GH_VERSION}_linux_<arch>.tar.gz, copied from the release's
 # gh_${GH_VERSION}_checksums.txt. Bump these with GH_VERSION.
-ARG GH_SHA256_AMD64=4c806978ffce1cec70853302a56d70ac6da4f19bae7adca4e1a8ab00633dd91d
-ARG GH_SHA256_ARM64=ee32df2323c8847f5fac6cb6b4b69ca75828e9329a8f22f677021f7b3306ce63
+ARG GH_SHA256_AMD64=3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270
+ARG GH_SHA256_ARM64=2aa49071b5cc4665ae6f3af7d513f874fa9a648daf0aa4107f0630444ffbca1f
 
 # Every external image is pinned by DIGEST, not by tag.
 #

@@ -288,6 +288,38 @@ describe('existing deployments', () => {
     await setup({ yes: true }, d);
     expect(runs.map(r => r.args[0])).toEqual(['//cdk:diff', '//cdk:deploy']);
   });
+
+  describe('a stack that trusts a PropelAuth project', () => {
+    const trusting = () => deps({ describeStack: stacks({ 'backgroundagent-dev': stack({ DeploymentFeatures: 'none', PropelAuthOrgId: 'org-1' }) }) });
+    const trust = ['propelAuthIssuer=https://auth.example.com', 'propelAuthVerifierKey=a2V5', 'propelAuthOrgId=org-1'];
+
+    test('refuses a rerun that would drop its trust, before any diff', async () => {
+      await expect(setup({ yes: true }, trusting())).rejects.toThrow(
+        /--context propelAuthIssuer=<issuer> --context propelAuthVerifierKey=<base64 PEM> --context propelAuthOrgId=org-1 \(or --context propelAuth=remove/,
+      );
+      expect(runs).toEqual([]);
+    });
+
+    test('names only the context that is missing', async () => {
+      await expect(setup({ yes: true, context: trust.slice(0, 2) }, trusting())).rejects.toThrow(/Rerun with --context propelAuthOrgId=org-1 \(/);
+    });
+
+    test('deploys with the trust given again, from flags or cdk.json', async () => {
+      await setup({ yes: true, context: trust }, trusting());
+      expect(runs.map(r => r.args[0])).toEqual(['//cdk:diff', '//cdk:deploy']);
+      runs.length = 0;
+      fs.writeFileSync(path.join(root, 'cdk', 'cdk.json'), JSON.stringify({
+        context: Object.fromEntries(trust.map(entry => entry.split('=') as [string, string])),
+      }));
+      await setup({ yes: true }, trusting());
+      expect(runs.map(r => r.args[0])).toEqual(['//cdk:diff', '//cdk:deploy']);
+    });
+
+    test('drops the trust when told to', async () => {
+      await setup({ yes: true, context: ['propelAuth=remove'] }, trusting());
+      expect(runs.map(r => r.args[0])).toEqual(['//cdk:diff', '//cdk:deploy']);
+    });
+  });
 });
 
 describe('stack names the bootstrap can deploy', () => {

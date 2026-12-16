@@ -375,9 +375,6 @@ function signedWebhookXssAlarm(scope: Construct, webAcl: wafv2.CfnWebACL, paths:
   });
 }
 
-/** How long API Gateway keeps a user authorizer's answer for one token. */
-const USER_AUTHORIZER_CACHE_MINUTES = 5;
-
 /** A PropelAuth project and org that the Task API trusts (see `TaskApiProps.propelAuth`). */
 export interface PropelAuthTrust {
   /** The project's auth URL, as tokens carry it in `iss`: `https://<auth host>`. */
@@ -386,6 +383,78 @@ export interface PropelAuthTrust {
   readonly verifierKeyPem: string;
   /** The org whose members are let in. */
   readonly orgId: string;
+}
+
+/** How the user routes, and the routes that stay Cognito-only, are authorized. */
+interface UserAuthorization {
+  /** The user routes: Cognito, or Cognito OR PropelAuth. */
+  readonly user: apigw.MethodOptions;
+  /**
+   * Cognito alone, for the routes that mint lasting credentials (API keys, webhooks): those outlive a
+   * PropelAuth user's org membership, which no one here can revoke. Made on first use, as an
+   * authorizer no method uses fails synthesis.
+   */
+  readonly cognito: () => apigw.MethodOptions;
+  /** Lambdas to add to the construct's nag suppressions. */
+  readonly functions: lambda.NodejsFunction[];
+  /** Suppressions for the RestApi. */
+  readonly nagSuppressions: { id: string; reason: string }[];
+}
+
+/** The user authorizer's handler: a fixed file of this package, not a parameter. */
+const USER_AUTHORIZER_ENTRY = path.join(__dirname, '..', 'handlers', 'user-authorizer.ts');
+
+function userAuthorization(
+  scope: Construct,
+  userPool: cognito.IUserPool,
+  requestValidator: apigw.IRequestValidator,
+  bundling: lambda.BundlingOptions,
+  propelAuth: PropelAuthTrust | undefined,
+): UserAuthorization {
+  let cognitoOptions: apigw.MethodOptions | undefined;
+  const cognitoOnly = (): apigw.MethodOptions => cognitoOptions ??= {
+    authorizer: new apigw.CognitoUserPoolsAuthorizer(scope, 'Authorizer', { cognitoUserPools: [userPool] }),
+    authorizationType: apigw.AuthorizationType.COGNITO,
+    requestValidator,
+  };
+  if (!propelAuth) return { user: cognitoOnly(), cognito: cognitoOnly, functions: [], nagSuppressions: [] };
+
+  // One Lambda authorizer takes both kinds of token, so the CLI keeps working beside the platform's
+  // sign-in. It is keyed on the Authorization header like the Cognito authorizer, so a request without
+  // one is refused before the Lambda runs. Answers are not cached: API Gateway would reuse an Allow for
+  // the cache's whole lifetime without looking at the token's expiry again.
+  const fn = new lambda.NodejsFunction(scope, 'UserAuthorizerFn', {
+    entry: USER_AUTHORIZER_ENTRY,
+    handler: 'handler',
+    runtime: Runtime.NODEJS_24_X,
+    architecture: Architecture.ARM_64,
+    environment: {
+      USER_POOL_ID: userPool.userPoolId,
+      PROPELAUTH_ISSUER: propelAuth.issuer,
+      PROPELAUTH_VERIFIER_KEY_PEM: propelAuth.verifierKeyPem,
+      PROPELAUTH_ORG_ID: propelAuth.orgId,
+      // #319: REST API surface.
+      ABCA_COMPONENT: 'api',
+    },
+    bundling,
+  });
+  return {
+    user: {
+      authorizer: new apigw.RequestAuthorizer(scope, 'UserAuthorizer', {
+        handler: fn,
+        identitySources: [apigw.IdentitySource.header('Authorization')],
+        resultsCacheTtl: Duration.seconds(0),
+      }),
+      authorizationType: apigw.AuthorizationType.CUSTOM,
+      requestValidator,
+    },
+    cognito: cognitoOnly,
+    functions: [fn],
+    nagSuppressions: [{
+      id: 'AwsSolutions-COG4',
+      reason: 'With a PropelAuth project configured, the user routes use a REQUEST authorizer that verifies a Cognito id token from this stack\'s user pool or a PropelAuth access token for a member of the stack\'s org',
+    }],
+  };
 }
 
 /**
@@ -648,47 +717,8 @@ export class TaskApi extends Construct {
     };
 
     // --- User routes: the Cognito authorizer, or Cognito OR PropelAuth ---
-    // With a PropelAuth project configured, one Lambda authorizer takes both
-    // kinds of token, so the CLI keeps working beside the platform's sign-in.
-    // It is keyed on the Authorization header like the Cognito authorizer, so
-    // a request without one is refused before the Lambda runs, and an answer
-    // is cached for five minutes per token.
-    let userAuthOptions: apigw.MethodOptions;
-    let userAuthorizerFn: lambda.NodejsFunction | undefined;
-    if (!props.propelAuth) {
-      userAuthOptions = {
-        authorizer: new apigw.CognitoUserPoolsAuthorizer(this, 'Authorizer', {
-          cognitoUserPools: [this.userPool],
-        }),
-        authorizationType: apigw.AuthorizationType.COGNITO,
-        requestValidator,
-      };
-    } else {
-      userAuthorizerFn = new lambda.NodejsFunction(this, 'UserAuthorizerFn', {
-        entry: path.join(handlersDir, 'user-authorizer.ts'),
-        handler: 'handler',
-        runtime: Runtime.NODEJS_24_X,
-        architecture: Architecture.ARM_64,
-        environment: {
-          USER_POOL_ID: this.userPool.userPoolId,
-          PROPELAUTH_ISSUER: props.propelAuth.issuer,
-          PROPELAUTH_VERIFIER_KEY_PEM: props.propelAuth.verifierKeyPem,
-          PROPELAUTH_ORG_ID: props.propelAuth.orgId,
-          // #319: REST API surface.
-          ABCA_COMPONENT: 'api',
-        },
-        bundling: commonBundling,
-      });
-      userAuthOptions = {
-        authorizer: new apigw.RequestAuthorizer(this, 'UserAuthorizer', {
-          handler: userAuthorizerFn,
-          identitySources: [apigw.IdentitySource.header('Authorization')],
-          resultsCacheTtl: Duration.minutes(USER_AUTHORIZER_CACHE_MINUTES),
-        }),
-        authorizationType: apigw.AuthorizationType.CUSTOM,
-        requestValidator,
-      };
-    }
+    const auth = userAuthorization(this, this.userPool, requestValidator, commonBundling, props.propelAuth);
+    const userAuthOptions = auth.user;
 
     // pdf-parse is used for PDF attachment screening (text extraction).
     const attachmentScreeningBundling: lambda.BundlingOptions = {
@@ -973,7 +1003,7 @@ export class TaskApi extends Construct {
     // Collect all Lambda functions for cdk-nag suppressions
     const allFunctions: lambda.NodejsFunction[] = [createTaskFn, getTaskFn, listTasksFn, cancelTaskFn, getTaskEventsFn, getTaskReplayFn];
     if (confirmUploadsFn) allFunctions.push(confirmUploadsFn);
-    if (userAuthorizerFn) allFunctions.push(userAuthorizerFn);
+    allFunctions.push(...auth.functions);
 
     // Every `LambdaIntegration` below passes `allowTestInvoke: false`, dropping the
     // second `AWS::Lambda::Permission` per method that CDK emits by default for the
@@ -1257,8 +1287,9 @@ export class TaskApi extends Construct {
     // Default: webhook management routes stay Cognito-only. When an API key
     // table is wired, a unified REQUEST authorizer replaces Cognito on those
     // routes so they accept EITHER a Cognito JWT OR a `webhooks:manage` API
-    // key. Key *creation* stays Cognito-gated.
-    let webhookMgmtAuthOptions: apigw.MethodOptions = userAuthOptions;
+    // key. Key *creation* stays Cognito-gated. Neither ever takes a PropelAuth
+    // token: keys and webhooks outlive the org membership that token proves.
+    let webhookMgmtAuth: () => apigw.MethodOptions = auth.cognito;
 
     if (props.apiKeyTable) {
       const apiKeyEnv: Record<string, string> = {
@@ -1298,11 +1329,12 @@ export class TaskApi extends Construct {
         resultsCacheTtl: Duration.seconds(0),
       });
 
-      webhookMgmtAuthOptions = {
+      const unifiedAuthOptions: apigw.MethodOptions = {
         authorizer: webhookMgmtAuthorizer,
         authorizationType: apigw.AuthorizationType.CUSTOM,
         requestValidator,
       };
+      webhookMgmtAuth = () => unifiedAuthOptions;
 
       // --- API key management Lambdas (Cognito-authenticated — minting a key
       // requires a real interactive user) ---
@@ -1338,11 +1370,11 @@ export class TaskApi extends Construct {
       props.apiKeyTable.grantReadWriteData(deleteApiKeyFn);
 
       const apiKeys = this.api.root.addResource('api-keys');
-      apiKeys.addMethod('POST', new apigw.LambdaIntegration(createApiKeyFn, { allowTestInvoke: false }), userAuthOptions);
-      apiKeys.addMethod('GET', new apigw.LambdaIntegration(listApiKeysFn, { allowTestInvoke: false }), userAuthOptions);
+      apiKeys.addMethod('POST', new apigw.LambdaIntegration(createApiKeyFn, { allowTestInvoke: false }), auth.cognito());
+      apiKeys.addMethod('GET', new apigw.LambdaIntegration(listApiKeysFn, { allowTestInvoke: false }), auth.cognito());
 
       const apiKeyById = apiKeys.addResource('{key_id}');
-      apiKeyById.addMethod('DELETE', new apigw.LambdaIntegration(deleteApiKeyFn, { allowTestInvoke: false }), userAuthOptions);
+      apiKeyById.addMethod('DELETE', new apigw.LambdaIntegration(deleteApiKeyFn, { allowTestInvoke: false }), auth.cognito());
 
       allFunctions.push(apiKeyAuthorizerFn, createApiKeyFn, listApiKeysFn, deleteApiKeyFn);
     }
@@ -1502,6 +1534,7 @@ export class TaskApi extends Construct {
       // Management routes use the unified authorizer when an API key table is
       // wired (JWT or `webhooks:manage` key), else fall back to Cognito-only.
       const webhooks = this.api.root.addResource('webhooks');
+      const webhookMgmtAuthOptions = webhookMgmtAuth();
       const createWebhookMethod = webhooks.addMethod('POST', new apigw.LambdaIntegration(createWebhookFn, { allowTestInvoke: false }), webhookMgmtAuthOptions);
       const listWebhooksMethod = webhooks.addMethod('GET', new apigw.LambdaIntegration(listWebhooksFn, { allowTestInvoke: false }), webhookMgmtAuthOptions);
 
@@ -1558,10 +1591,7 @@ export class TaskApi extends Construct {
         id: 'AwsSolutions-IAM4',
         reason: 'AmazonAPIGatewayPushToCloudWatchLogs is the AWS-recommended managed policy for API Gateway CloudWatch logging',
       },
-      ...(props.propelAuth ? [{
-        id: 'AwsSolutions-COG4',
-        reason: 'With a PropelAuth project configured, the user routes use a REQUEST authorizer that verifies a Cognito id token from this stack\'s user pool or a PropelAuth access token for a member of the stack\'s org',
-      }] : []),
+      ...auth.nagSuppressions,
     ], true);
   }
 }

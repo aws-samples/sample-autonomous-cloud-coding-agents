@@ -27,8 +27,8 @@
  * (`extractUserGroups`). A PropelAuth user is `propelauth-<user_id>`, which cannot be a Cognito
  * `sub`, and has no groups.
  *
- * The cached answer is reused for every route with the same token, so an Allow names the whole
- * stage, not only the method that asked.
+ * API Gateway does not cache its answers (a cached Allow would outlive the token). An Allow still
+ * names the whole stage, not only the method that asked, so caching can be turned back on safely.
  */
 
 import { CognitoJwtVerifier } from 'aws-jwt-verify';

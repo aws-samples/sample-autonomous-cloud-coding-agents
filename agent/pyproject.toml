@@ -28,7 +28,7 @@ dependencies = [
     "requests==2.34.2", #https://pypi.org/project/requests/
     "fastapi==0.162.4", #https://pypi.org/project/fastapi/
     "uvicorn==0.54.0", #https://pypi.org/project/uvicorn/
-    "aws-opentelemetry-distro==0.22.0", #https://pypi.org/project/aws-opentelemetry-distro/ (0.22.0 clears GHSA-xcq7-p3pf-p88h and GHSA-f5m9-jfrj-jjj7)
+    "aws-opentelemetry-distro==0.24.0", #https://pypi.org/project/aws-opentelemetry-distro/ (0.24.0 pins opentelemetry-api 1.45.2, clearing GHSA-mf5v-w3w3-f6cg; 0.22.0 cleared GHSA-xcq7-p3pf-p88h and GHSA-f5m9-jfrj-jjj7)
     "mcp==2.3.0", #https://pypi.org/project/mcp/ (GHSA-84m7-p3x7-pcfv is fixed since 1.30.0; 2.x replaces httpx with httpx2, which src/gateway_tools.py imports)
     # CEDAR ENGINE PARITY — DO NOT BUMP IN ISOLATION.
     # cedarpy (Python, agent runtime) and @cedar-policy/cedar-wasm (TypeScript,

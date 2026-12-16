@@ -1,0 +1,19 @@
+# Advisories accepted temporarily for integrations/jira-forge-app/package-lock.json.
+# osv-scanner reads this file for lockfiles in this directory. Each entry expires so
+# the scan fails again and the finding is re-reviewed; remove an entry as soon as a
+# fixed release is available. The css-what entries match those in /osv-scanner.toml.
+
+[[IgnoredVulns]]
+id = "GHSA-2xp8-p559-r942"
+effectiveUntil = 2027-01-15
+reason = "css-what overflows its call stack parsing a deeply nested selector (every release before 8.1.0, published 2026-12-10). The only fix is css-what 8, ESM-only and two majors up, which cheerio-select (latest 2.1.0, wanting css-what ^6.1.0) does not allow yet. css-what parses only selectors written by the packages that load it, over this repository's own files: cheerio in the docs link checker and in @forge/manifest (the Jira Forge app's manifest), and svgo in the docs build, never a selector from a request; none runs in a deployed stack."
+
+[[IgnoredVulns]]
+id = "GHSA-4x64-245j-54h4"
+effectiveUntil = 2027-01-15
+reason = "css-what accepts and re-emits raw CSS delimiters in a selector (every release before 8.1.0, published 2026-12-10). The only fix is css-what 8, ESM-only and two majors up, which cheerio-select (latest 2.1.0, wanting css-what ^6.1.0) does not allow yet. css-what parses only selectors written by the packages that load it, over this repository's own files: cheerio in the docs link checker and in @forge/manifest (the Jira Forge app's manifest), and svgo in the docs build, never a selector from a request; none runs in a deployed stack."
+
+[[IgnoredVulns]]
+id = "GHSA-9j36-46c5-8qff"
+effectiveUntil = 2027-01-15
+reason = "css-what overflows its call stack serializing a deeply nested selector AST (every release before 8.1.0, published 2026-12-10). The only fix is css-what 8, ESM-only and two majors up, which cheerio-select (latest 2.1.0, wanting css-what ^6.1.0) does not allow yet. css-what parses only selectors written by the packages that load it, over this repository's own files: cheerio in the docs link checker and in @forge/manifest (the Jira Forge app's manifest), and svgo in the docs build, never a selector from a request; none runs in a deployed stack."
