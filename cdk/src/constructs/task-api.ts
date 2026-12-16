@@ -401,11 +401,13 @@ interface UserAuthorization {
   readonly nagSuppressions: { id: string; reason: string }[];
 }
 
+/** The user authorizer's handler: a fixed file of this package, not a parameter. */
+const USER_AUTHORIZER_ENTRY = path.join(__dirname, '..', 'handlers', 'user-authorizer.ts');
+
 function userAuthorization(
   scope: Construct,
   userPool: cognito.IUserPool,
   requestValidator: apigw.IRequestValidator,
-  handlersDir: string,
   bundling: lambda.BundlingOptions,
   propelAuth: PropelAuthTrust | undefined,
 ): UserAuthorization {
@@ -422,7 +424,7 @@ function userAuthorization(
   // one is refused before the Lambda runs. Answers are not cached: API Gateway would reuse an Allow for
   // the cache's whole lifetime without looking at the token's expiry again.
   const fn = new lambda.NodejsFunction(scope, 'UserAuthorizerFn', {
-    entry: path.join(handlersDir, 'user-authorizer.ts'),
+    entry: USER_AUTHORIZER_ENTRY,
     handler: 'handler',
     runtime: Runtime.NODEJS_24_X,
     architecture: Architecture.ARM_64,
@@ -715,7 +717,7 @@ export class TaskApi extends Construct {
     };
 
     // --- User routes: the Cognito authorizer, or Cognito OR PropelAuth ---
-    const auth = userAuthorization(this, this.userPool, requestValidator, handlersDir, commonBundling, props.propelAuth);
+    const auth = userAuthorization(this, this.userPool, requestValidator, commonBundling, props.propelAuth);
     const userAuthOptions = auth.user;
 
     // pdf-parse is used for PDF attachment screening (text extraction).
