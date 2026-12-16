@@ -130,7 +130,7 @@ function createStackWithAttachments(overrides?: Partial<TaskApiProps>): { stack:
 
 // Full surface: webhookTable AND apiKeyTable both provided (all tables in the
 // same app/stack — CDK forbids cross-app resource references).
-function createStackWithWebhooksAndApiKeys(): { stack: Stack; template: Template } {
+function createStackWithWebhooksAndApiKeys(overrides?: Partial<TaskApiProps>): { stack: Stack; template: Template } {
   const app = new App();
   const stack = new Stack(app, 'TestStack');
 
@@ -153,6 +153,7 @@ function createStackWithWebhooksAndApiKeys(): { stack: Stack; template: Template
     taskEventsTable,
     webhookTable,
     apiKeyTable,
+    ...overrides,
   });
 
   const template = Template.fromStack(stack);
@@ -1071,12 +1072,40 @@ describe('TaskApi construct — PropelAuth sign-in beside Cognito', () => {
     template = createStack({ propelAuth }).template;
   });
 
-  test('replaces the Cognito authorizer with one REQUEST authorizer keyed on Authorization', () => {
+  test('replaces the Cognito authorizer with one REQUEST authorizer keyed on Authorization, never cached', () => {
+    // A cached Allow would outlive the token: API Gateway does not look at its expiry again.
     template.resourceCountIs('AWS::ApiGateway::Authorizer', 1);
     template.hasResourceProperties('AWS::ApiGateway::Authorizer', {
       Type: 'REQUEST',
       IdentitySource: 'method.request.header.Authorization',
-      AuthorizerResultTtlInSeconds: 300,
+      AuthorizerResultTtlInSeconds: 0,
+    });
+  });
+
+  /** AuthorizationType of each method whose logical id names the path part. */
+  const authTypes = (t: Template, part: string): string[] => Object.entries(t.findResources('AWS::ApiGateway::Method'))
+    .filter(([id, m]) => id.toLowerCase().includes(part) && (m as { Properties: { HttpMethod: string } }).Properties.HttpMethod !== 'OPTIONS')
+    .map(([, m]) => (m as { Properties: { AuthorizationType: string } }).Properties.AuthorizationType);
+
+  test('keeps webhook management Cognito-only: a webhook outlives org membership', () => {
+    const webhooks = createStackWithWebhooks({ propelAuth }).template;
+    // Not POST /webhooks/tasks: the inbound webhook, which its own HMAC authorizer guards.
+    const types = Object.entries(webhooks.findResources('AWS::ApiGateway::Method'))
+      .filter(([id]) => /webhooks/i.test(id) && !/webhookstasks/i.test(id) && !/OPTIONS/.test(id))
+      .map(([, m]) => (m as { Properties: { AuthorizationType: string } }).Properties.AuthorizationType);
+    expect(types.length).toBe(3);
+    expect(new Set(types)).toEqual(new Set(['COGNITO_USER_POOLS']));
+    webhooks.resourceCountIs('AWS::ApiGateway::Authorizer', 3); // user, Cognito, webhook HMAC
+  });
+
+  test('keeps API key management Cognito-only, and webhook management Cognito or API key', () => {
+    const full = createStackWithWebhooksAndApiKeys({ propelAuth }).template;
+    const keyTypes = authTypes(full, 'apikeys');
+    expect(keyTypes.length).toBe(3);
+    expect(new Set(keyTypes)).toEqual(new Set(['COGNITO_USER_POOLS']));
+    // The unified authorizer (Cognito JWT or `webhooks:manage` key) never took PropelAuth tokens.
+    full.hasResourceProperties('AWS::Lambda::Function', {
+      Environment: { Variables: Match.objectLike({ API_KEY_TABLE_NAME: Match.anyValue() }) },
     });
   });
 

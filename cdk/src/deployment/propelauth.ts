@@ -31,7 +31,8 @@
  */
 
 import * as crypto from 'crypto';
-import type { Node } from 'constructs';
+import { CfnOutput } from 'aws-cdk-lib';
+import type { Construct, Node } from 'constructs';
 import type { PropelAuthTrust } from '../constructs/task-api';
 
 export const PROPELAUTH_CONTEXT_KEYS = ['propelAuthIssuer', 'propelAuthVerifierKey', 'propelAuthOrgId'] as const;
@@ -68,4 +69,21 @@ export function propelAuthFromContext(node: Node): PropelAuthTrust | undefined {
   }
 
   return { issuer, verifierKeyPem, orgId };
+}
+
+/** TaskApi props for the trust: none when there is none, so the API is unchanged. */
+export function propelAuthProps(trust: PropelAuthTrust | undefined): { propelAuth?: PropelAuthTrust } {
+  return trust ? { propelAuth: trust } : {};
+}
+
+/**
+ * The `PropelAuthOrgId` output, when the stack trusts a project. Tells the platform that installed the
+ * stack that its users can call the API, and tells `bgagent setup` not to drop the trust on a rerun.
+ */
+export function addPropelAuthOutput(scope: Construct, trust: PropelAuthTrust | undefined): void {
+  if (!trust) return;
+  new CfnOutput(scope, 'PropelAuthOrgId', {
+    value: trust.orgId,
+    description: 'PropelAuth org whose members the Task API lets in beside Cognito users',
+  });
 }

@@ -253,15 +253,22 @@ export function parseContextArgs(values: readonly string[]): Map<string, string>
   return context;
 }
 
+/** The `propelAuth*` context a stack trusting a PropelAuth project is deployed with (cdk/src/deployment/propelauth.ts). */
+const PROPELAUTH_CONTEXT_KEYS = ['propelAuthIssuer', 'propelAuthVerifierKey', 'propelAuthOrgId'] as const;
+
 /**
  * Operator context the stack was deployed with but this run would drop. A
  * dropped `networkTopology` would rebuild the VPC, which is not a feature
- * change and must not ride along with one. (Compute is read from the stack.)
+ * change and must not ride along with one. Dropped `propelAuth*` context would
+ * lock the platform's users out of the Task API: a stack with the
+ * `PropelAuthOrgId` output needs it again, unless `propelAuth=remove` says the
+ * trust is to go. (Compute is read from the stack.)
  */
 async function missingDeploymentContext(
   deps: SetupDeps,
   region: string,
   stackName: string,
+  existing: ExistingStack,
   context: ReadonlyMap<string, string>,
   repoRoot: string,
 ): Promise<string[]> {
@@ -270,6 +277,14 @@ async function missingDeploymentContext(
   const missing: string[] = [];
   if (!has('networkTopology') && (await deps.describeStack(region, `${stackName}-network`))) {
     missing.push('--context networkTopology=split');
+  }
+  const orgId = existing.outputs.get('PropelAuthOrgId');
+  if (orgId && context.get('propelAuth') !== 'remove') {
+    const values: Record<string, string> = { propelAuthIssuer: '<issuer>', propelAuthVerifierKey: '<base64 PEM>', propelAuthOrgId: orgId };
+    const dropped = PROPELAUTH_CONTEXT_KEYS.filter(key => !has(key));
+    if (dropped.length > 0) {
+      missing.push(`${dropped.map(key => `--context ${key}=${values[key]}`).join(' ')} (or --context propelAuth=remove to stop trusting PropelAuth)`);
+    }
   }
   return missing;
 }
@@ -675,7 +690,7 @@ export async function runSetup(opts: SetupOptions, deps: SetupDeps): Promise<voi
     }
   }
   if (existing) {
-    const missing = await missingDeploymentContext(deps, region, stackName, extraContext, repoRoot);
+    const missing = await missingDeploymentContext(deps, region, stackName, existing, extraContext, repoRoot);
     if (missing.length > 0) {
       throw new CliError(
         `Stack '${stackName}' was deployed with context this run would drop. Rerun with ${missing.join(' ')} `
