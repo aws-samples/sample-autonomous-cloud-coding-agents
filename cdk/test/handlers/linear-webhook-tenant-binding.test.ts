@@ -61,6 +61,7 @@ process.env.LINEAR_WORKSPACE_REGISTRY_TABLE_NAME = REGISTRY;
 import { handler } from '../../src/handlers/linear-webhook';
 import { _resetCachesForTesting } from '../../src/handlers/shared/linear-oauth-resolver';
 import { _resetActiveWorkspaceCountCache, invalidateLinearSecretCache } from '../../src/handlers/shared/linear-verify';
+import { logger } from '../../src/handlers/shared/logger';
 
 const OWN_SECRET = 'lin_wh_acmeOwnSecret';
 const STACK_WIDE_SECRET = 'lin_wh_firstWorkspaceSecret';
@@ -193,10 +194,13 @@ describe('the stack-wide fallback cannot name a tenant among several', () => {
     // a multi-tenant stack the stack-wide secret cannot say who sent this.
     withRegistry({ activeCount: 2, row: null });
 
+    const warn = jest.spyOn(logger, 'warn');
     const res = await handler(event(body(), STACK_WIDE_SECRET));
 
     expect(res.statusCode).toBe(401);
-    expect(JSON.parse(res.body).error).toMatch(/Per-workspace signing secret required/);
+    expect(JSON.parse(res.body)).toEqual({ error: 'Invalid signature' });
+    expect(warn).toHaveBeenCalledWith('Refusing the stack-wide fallback on a multi-workspace stack', expect.any(Object));
+    warn.mockRestore();
     expect(lambdaSend).not.toHaveBeenCalled();
   });
 
@@ -237,5 +241,29 @@ describe('the stack-wide fallback cannot name a tenant among several', () => {
     const invoked = lambdaSend.mock.calls[0][0] as { input: { Payload: Uint8Array } };
     const forwarded = JSON.parse(new TextDecoder().decode(invoked.input.Payload)) as Record<string, unknown>;
     expect(forwarded.verified_via_stack_wide).toBe(false);
+  });
+});
+
+describe('a signature that does not verify gets one 401 body', () => {
+  const ownRow = {
+    linear_workspace_id: WS_ACME,
+    workspace_slug: 'acme',
+    oauth_secret_arn: OAUTH_ARN,
+    status: 'active',
+    webhook_secret_owned: true,
+  };
+
+  test.each([
+    ['the stack-wide secret, for a workspace that has a secret of its own, on a single-workspace stack', { activeCount: 1, row: ownRow }, STACK_WIDE_SECRET],
+    ['a workspace that is not active', { activeCount: 2, row: { ...ownRow, status: 'revoked' } }, OWN_SECRET],
+    ['a secret that matches nothing, on a single-workspace stack', { activeCount: 1, row: null }, 'lin_wh_unknown'],
+  ])('%s', async (_case, registry, key) => {
+    withRegistry(registry);
+
+    const res = await handler(event(body(), key));
+
+    expect(res.statusCode).toBe(401);
+    expect(JSON.parse(res.body)).toEqual({ error: 'Invalid signature' });
+    expect(lambdaSend).not.toHaveBeenCalled();
   });
 });

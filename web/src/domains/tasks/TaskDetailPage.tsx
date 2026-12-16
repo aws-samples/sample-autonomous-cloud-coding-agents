@@ -367,11 +367,11 @@ export function TaskDetailPage() {
   );
 
   const description = task && (
-    <SpaceBetween direction="horizontal" size="s" alignItems="center">
+    <span style={{ display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
       <StatusBadge status={task.status} />
       {task.repo && <RouterLink href={repoHref(task.repo)}>{task.repo}</RouterLink>}
       <span>Started {formatRelativeTime(task.started_at ?? task.created_at)}</span>
-    </SpaceBetween>
+    </span>
   );
 
   return (

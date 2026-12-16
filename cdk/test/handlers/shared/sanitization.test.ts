@@ -17,7 +17,9 @@
  *  SOFTWARE.
  */
 
+import * as fs from 'fs';
 import { runInNewContext } from 'node:vm';
+import * as path from 'path';
 import { sanitizeExternalContent } from '../../../src/handlers/shared/sanitization';
 
 /** What stands for the rest of a text whose tags are not gone at the limit on passes. */
@@ -332,5 +334,14 @@ describe('sanitizeExternalContent', () => {
     expect(result).toContain('[SANITIZED_PREFIX]');
     expect(result).toContain('[SANITIZED_INSTRUCTION]');
     expect(result).toContain('Normal text with');
+  });
+
+  // Shared with agent/tests/test_sanitization.py: the agent's sanitizer has to give the same text.
+  const sharedVectors = JSON.parse(
+    fs.readFileSync(path.join(__dirname, '..', '..', '..', '..', 'contracts', 'sanitization-vectors.json'), 'utf-8'),
+  ) as { vectors: { input: string; expected: string; note: string }[] };
+
+  test.each(sharedVectors.vectors)('gives the text of contracts/sanitization-vectors.json for $note', ({ input, expected }) => {
+    expect(sanitizeExternalContent(input)).toBe(expected);
   });
 });

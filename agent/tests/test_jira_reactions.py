@@ -306,6 +306,36 @@ class TestTransitionChannelGate:
 
 
 class TestStartTransitionSelection:
+    def test_signs_the_request_of_the_shared_app_actor_vector(self, monkeypatch):
+        """cdk/test/handlers/shared/jira-app-actor.test.ts and
+        integrations/jira-forge-app/test/proxy.test.js load the same file: the
+        two clients and the Forge proxy must agree on what is signed."""
+        import json
+        from pathlib import Path
+
+        vector = json.loads(
+            (
+                Path(__file__).resolve().parents[2] / "contracts" / "jira-app-actor-vectors.json"
+            ).read_text(encoding="utf-8")
+        )
+        monkeypatch.setenv("JIRA_APP_ACTOR_CONFIGURED", "1")
+        monkeypatch.setenv(
+            "JIRA_APP_ACTOR_PROXY_URL",
+            "https://install.webtrigger.atlassian.app/public/trigger",
+        )
+        monkeypatch.setenv("JIRA_APP_ACTOR_SHARED_SECRET", vector["secret"])
+        with (
+            patch("jira_reactions.time.time", return_value=int(vector["timestamp"]) + 0.999),
+            patch("jira_reactions.requests.post", return_value=_resp(500)) as post,
+        ):
+            transition_task_started("jira", JIRA_META)
+
+        assert post.call_count == 1
+        assert post.call_args.kwargs["data"].decode() == vector["body"]
+        headers = post.call_args.kwargs["headers"]
+        assert headers["X-Bgagent-Timestamp"] == vector["timestamp"]
+        assert headers["X-Bgagent-Signature"] == vector["signature"]
+
     def test_uses_app_actor_for_transition_read_and_write(self, monkeypatch):
         import json
 

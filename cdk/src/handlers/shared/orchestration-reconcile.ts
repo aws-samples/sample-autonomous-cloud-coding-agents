@@ -148,18 +148,18 @@ export function computeReconcilePlan(
       }
     }
     const queue = [outcome.sub_issue_id];
-    const skipped = new Set<string>();
+    const seen = new Set<string>();
     while (queue.length > 0) {
       const cur = queue.shift()!;
       for (const dependentId of dependents.get(cur) ?? []) {
-        if (skipped.has(dependentId)) continue;
+        if (seen.has(dependentId)) continue;
+        seen.add(dependentId);
         const cur_status = statusOf.get(dependentId);
         // Only skip children that haven't already started/finished.
         // A child already ``released``/``succeeded``/``failed`` is left
         // as-is (its own terminal event reconciles it).
         if (cur_status === 'blocked' || cur_status === 'ready') {
           setStatus(dependentId, 'skipped');
-          skipped.add(dependentId);
         }
         queue.push(dependentId);
       }

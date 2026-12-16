@@ -2,7 +2,7 @@
 
 **Status:** proposed
 **Date:** 2026-05-19
-**Last-updated:** 2026-11-24
+**Last-updated:** 2026-12-11
 
 ## Context
 
@@ -125,7 +125,7 @@ Progressive build-out:
 **Tier 3 — Remote CI (5–20 min, authoritative, gates merge)**
 
 - Full test matrix (multiple Node versions if applicable)
-- Security scans. The required job `Secrets, deps, and workflow scan` (`.github/workflows/security-pr.yml`) runs on every pull request and merge-queue entry: gitleaks over the commits of the change, the silent-success-masking rules over the whole repository, the Semgrep registry packs for the findings the change adds, OSV deps and zizmor, and it builds the agent image when `agent/Dockerfile`, `.dockerignore` or a file the Dockerfile copies by name (`agent/pyproject.toml`, `agent/uv.lock`, `agent/prepare-commit-msg.sh`, `agent/managed-settings.json`) changed, or when a file under a directory it copies whole (`agent/src`, `agent/policies`, `agent/workflows`, `contracts`) was deleted or renamed. The weekly suite (`.github/workflows/security.yml`) runs every scanner even when an earlier one fails, adds the full Semgrep SAST, Grype, Retire.js, shellcheck (which the build also runs), Bandit and the Trivy image scan, and reports to one rolling issue
+- Security scans. The required job `Secrets, deps, and workflow scan` (`.github/workflows/security-pr.yml`) runs on every pull request and merge-queue entry: gitleaks over the commits of the change, the silent-success-masking rules over the whole repository outside its test directories (`.semgrepignore`), the Semgrep registry packs for the findings the change adds, zizmor, the OSV dependency scan of the whole lockfiles when the change touches a lockfile or an `osv-scanner.toml` (the weekly suite and the pre-push hook run it whatever changed), and it builds the agent image and scans it with Trivy when `agent/Dockerfile`, `.dockerignore` or a file the Dockerfile copies by name (`agent/pyproject.toml`, `agent/uv.lock`, `agent/prepare-commit-msg.sh`, `agent/managed-settings.json`) changed, or when a file under a directory it copies whole (`agent/src`, `agent/policies`, `agent/workflows`, `contracts`) was deleted or renamed. The weekly suite (`.github/workflows/security.yml`) runs every scanner even when an earlier one fails, adds the full Semgrep SAST, Grype, Retire.js, shellcheck (which the build also runs) and Bandit, scans the agent image with Trivy whatever changed, and reports to one rolling issue
 - CDK diff against deployed stack
 - Multi-account deployment verification
 - E2E tests against real AWS services
@@ -229,3 +229,4 @@ Escape hatches must be explicit (noted in PR description, not silent).
 - 2026-11-20 — Tier 0 also runs the type check of cdk, cli and web when one of their TypeScript files is staged (#260). The build runs the same checks and stays the gate (decision unchanged).
 - 2026-11-21 — Tier 0 also runs shellcheck when a shell script is staged (#278). The build and the security suite run the same check over every shell script (decision unchanged).
 - 2026-11-24 — The `deploy` and `integ` workflows were removed as unused; the Tier 2a tests are the integration check that CI runs. CI now makes no AWS call: Tier 3 no longer deploys, compares against a deployed stack or tests in a real account. The manual task `mise //cdk:integ` and its smoke test went with the `integ` workflow: nothing ran it any more, and no run of it in CI had completed since the workflow's call of it was repaired (#1048). Removed the section "Residual risk acceptance — fork PR integ execution": the risk it accepted, fork-authored test code running with the deploy role, ended with the `integ` workflow (decision unchanged).
+- 2026-12-11 — The required pull-request job runs the OSV dependency scan only when the change touches a lockfile or an `osv-scanner.toml`, no longer on every pull request and merge-queue entry. The weekly suite and the pre-push hook run it whatever changed. When the job builds the agent image, it now also scans it with Trivy (#235); the weekly suite and the pre-push hook scan the image whatever changed (decision unchanged).

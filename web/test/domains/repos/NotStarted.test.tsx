@@ -18,7 +18,7 @@
  */
 
 import createWrapper from '@cloudscape-design/components/test-utils/dom';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { delay, http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import { renderRoute } from '../../helpers/render';
@@ -166,10 +166,10 @@ describe('Linear on the New task form', () => {
     const { router } = renderRoute('/tasks/new?repo=acme%2Fweb-frontend');
     fireEvent.click(await screen.findByRole('radio', { name: /Hand over a Linear issue/ }));
     const picker = createWrapper(document.body).findAutosuggest('[data-testid="linear-picker"]')!;
-    picker.focus();
+    act(() => picker.focus());
     fireEvent.change(screen.getByRole('combobox', { name: 'Linear issue' }), { target: { value: 'locale' } });
     await waitFor(() => expect(picker.findDropdown().findOptions().length).toBeGreaterThan(0));
-    picker.selectSuggestionByValue("WEB-11 Date picker ignores the user's locale");
+    act(() => picker.selectSuggestionByValue("WEB-11 Date picker ignores the user's locale"));
     fireEvent.click(screen.getByRole('button', { name: 'Start task' }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/repos/acme/web-frontend'));
     expect(mockData.linear['acme/web-frontend'][0].issues.find((i) => i.identifier === 'WEB-11')!.labels).toContain('bgagent');

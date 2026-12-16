@@ -71,10 +71,12 @@ def test_validator_matches_fixture(fixture: dict) -> None:
     )
 
 
-def test_fixture_dir_present_and_nonempty() -> None:
-    """Guard against a silent empty-glob regression."""
+def test_corpus_has_not_shrunk() -> None:
+    """Guard against a lost fixture, and against a silent empty-glob regression."""
     assert _FIXTURE_DIR.is_dir()
-    assert len(_FIXTURES) >= 1
+    # ponytail: a floor, not the exact count. Raise it when fixtures are added: until
+    # then a new fixture can be lost unnoticed.
+    assert len(_FIXTURES) >= 22
 
 
 def test_corpus_covers_each_valid_and_invalid() -> None:

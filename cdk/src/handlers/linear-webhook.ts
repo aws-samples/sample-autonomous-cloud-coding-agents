@@ -179,7 +179,8 @@ export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayPr
         logger.warn('Linear webhook from revoked workspace — rejecting without stack-wide fallback', {
           linear_workspace_id: payload.organizationId,
         });
-        return jsonResponse(401, { error: 'Workspace not active' });
+        // Same 401 body as a signature mismatch, here and where the stack-wide fallback is refused; the log line has the reason.
+        return jsonResponse(401, { error: 'Invalid signature' });
       } else if (result === 'shared-secret') {
         // The signature matched, but against a secret this workspace shares with
         // another on the same stack — so it proves the sender knows SOME tenant's
@@ -212,7 +213,7 @@ export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayPr
           active_workspace_count: activeWorkspaces,
           remedy: 'bgagent linear update-webhook-secret <slug>',
         });
-        return jsonResponse(401, { error: 'Per-workspace signing secret required' });
+        return jsonResponse(401, { error: 'Invalid signature' });
       }
 
       if (!await verifyLinearRequest(WEBHOOK_SECRET_ARN, signature, event.body)) {
