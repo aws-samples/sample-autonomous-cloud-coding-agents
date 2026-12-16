@@ -36,13 +36,29 @@ jobs:
           body="$(jq -n --arg release "$RELEASE" 'if $release == "" then {} else {release: $release} end')"
           rollout() {
             # Safe to retry: the API leaves a deployment that is already deploying or at the release alone.
-            curl -fsS --retry 5 --retry-all-errors --retry-delay 20 --max-time 600 \
+            # curl retries 5xx and 429 answers and network errors; other answers are handled below.
+            status="$(curl -sS --retry 5 --retry-all-errors --retry-delay 20 --max-time 600 \
               -X POST "${API_URL%/}/admin/rollout" \
               -H "Authorization: Bearer $OPERATOR_TOKEN" -H "Content-Type: application/json" \
-              -d "$body" -o rollout.json
+              -d "$body" -o rollout.json -w '%{http_code}')"
+            if [ "$status" = 409 ]; then
+              # The release asked for is no longer the latest. A newer release's own run rolls that one out
+              # (runs queue in the `rollout` concurrency group), so this run stops rather than deploy it.
+              jq -r '.detail' rollout.json || cat rollout.json
+              echo "::notice::A newer release is the latest now; its own run rolls it out"
+              exit 0
+            fi
+            if [ "$status" != 200 ]; then
+              cat rollout.json
+              echo "::error::The factory API answered $status"
+              exit 1
+            fi
             jq . rollout.json
           }
           rollout
+          # From here on, ask for the release this run started with, even when run by hand without a tag: the
+          # API would otherwise resolve the latest release on every call, and could switch to a newer one.
+          body="$(jq -c '{release: .abca_ref}' rollout.json)"
           # A deployment still building an older release is listed under `waiting`: it can only be deployed
           # once that build ends, and each call records the builds that ended. So call again until none waits.
           deadline=$(( $(date +%s) + 3600 ))
