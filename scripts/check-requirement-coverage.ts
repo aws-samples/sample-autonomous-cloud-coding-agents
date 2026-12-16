@@ -83,10 +83,16 @@ for (const pkg of ['cdk', 'cli', 'web'] as const) {
   // check:coverage-thresholds-sync verifies these collection patterns against Jest and Vitest.
   const patterns = pkg === 'web' ? thresholds.vitest.web.include
     : thresholds.jest[pkg].testMatch.map(pattern => pattern.replace(/^<rootDir>\//, ''));
-  const ignored = pkg === 'web' ? [] : thresholds.jest[pkg].testPathIgnorePatterns.map(pattern => new RegExp(pattern));
+  // The Jest contract excludes literal directory paths. Flag a future regexp here
+  // so the gate cannot silently count files that Jest skips.
+  const ignored = pkg === 'web' ? [] : thresholds.jest[pkg].testPathIgnorePatterns;
+  for (const pattern of ignored) {
+    if (!/^\/(?:[\w-]+\/)+$/.test(pattern)) fail(`${pkg}: unsupported Jest path exclusion ${pattern}`);
+  }
   for (const file of globSync(patterns, { cwd: pkg, exclude: ['**/node_modules/**'] }).sort()) {
     const path = `${pkg}/${file}`;
-    if (ignored.some(pattern => pattern.test(resolve(path)))) continue;
+    const absolute = resolve(path);
+    if (ignored.some(directory => absolute.includes(directory))) continue;
     for (const [index, line] of readFileSync(path, 'utf8').split('\n').entries()) {
       if (!/^\s*(describe|test|it)\b(?![.\w]*\.(skip|todo|failing)\b)/.test(line)) continue;
       // Any number of digits: a mistyped ID is reported below, not skipped.
