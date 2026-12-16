@@ -186,6 +186,21 @@ describe('configure command', () => {
     expect(fs.existsSync(credentials)).toBe(false);
   });
 
+  test.each([
+    ['is not JSON', '{'],
+    ['holds a field of the wrong type', JSON.stringify({
+      api_url: 'https://a.example.com/v1/', region: 'us-east-1', user_pool_id: 'p', client_id: 'c', stack_name: 5,
+    })],
+  ])('drops cached tokens when the config file it found %s', async (_name, config) => {
+    const credentials = path.join(tmpDir, 'credentials.json');
+    fs.writeFileSync(path.join(tmpDir, 'config.json'), config);
+    fs.writeFileSync(credentials, '{}');
+    await makeConfigureCommand().parseAsync([
+      'node', 'test', '--api-url', 'https://a.example.com/v1/', '--region', 'us-east-1', '--user-pool-id', 'p', '--client-id', 'c',
+    ]);
+    expect(fs.existsSync(credentials)).toBe(false);
+  });
+
   test('--stack-name allows explicit overrides for individual fields', async () => {
     fetchConfigureBundleFromStackMock.mockResolvedValue({
       api_url: 'https://api.example.com/v1/',

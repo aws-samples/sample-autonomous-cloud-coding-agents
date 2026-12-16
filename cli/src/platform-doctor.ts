@@ -52,6 +52,7 @@ import { makeClient } from './ua';
  * `GetFoundationModel` was handed a profile id it cannot resolve.
  */
 const GEO_PREFIX_RE = new RegExp(`^(?:${BEDROCK_GEO_PREFIXES.join('|')})\\.`);
+const API_PROBE_TIMEOUT_MS = 10_000;
 
 /**
  * Default foundation model checked when no onboarded repo specifies model_id.
@@ -485,7 +486,7 @@ async function checkApiReachable(apiUrl: string | null): Promise<DoctorCheckResu
 
   const url = `${apiUrl.replace(/\/+$/, '')}/tasks`;
   try {
-    const response = await fetch(url, { method: 'GET' });
+    const response = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(API_PROBE_TIMEOUT_MS) });
     // Unauthenticated list returns 401 when the gateway + authorizer are wired.
     if (response.status === 401 || response.status === 403) {
       return { id, label, status: 'pass', detail: `API responded (${response.status}) at ${url}` };

@@ -136,7 +136,7 @@ describe('the sections of the page', () => {
     ]);
   });
 
-  it('say nowhere that a merge or a review is out of sight: the three sentences that did', () => {
+  it('say nowhere that a merge or a review is out of sight: the three sentences that did (SB-10, SB-18)', () => {
     expect(SECTIONS[1].notMeasured).toBe('Not measured by ABCA: change failure rate and time to restore, which need deploy and incident data, and'
       + ' whether a merged change was later reverted.');
     // The page times the first review; what it cannot see is the time people spend on reviewing.
@@ -147,7 +147,7 @@ describe('the sections of the page', () => {
   });
 });
 
-describe('the bubbles of the numbers that rest on a read of GitHub', () => {
+describe('the bubbles of the numbers that rest on a read of GitHub (SB-03, SB-04, SB-06, SB-08, SB-09)', () => {
   it.each([
     ['Time to merged pull request', 'How long it takes, from the moment you submit a task, until its pull request is merged.'],
     [WAITING, 'New pull requests that are still open on GitHub more than 7 days after their task finished.'],
@@ -195,7 +195,7 @@ describe('the bubbles of the numbers that rest on a read of GitHub', () => {
   });
 });
 
-describe('a tile over a busy month', () => {
+describe('a tile over a busy month (SB-01 to SB-17)', () => {
   it.each([
     ['Time to verified pull request', '24m', 'Median of 26 verified pull requests. 9 in 10 within 58m. Typically 1m of it before the agent started.'],
     [
@@ -329,21 +329,21 @@ describe('a tile over a busy month', () => {
     expect(tile('Time to merged pull request').detail?.(period)).toBe(detail);
   });
 
-  it('says of one review among several pull requests when it came, not when reviews typically come', () => {
+  it('says of one review among several pull requests when it came, not when reviews typically come (SB-04)', () => {
     expect(tile('Time to merged pull request').detail?.(month({ first_review_s: { p50: 21600, p90: 21600, count: 1 } }))).toBe(
       `Median of 20 merged pull requests. 9 in 10 within 3d${NO_BREAK_SPACE}2h.`
       + ' 1 of them had a review by someone else, 6h after the task finished.',
     );
   });
 
-  it('says that the reviews came before the task had finished, when the API counts their time as 0', () => {
+  it('says that the reviews came before the task had finished, when the API counts their time as 0 (SB-04)', () => {
     expect(tile('Time to merged pull request').detail?.(month({ first_review_s: { p50: 0, p90: 3600, count: 18 } }))).toBe(
       `Median of 20 merged pull requests. 9 in 10 within 3d${NO_BREAK_SPACE}2h.`
       + ' 18 of them had a review by someone else, typically before the task had finished.',
     );
   });
 
-  it('leaves out what the period does not have: no touchpoint, every cost recorded, no pull request still open or not read', () => {
+  it('leaves out what the period does not have: no touchpoint, every cost recorded, no pull request still open or not read (SB-08, SB-12, SB-13, SB-14)', () => {
     const smooth = month({ touchpoints: NO_TOUCHPOINT, uncosted: 0, pull_requests: states(26, 2, 0, 0) });
     expect(tile('Human touchpoints per verified pull request').value(smooth)).toBe('0');
     expect(tile('Human touchpoints per verified pull request').detail?.(smooth)).toBe('None in this period.');
@@ -352,7 +352,7 @@ describe('a tile over a busy month', () => {
     expect(tile('Merged, so far').detail?.(smooth)).toBe('26 of 28 new pull requests that ABCA has read on GitHub. 2 closed without merging.');
   });
 
-  it('does not round a few touchpoints over many pull requests down to none', () => {
+  it('does not round a few touchpoints over many pull requests down to none (SB-12, SB-14)', () => {
     const rare = month({ touchpoints: { approve: 1, clarify: 0, follow_up: 0, cancel: 0 }, pull_requests: states(40, 0, 0, 0) });
     expect(tile('Human touchpoints per verified pull request').value(rare)).toBe('<0.1');
     expect(tile('Human touchpoints per verified pull request').detail?.(rare))
@@ -371,7 +371,7 @@ describe('a tile over a busy month', () => {
   });
 });
 
-describe('a tile with nothing to divide by', () => {
+describe('a tile with nothing to divide by (SB-01, SB-05, SB-07, SB-10, SB-11, SB-12, SB-13, SB-16)', () => {
   it.each([
     ['Time to verified pull request', null, 'No verified pull request in this period.'],
     ['Waited in line', '14%', '1 of 7 tasks that waited in line or started'],
@@ -406,27 +406,27 @@ describe('a tile with nothing to divide by', () => {
     expect(tile(label).detail?.(quiet)).toBe(reason);
   });
 
-  it('states the numerator only when there is one', () => {
+  it('states the numerator only when there is one (SB-12, SB-13)', () => {
     const idle = month({ outcomes: NO_VERIFIED_PR, touchpoints: NO_TOUCHPOINT, uncosted: 0, pull_requests: states(0, 0, 2, 0) });
     expect(tile('Human touchpoints per verified pull request').detail?.(idle)).toBe('No verified pull request in this period.');
     expect(tile('Spend per verified pull request').detail?.(idle))
       .toBe('No verified pull request in this period. $107.12 spent on 45 tasks that write code and started.');
   });
 
-  it('says of the spend only that there is no verified pull request, when no task that writes code started', () => {
+  it('says of the spend only that there is no verified pull request, when no task that writes code started (SB-13)', () => {
     const noCoding = month({ outcomes: NO_VERIFIED_PR, gated: NOTHING, spend_usd: 0, uncosted: 0 });
     expect(tile('Spend per verified pull request').value(noCoding)).toBeNull();
     expect(tile('Spend per verified pull request').detail?.(noCoding)).toBe('No verified pull request in this period.');
   });
 
-  it('says both when no pull request was verified and no task that writes code and started has a recorded cost', () => {
+  it('says both when no pull request was verified and no task that writes code and started has a recorded cost (SB-13)', () => {
     const unknown = month({ outcomes: NO_VERIFIED_PR, gated: { count: 0, total: 6 }, spend_usd: 0, uncosted: 6 });
     expect(tile('Spend per verified pull request').detail?.(unknown))
       .toBe('No verified pull request in this period. None of the 6 tasks that write code and started has a recorded cost.');
   });
 });
 
-describe('the numbers over the merged pull requests of a period', () => {
+describe('the numbers over the merged pull requests of a period (SB-03, SB-08, SB-09)', () => {
   /** A period of the month in which no pull request is merged. */
   function unmerged(pullRequests: ScoreboardPeriod['pull_requests'], newPullRequests: Partial<ScoreboardPeriod['outcomes']> = {}): ScoreboardPeriod {
     return month({
@@ -494,26 +494,26 @@ describe('the numbers over the merged pull requests of a period', () => {
     expect(tile('Merged, so far').detail?.(period)).toBe(detail);
   });
 
-  it('names them under no other of the three tiles: only "Merged, so far" counts a total', () => {
+  it('names them under no other of the three tiles: only "Merged, so far" counts a total (SB-03, SB-09)', () => {
     const period = unmerged(states(0, 0, 0, 1), { verified_pr: 3, unverified_pr: 0 });
     for (const label of ['Time to merged pull request', 'Merged without being sent back']) {
       expect(tile(label).detail?.(period)).toBe('ABCA has not read the new pull request of this period on GitHub.');
     }
   });
 
-  it('says nothing of reviews when no merged pull request had one by someone else', () => {
+  it('says nothing of reviews when no merged pull request had one by someone else (SB-04)', () => {
     expect(tile('Time to merged pull request').detail?.(month({ first_review_s: null })))
       .toBe(`Median of 20 merged pull requests. 9 in 10 within 3d${NO_BREAK_SPACE}2h.`);
   });
 
-  it('does not set the touchpoints and the spend against merged pull requests while none is merged', () => {
+  it('does not set the touchpoints and the spend against merged pull requests while none is merged (SB-14)', () => {
     const period = unmerged(states(0, 2, 5, 0));
     expect(tile('Human touchpoints per verified pull request').detail?.(period))
       .toBe('36 in all: 20 approval requests · 6 questions from the agent · 8 follow-ups · 2 cancelled');
     expect(tile('Spend per verified pull request').detail?.(period)).toBe('$107.12 on 45 tasks that write code and started. 3 have no recorded cost.');
   });
 
-  it('sets them against the merged pull requests of a period without a verified one: a pull request can be merged without a passed build', () => {
+  it('sets them against the merged pull requests of a period without a verified one: a pull request can be merged without a passed build (SB-14)', () => {
     const week = { ...WEEK.current, pull_requests: states(2, 0, 0, 0) };
     expect(tile('Human touchpoints per verified pull request').detail?.(week)).toBe(
       'No verified pull request in this period. 5 in all: 2 approval requests · 1 question from the agent · 1 follow-up · 1 cancelled.'
@@ -525,7 +525,7 @@ describe('the numbers over the merged pull requests of a period', () => {
     );
   });
 
-  it('names in the spend sentence the pull requests of an orchestration: their tasks are in the spend, and their merges never count', () => {
+  it('names in the spend sentence the pull requests of an orchestration: their tasks are in the spend, and their merges never count (SB-13, SB-14)', () => {
     const period = month({
       outcomes: { ...MONTH.current.outcomes, verified_pr: 22, unverified_pr: 0 },
       pull_requests: states(2, 0, 3, 1),
@@ -539,7 +539,7 @@ describe('the numbers over the merged pull requests of a period', () => {
   });
 });
 
-describe(`"${WAITING}", the one number of the whole response`, () => {
+describe(`"${WAITING}", the one number of the whole response (SB-06)`, () => {
   /** What the tile shows for a response: its number, the line under it, the tasks it links. */
   function shown(board: Scoreboard) {
     const waiting = tile(WAITING, board);
@@ -595,7 +595,7 @@ describe(`"${WAITING}", the one number of the whole response`, () => {
   });
 });
 
-describe('previousLine', () => {
+describe('previousLine (SB-01, SB-03, SB-05 to SB-13, SB-15 to SB-17)', () => {
   it.each([
     ['Time to verified pull request', '31m in the 30 days before'],
     ['Time to merged pull request', `1d${NO_BREAK_SPACE}9h in the 30 days before`],
@@ -679,7 +679,7 @@ describe('the sentences around the tiles', () => {
   });
 });
 
-describe('outcomes', () => {
+describe('outcomes (SB-18)', () => {
   it('lists the six outcomes with their share of the finished tasks and the slot of their bar part', () => {
     expect(outcomeRows(MONTH.current).map((row) => [row.outcome, row.label, row.count, row.share, row.slot])).toEqual([
       ['verified_pr', 'Verified pull request', 26, '50%', 0],

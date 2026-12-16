@@ -105,7 +105,7 @@ Beyond per-task descriptions, you can customize how the agent works on your repo
 |---|---|
 | `CLAUDE.md` or `.claude/CLAUDE.md` | Project-level instructions (build commands, conventions, constraints, architecture) |
 | `.claude/rules/*.md` | Path-scoped rules (e.g. `testing.md`, `api-conventions.md`) |
-| `.claude/settings.json` | Project settings (hooks, env vars). Permissions have no effect since the agent runs in `bypassPermissions` mode. |
+| `.claude/settings.json` | Project settings (hooks, env vars, permission rules). `allow` rules add nothing, since the agent runs in `bypassPermissions` mode; `deny` rules still block, and so do `ask` rules, since nobody can answer the prompt. |
 | `.claude/agents/` | Custom subagent definitions |
 | `.mcp.json` | MCP server configurations (requires dependencies installed in the container) |
 

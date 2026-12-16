@@ -17,12 +17,21 @@
  *  SOFTWARE.
  */
 
+import * as fs from 'fs';
+import * as path from 'path';
 import {
+  type JiraAppActorRequest,
   requestJiraAppActor,
   signJiraAppActorRequest,
   validateJiraAppActorProxyUrl,
 } from '../../../src/handlers/shared/jira-app-actor';
 import { logger } from '../../../src/handlers/shared/logger';
+
+// Shared with agent/tests/test_jira_reactions.py and integrations/jira-forge-app/test/proxy.test.js:
+// the two clients and the Forge proxy must agree on what is signed.
+const appActorVector = JSON.parse(
+  fs.readFileSync(path.join(__dirname, '..', '..', '..', '..', 'contracts', 'jira-app-actor-vectors.json'), 'utf-8'),
+) as { secret: string; timestamp: string; request: JiraAppActorRequest; body: string; signature: string };
 
 const CONFIG = {
   proxyUrl: 'https://install.webtrigger.atlassian.app/public/trigger-id',
@@ -59,6 +68,19 @@ describe('validateJiraAppActorProxyUrl', () => {
       ),
     ).toBeNull();
   });
+
+  test.each([
+    ['a plain http scheme', 'http://install.webtrigger.atlassian.app/public/id'],
+    ['the Forge suffix inside another domain', 'https://install.webtrigger.atlassian.app.evil.example/public/id'],
+    ['the Forge domain without an installation label', 'https://webtrigger.atlassian.app/public/id'],
+    ['a user name', 'https://user@install.webtrigger.atlassian.app/public/id'],
+    ['a password', 'https://:pw@install.webtrigger.atlassian.app/public/id'],
+    ['a fragment', 'https://install.webtrigger.atlassian.app/public/id#frag'],
+    ['a path outside /public/', 'https://install.webtrigger.atlassian.app/private/id'],
+    ['text that is not a URL', 'not a url'],
+  ])('refuses %s', (_condition, url) => {
+    expect(validateJiraAppActorProxyUrl(url)).toBeNull();
+  });
 });
 
 describe('signJiraAppActorRequest', () => {
@@ -88,6 +110,25 @@ describe('requestJiraAppActor', () => {
       signJiraAppActorRequest(CONFIG.sharedSecret, headers['X-Bgagent-Timestamp'], body),
     );
     expect(headers.Authorization).toBeUndefined();
+  });
+
+  test('signs and sends the request of contracts/jira-app-actor-vectors.json', async () => {
+    const { secret, timestamp, request, body, signature } = appActorVector;
+    expect(signJiraAppActorRequest(secret, timestamp, body)).toBe(signature);
+
+    jest.spyOn(Date, 'now').mockReturnValue(Number(timestamp) * 1000 + 999);
+    const fetchMock = jest.fn().mockResolvedValue(response(200, '{}'));
+    await requestJiraAppActor(
+      { proxyUrl: CONFIG.proxyUrl, sharedSecret: secret },
+      request,
+      fetchMock as unknown as typeof fetch,
+    );
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const headers = init.headers as Record<string, string>;
+    expect(init.body).toBe(body);
+    expect(headers['X-Bgagent-Timestamp']).toBe(timestamp);
+    expect(headers['X-Bgagent-Signature']).toBe(signature);
   });
 
   test('rejects invalid local configuration without calling fetch', async () => {

@@ -474,9 +474,7 @@ def _get_issue_transitions(
         # nosemgrep: py-silent-success-masking -- Jira transitions are best-effort on bad responses
         return None
     # A well-formed response is a JSON object. Guard against valid-but-unexpected
-    # JSON (``null``, a bare list, a scalar) — ``.get`` would raise
-    # AttributeError, which is NOT best-effort: it propagates out of the pipeline
-    # hook and flips the task to FAILED (#605).
+    # JSON (``null``, a bare list, a scalar): ``.get`` would raise AttributeError (#605).
     if not isinstance(payload, dict):
         log("WARN", "jira_reactions: issue GET returned non-object JSON — skipping")
         return None

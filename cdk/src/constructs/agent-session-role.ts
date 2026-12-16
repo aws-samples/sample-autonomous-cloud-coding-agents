@@ -113,15 +113,13 @@ export interface AgentSessionRoleProps {
  * the compute role if assume fails — so model invocation never breaks.
  */
 export class AgentSessionRole extends Construct {
-  /** Actions sufficient for the agent's DynamoDB access. Excludes Scan. */
+  /** The agent's item reads and writes on its task's rows. No Scan (it ignores leading keys), no DeleteItem, no BatchWriteItem (the agent calls neither). */
   private static readonly DDB_ITEM_ACTIONS = [
     'dynamodb:GetItem',
     'dynamodb:BatchGetItem',
     'dynamodb:Query',
     'dynamodb:PutItem',
     'dynamodb:UpdateItem',
-    'dynamodb:DeleteItem',
-    'dynamodb:BatchWriteItem',
     'dynamodb:ConditionCheckItem',
   ];
 
