@@ -45,6 +45,15 @@ describe('verifyGitHubSignature', () => {
     expect(verifyGitHubSignature(SECRET_VALUE, signed(body), body)).toBe(true);
   });
 
+  // The secret, payload and signature that GitHub publishes for testing a
+  // verifier ("Validating webhook deliveries"): `signed` made none of them.
+  test("accepts the signature of GitHub's published example, for its payload only", () => {
+    const secret = "It's a Secret to Everybody";
+    const header = 'sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17';
+    expect(verifyGitHubSignature(secret, header, 'Hello, World!')).toBe(true);
+    expect(verifyGitHubSignature(secret, header, 'Hello, World?')).toBe(false);
+  });
+
   test('rejects when signature mismatches', () => {
     const body = '{"hello":"world"}';
     expect(verifyGitHubSignature('wrong', signed(body), body)).toBe(false);

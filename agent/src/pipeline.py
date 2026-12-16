@@ -56,7 +56,7 @@ from telemetry import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Callable, Generator
 
     from workflow import Workflow
 
@@ -374,6 +374,21 @@ def _should_post_start_comment(channel_source: str | None, workflow_id: str) -> 
     return channel_source != "jira" or workflow_id != "coding/pr-iteration-v1"
 
 
+def _advisory[**P, T](call: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> T | None:
+    """Run a channel status call; one that raises is logged and yields ``None``.
+
+    The reaction, the start comment and the state moves show the task's state
+    on the issue. They never decide the task.
+    """
+    try:
+        return call(*args, **kwargs)
+    except Exception as e:
+        name = getattr(call, "__name__", call)
+        log("WARN", f"{name} failed; it does not decide the task: {type(e).__name__}: {e}")
+        # nosemgrep: py-silent-success-masking -- an advisory status call must not fail the task
+        return None
+
+
 def _react_linear_task_finished(
     config: TaskConfig,
     *,
@@ -396,7 +411,8 @@ def _react_linear_task_finished(
             resolve_linear_api_token(config.channel_metadata, force=True)
         except Exception as e:
             log("WARN", f"Linear token was not resolved again: {type(e).__name__}: {e}")
-    react_task_finished(
+    _advisory(
+        react_task_finished,
         config.channel_source,
         config.channel_metadata,
         success=success,
@@ -1057,7 +1073,7 @@ def _task_environ_restored() -> Generator[None]:
 # Around the whole call, not only the lines that set the variables. build_config and the runner
 # write the environment too, and the failure handler masks the token by the value it finds there.
 @_task_environ_restored()
-def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
+def run_task(  # noqa: C901 -- 45, down from 53 when the ceiling of 15 was set; must not grow
     repo_url: str = "",
     task_description: str = "",
     issue_number: str = "",
@@ -1363,7 +1379,8 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
             # pr-review) never transition — the orchestration panel owns the
             # parent's state, and a planning run shouldn't advance the issue.
             linear_transition_state = not config.read_only
-            linear_eyes_reaction_id = react_task_started(
+            linear_eyes_reaction_id = _advisory(
+                react_task_started,
                 config.channel_source,
                 config.channel_metadata,
                 transition_state=linear_transition_state,
@@ -1374,7 +1391,8 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
             # Best-effort; failures are logged, never block.
             workflow_id = (config.resolved_workflow or {}).get("id", DEFAULT_WORKFLOW_ID)
             if _should_post_start_comment(config.channel_source, workflow_id):
-                comment_task_started(
+                _advisory(
+                    comment_task_started,
                     config.channel_source,
                     config.channel_metadata,
                 )
@@ -1385,7 +1403,8 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
             # Part of the Early-ACK block (moved before setup_repo with the 👀
             # and start comment) so board state updates immediately, not after
             # the multi-minute baseline build.
-            transition_task_started(
+            _advisory(
+                transition_task_started,
                 config.channel_source,
                 config.channel_metadata,
             )
@@ -1732,7 +1751,8 @@ def run_task(  # noqa: C901 -- 53 when the ceiling of 15 was set; must not grow
                 # build-failed PR leaves the card In Progress with the failure
                 # comment. No-op for non-Jira tasks; best-effort.
                 if build_passed:
-                    transition_pr_opened(
+                    _advisory(
+                        transition_pr_opened,
                         config.channel_source,
                         config.channel_metadata,
                     )

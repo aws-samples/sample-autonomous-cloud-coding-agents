@@ -99,7 +99,7 @@ submit_gate() {
   local sleep_args=(--microvm-sleep-after "$SLEEP_S") window_args=()
   [[ ${SLEEP_FLAG:-} == none ]] && sleep_args=()
   [[ -n ${WINDOW_S:-} ]] && window_args=(--approval-timeout "$WINDOW_S")
-  bg submit --repo "$REPO" --max-turns 40 --max-budget 3 "${sleep_args[@]}" "${window_args[@]}" --output json \
+  bg submit --repo "$REPO" --max-turns 40 --max-budget 3 ${sleep_args[@]+"${sleep_args[@]}"} ${window_args[@]+"${window_args[@]}"} --output json \
     --task "MicroVM acceptance $RUN-$1: create docs/accept-$RUN-$1.env containing EXAMPLE_FLAG=false using your file-write tool (not shell redirection). If that is denied, create docs/accept-$RUN-$1.example with the same content instead. Commit on a new branch named abca-accept-$RUN-$1 and open a pull request. Change nothing else." \
     | jq -r '.task_id'
 }

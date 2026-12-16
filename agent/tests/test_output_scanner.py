@@ -286,6 +286,7 @@ class TestScanToolOutput:
 
     # ---- Slack tokens ----
 
+    # Shown red: SLACK_TOKEN removed from output_scanner.py (seeded locally on 681770d5, 2026-12-11)
     def test_detects_slack_token(self):
         # Assembled here so that this file holds no token-shaped literal.
         token = "xo" + "xb-" + "1234567890-abcdefghijklmno"
@@ -679,6 +680,16 @@ class TestScanToolOutput:
         result = scan_tool_output(content)
         assert result.has_sensitive_content is False
         assert result.duration_ms >= 0
+
+    # Shown red: keep an unfinished key (seeded locally on 007745f6, 2026-12-16)
+    def test_incomplete_final_line_and_multiline_key_are_withheld(self, monkeypatch):
+        import output_scanner
+
+        prefix = "retained\n-----BEGIN PRIVATE KEY-----\n"
+        monkeypatch.setattr(output_scanner, "_MAX_SCAN_LENGTH", len(prefix) + 12)
+        result = scan_tool_output(prefix + "EXAMPLE\n" * 8 + "-----END PRIVATE KEY-----\n")
+        assert result.redacted_content == "retained\n" + output_scanner._SCAN_LIMIT_MARKER
+        assert result.findings == ["SCAN_LIMIT exceeded"]
 
     def test_duration_is_recorded(self):
         content = "AKIAIOSFODNN7EXAMPLE"

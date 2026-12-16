@@ -498,7 +498,8 @@ describe('several workspaces: the signature must attest the workspace', () => {
     const o = await deliver(issueEvent(T.C.id, T.C.project, T.C.actor), STACK_WIDE_SECRET);
     expectNoTask(o);
     expect(o.status).toBe(401);
-    expect(o.error).toMatch(/Per-workspace signing secret required/);
+    expect(o.error).toBe('Invalid signature');
+    expect(o.warnings).toContain('Refusing the stack-wide fallback on a multi-workspace stack');
     expect(o.forwarded).toBeUndefined();
   });
 
@@ -513,6 +514,7 @@ describe('several workspaces: the signature must attest the workspace', () => {
     expectNoTask(o);
     expect(o.status).toBe(401);
     expect(o.error).toMatch(/Invalid signature/);
+    expect(o.warnings).not.toContain('Refusing the stack-wide fallback on a multi-workspace stack');
   });
 
   test('the stack-wide secret naming an unregistered workspace is refused', async () => {
@@ -585,6 +587,7 @@ describe('several workspaces: the signature must attest the workspace', () => {
     const o = await deliver(issueEvent(T.B.id, T.B.project, T.B.actor), T.B.secret!);
     expectNoTask(o);
     expect(o.status).toBe(401);
+    expect(o.warnings).toContain('Linear webhook from revoked workspace — rejecting without stack-wide fallback');
   });
 });
 

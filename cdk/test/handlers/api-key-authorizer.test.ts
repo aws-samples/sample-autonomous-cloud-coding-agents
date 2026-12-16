@@ -152,6 +152,7 @@ describe('api-key-authorizer — API key path', () => {
     expect(result.policyDocument.Statement[0].Effect).toBe('Allow');
   });
 
+  // Shown red: scope check of api-key-authorizer.ts disabled (seeded locally on 681770d5, 2026-12-11)
   test('Deny when the key lacks the required scope', async () => {
     mockDdbSend.mockResolvedValueOnce(activeRecord({ scopes: ['tasks:read'] }));
     const result = await handler(makeEvent({ 'X-API-Key': RAW_KEY }));

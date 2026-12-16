@@ -249,7 +249,7 @@ bgagent watch <TASK_ID>
 bgagent watch <TASK_ID> --output json
 ```
 
-Exit codes: `0` on `COMPLETED`, `1` on `FAILED` / `CANCELLED` / `TIMED_OUT`, `2` when the CLI gives up because the API kept failing (the task may still be running: run the command again to resume). Press Ctrl+C to exit early without affecting the task.
+The command exits with `0` on `COMPLETED`, `1` on `FAILED` / `CANCELLED` / `TIMED_OUT`, or `2` when repeated API failures prevent it from continuing. Run the command again to resume. Pressing Ctrl+C exits with `130`, including while the CLI is reading a finished task's events. The task itself keeps its status.
 
 ### Steering a running task (nudge)
 

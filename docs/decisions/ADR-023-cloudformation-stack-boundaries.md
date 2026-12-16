@@ -1,11 +1,11 @@
 # ADR-023: Optional network stack and deployment budgets
 
-**Status:** proposed
+**Status:** accepted
 **Date:** 2026-09-21
 **Last-updated:** 2026-11-24
 **Issue:** [#852](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/852)
 
-Per the [ADR lifecycle](./README.md#lifecycle), this decision remains proposed while its implementing PR is in review and becomes accepted when that PR merges. This record does not approve or waive the existing-stack migration criteria in #852.
+Accepted under the [ADR lifecycle](./README.md#lifecycle): the implementing pull request, [#912](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/912), merged on 2026-10-07. This record does not approve or waive the existing-stack migration criteria in #852.
 
 ## Context
 

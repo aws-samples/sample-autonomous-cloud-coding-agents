@@ -1179,12 +1179,13 @@ describe('AgentStack', () => {
     });
   });
 
-  test('wires all three DLQ-depth alarms to the alerts topic (#629)', () => {
-    // FanOut, ApprovalMetricsPublisher, and screenshot processor DLQ alarms
+  test('wires all four DLQ-depth alarms to the alerts topic (#629)', () => {
+    // FanOut, ApprovalMetricsPublisher, screenshot processor and orchestration reconciler DLQ alarms
     // must each carry an AlarmActions entry — otherwise a
     // poison-pill pile-up stays silent (the whole point of #629).
-    const alarms = template.findResources('AWS::CloudWatch::Alarm');
-    const dlqAlarmsWithActions = Object.values(alarms).filter((r: any) => {
+    const alarms = [template, ...nestedStacks.map(nested => nested.template)]
+      .flatMap(t => Object.values(t.findResources('AWS::CloudWatch::Alarm')));
+    const dlqAlarmsWithActions = alarms.filter((r: any) => {
       const dims: Array<{ Name: string }> = r.Properties?.Dimensions ?? [];
       const isSqsDepth =
         r.Properties?.Namespace === 'AWS/SQS' &&
@@ -1194,11 +1195,29 @@ describe('AgentStack', () => {
         Array.isArray(r.Properties?.AlarmActions) && r.Properties.AlarmActions.length > 0;
       return isSqsDepth && hasActions;
     });
-    expect(dlqAlarmsWithActions).toHaveLength(3);
+    expect(dlqAlarmsWithActions).toHaveLength(4);
     // Each action must reference the operational-alerts topic.
     for (const alarm of dlqAlarmsWithActions) {
       expect(JSON.stringify((alarm as any).Properties.AlarmActions)).toContain('OperationalAlerts');
     }
+
+    // The reconciler's alarm is in the maintenance stack, so its queue is the value that the
+    // root passes for the parameter the dimension names.
+    const queueDepth = { Namespace: 'AWS/SQS', MetricName: 'ApproximateNumberOfMessagesVisible' };
+    concurrencyMaintenance.hasResourceProperties('AWS::CloudWatch::Alarm', {
+      ...queueDepth,
+      Dimensions: [{ Name: 'QueueName' }],
+      Statistic: 'Maximum',
+      Period: 300,
+      Threshold: 1,
+      EvaluationPeriods: 1,
+      ComparisonOperator: 'GreaterThanOrEqualToThreshold',
+      TreatMissingData: 'notBreaching',
+    });
+    const [reconcilerAlarm] = Object.values(concurrencyMaintenance.findResources('AWS::CloudWatch::Alarm', { Properties: queueDepth }));
+    const { parameters } = nestedStacks.find(nested => nested.path === 'TestAgentStack/ConcurrencyMaintenance')!;
+    expect(parameters[reconcilerAlarm.Properties.Dimensions[0].Value.Ref])
+      .toEqual({ 'Fn::GetAtt': [expect.stringMatching(/^OrchestrationReconcilerReconcilerDlq/), 'QueueName'] });
   });
 
   test('wires the 80/100 budget alarms to the alerts topic (#471)', () => {
@@ -1252,7 +1271,7 @@ describe('AgentStack', () => {
       'root': Array(9).fill(notifiesTopic),
       'TestAgentStack/AgentRegistryStack': [],
       'TestAgentStack/RegistryApi': [],
-      'TestAgentStack/ConcurrencyMaintenance': Array(2).fill(notifiesTopic),
+      'TestAgentStack/ConcurrencyMaintenance': Array(3).fill(notifiesTopic),
       // On by default with Linear and AgentCore; the consent page has no alarms of its own.
       'TestAgentStack/LinearVaultConsentPageStack': [],
     });

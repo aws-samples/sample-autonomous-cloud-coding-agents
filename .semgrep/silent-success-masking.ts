@@ -132,3 +132,33 @@ function okReturnInTryBody(items: string[]): string[] {
     throw new Error(`trim failed: ${String(err)}`);
   }
 }
+
+function maskedSingleQuotedString(s: string): string {
+  try {
+    return JSON.stringify(parse(s));
+  } catch {
+    // ruleid: ts-silent-success-masking
+    return '';
+  }
+}
+
+function maskedEmptyTemplate(s: string): string {
+  try {
+    return JSON.stringify(parse(s));
+  } catch {
+    // ruleid: ts-silent-success-masking
+    return ``;
+  }
+}
+
+function maskedBoundWithFinally(s: string): Record<string, unknown> | null {
+  try {
+    return parse(s);
+  } catch (err) {
+    log(String(err));
+    // ruleid: ts-silent-success-masking
+    return null;
+  } finally {
+    log("done");
+  }
+}

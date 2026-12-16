@@ -2,6 +2,8 @@
 
 **Status:** accepted
 **Date:** 2026-05-19
+**Last-updated:** 2026-12-11
+**Enforced by:** review only
 
 ## Context
 
@@ -137,3 +139,7 @@ After retargeting, the remaining PRs form a shorter stack rooted on `main`. This
 - [Stacked Diffs — Pragmatic Engineer](https://newsletter.pragmaticengineer.com/p/stacked-diffs)
 - RFC #120 — first formal use of this pattern in ABCA
 - Issue #129 — implementation of this ADR
+
+## Changelog
+
+- 2026-12-11 — Added the header line `**Enforced by:** review only`: no check fails on the size of a pull request, its base branch or a missing position statement (decision unchanged).

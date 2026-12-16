@@ -214,8 +214,12 @@ _REPLACEMENTS = {"CONNECTION_STRING": _connection_string_marker}
 # Public API
 # ---------------------------------------------------------------------------
 
-# Scan only the first 5 MB of tool output to bound regex execution time.
+# Maximum number of characters to scan in one string.
 _MAX_SCAN_LENGTH = 5_000_000
+# Stands for the rest of a longer output: that part is not scanned and not returned.
+_SCAN_LIMIT_MARKER = "[Output redacted: not screened beyond the scan limit]"
+_SCAN_LIMIT_FINDING = "SCAN_LIMIT exceeded"
+_PRIVATE_KEY_BEGIN = re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----")
 
 
 def scan_tool_output(content: str | None) -> ScanResult:
@@ -223,16 +227,22 @@ def scan_tool_output(content: str | None) -> ScanResult:
 
     Non-string values should be converted to ``str`` before calling.
     ``None`` and empty strings short-circuit to a clean result.
-    Content exceeding ``_MAX_SCAN_LENGTH`` is truncated before scanning.
+    For longer strings, return complete screened lines plus ``_SCAN_LIMIT_MARKER``.
+    A partial final line or private key cannot be screened in isolation.
     """
     if not content:
         return ScanResult(has_sensitive_content=False, redacted_content=content or "")
 
-    if len(content) > _MAX_SCAN_LENGTH:
-        content = content[:_MAX_SCAN_LENGTH]
-
     start = time.monotonic()
     findings: list[str] = []
+    marker = ""
+    if len(content) > _MAX_SCAN_LENGTH:
+        # A credential can straddle the cut. Keep complete lines so the regular
+        # expressions see the entire token, including any required closing delimiter.
+        end = content.rfind("\n", 0, _MAX_SCAN_LENGTH + 1)
+        content = content[: min(end + 1, _MAX_SCAN_LENGTH)]
+        findings.append(_SCAN_LIMIT_FINDING)
+        marker = _SCAN_LIMIT_MARKER
     redacted = content
 
     for label, pattern in _PATTERNS:
@@ -241,10 +251,14 @@ def scan_tool_output(content: str | None) -> ScanResult:
             replace = _REPLACEMENTS.get(label, lambda _m, label=label: f"[REDACTED-{label}]")
             redacted = pattern.sub(replace, redacted)
 
+    if marker and (opening := _PRIVATE_KEY_BEGIN.search(redacted)):
+        # Complete PEM blocks were already replaced. This one ends beyond the
+        # last retained line, so none of it can be returned.
+        redacted = redacted[: opening.start()]
     elapsed_ms = (time.monotonic() - start) * 1000
     return ScanResult(
         has_sensitive_content=len(findings) > 0,
-        redacted_content=redacted,
+        redacted_content=redacted + marker,
         findings=findings,
         duration_ms=elapsed_ms,
     )

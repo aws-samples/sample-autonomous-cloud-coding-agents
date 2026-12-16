@@ -198,7 +198,6 @@ export default [
       'prefer-const': ['error', { ignoreReadBeforeAssign: true }],
       // Rules of the recommended sets that still have findings. Each one stays off
       // until its findings are fixed; delete the line to turn the rule on.
-      '@typescript-eslint/no-explicit-any': 'off',
       'no-useless-assignment': 'off',
 
       // TypeScript rules
@@ -264,6 +263,9 @@ export default [
       '@typescript-eslint/no-implied-eval': 'error',
       '@typescript-eslint/no-unsafe-unary-minus': 'error',
       '@typescript-eslint/restrict-plus-operands': 'error',
+      // A switch over a union names every member or has a default, so that a member
+      // added later is not passed over in silence.
+      '@typescript-eslint/switch-exhaustiveness-check': ['error', { considerDefaultExhaustiveForUnions: true }],
 
       // Import rules (import/ -> import-x/)
       'import-x/no-extraneous-dependencies': ['error', {
@@ -383,6 +385,25 @@ export default [
     },
   },
 
+  // The files that held an explicit any when the rule was switched on (25 lines). A file
+  // leaves this list when its last one is gone; no file joins it.
+  {
+    files: [
+      'scripts/generate-bootstrap-template.ts',
+      'src/handlers/cleanup-pending-uploads.ts',
+      'src/handlers/confirm-uploads.ts',
+      'src/handlers/get-task-events.ts',
+      'src/handlers/reconcile-concurrency.ts',
+      'src/handlers/shared/attachment-screening.ts',
+      'src/handlers/shared/create-task-core.ts',
+      'src/handlers/shared/resolve-url-attachments.ts',
+      'src/handlers/shared/ua.ts',
+    ],
+    rules: {
+      '@typescript-eslint/no-explicit-any': 'off',
+    },
+  },
+
   // Override: tests legitimately use inline literals (fixtures, assertions)
   {
     files: ['test/**/*.{ts,tsx,mts,cts}'],
@@ -393,6 +414,8 @@ export default [
       // Table-driven assertions and long expected strings read better on one line
       // than wrapped.
       '@stylistic/max-len': 'off',
+      // Mocks and partial fixtures are typed loosely: about 280 lines in over 30 test files.
+      '@typescript-eslint/no-explicit-any': 'off',
       // NOTE: `no-shadow` is deliberately NOT relaxed here. It is
       // correctness-adjacent in test code — a shadowed `row` or `mock` inside a
       // nested describe is a common way to assert against the wrong fixture and
