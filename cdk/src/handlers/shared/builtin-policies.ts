@@ -113,7 +113,9 @@ when { context.file_path like "*/.git/*" };
 @rule_id("drop_table")
 forbid (principal, action == Agent::Action::"execute_bash", resource)
 when { context.command like "*DROP TABLE*"
-    || context.command like "*drop table*" }
+    || ((context.command like "psql *" || context.command like "mysql *"
+         || context.command like "sqlite3 *" || context.command like "mariadb *")
+        && context.command like "*drop table*") }
 unless { context has literal_search && context.literal_search };
 `;
 
@@ -192,7 +194,8 @@ when { context has force_push_destination
 @category("destructive")
 forbid (principal, action == Agent::Action::"execute_bash", resource)
 when { if context has force_push_destination
-    then ["main", "prod"].contains(context.force_push_destination)
+    then ["main", "prod", "production"].contains(context.force_push_destination)
+        || context.force_push_destination like "prod-*"
     else context.command like "*git push --force origin main*"
     || context.command like "*git push --force origin prod*"
     || context.command like "*git push -f origin main*"
@@ -216,7 +219,8 @@ when { if context has force_push_destination
 @category("destructive")
 forbid (principal, action == Agent::Action::"execute_bash", resource)
 when { if context has push_destination
-    then ["main", "master", "prod"].contains(context.push_destination)
+    then ["main", "master", "prod", "production"].contains(context.push_destination)
+        || context.push_destination like "prod-*"
         || context.push_destination like "release/*"
     else context.command like "*git push origin main*"
     || context.command like "*git push origin master*"

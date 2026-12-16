@@ -97,6 +97,10 @@ BUILTIN_RULES: dict[str, tuple[str, list[Call], Call]] = {
             Call("Bash", "mysql -e 'DROP TABLE orders'"),
             Call("Bash", 'psql -c "drop table users"'),
             Call("Bash", "mysql -e 'drop table orders'"),
+            Call("Bash", "sqlite3 app.db 'drop table orders'"),
+            Call("Bash", "mariadb -e 'drop table orders'"),
+            Call("Bash", "sqlite3 test.db 'drop table old_rows'"),
+            Call("Bash", "mariadb warehouse -e 'drop table old_rows'"),
         ],
         Call("Bash", 'psql -c "SELECT count(*) FROM users"'),
     ),
@@ -179,6 +183,8 @@ BUILTIN_RULES: dict[str, tuple[str, list[Call], Call]] = {
             Call("Bash", "git push origin master"),
             Call("Bash", "git push origin prod"),
             Call("Bash", "git push origin release/1.2"),
+            Call("Bash", "git push origin production 2>&1"),
+            Call("Bash", "git push origin feature && git push origin main"),
             Call("Bash", "cd repo && git push origin main && git status"),
             Call("Bash", "cd repo && git push origin master && git status"),
             Call("Bash", "cd repo && git push origin prod && git status"),
@@ -315,6 +321,12 @@ def test_rule_leaves_a_similar_call_alone(rule_id: str, call: Call) -> None:
     [
         "rg -n 'drop table' migrations",
         'grep -Rni "DROP TABLE" db/migrations',
+        'git commit -m "refactor: drop table-driven tests"',
+        'gh pr create --title "cleanup" --body "drop tables nobody reads"',
+        'grep -c "drop table" a.sql',
+        "git push -u origin feature/x && git pull origin main",
+        'git push -u origin feature/x && gh pr create --title "fix(api):prod config" --body b',
+        "git push -u origin main-menu 2>&1 | tail -3",
         "git push -u origin maintenance/cleanup",
         "git push origin HEAD:production-fix",
         "git push upstream HEAD:maintenance/cleanup",
@@ -326,7 +338,9 @@ def test_literal_search_and_nonprotected_push_do_not_require_approval(command: s
 
 
 # Shown red: refs/heads/ left in target (seeded locally on 007745f6, 2026-12-16)
-@pytest.mark.parametrize("branch", ["main", "master", "prod", "release/1.2"])
+@pytest.mark.parametrize(
+    "branch", ["main", "master", "prod", "production", "prod-eu", "release/1.2"]
+)
 def test_push_to_a_fully_qualified_protected_destination_needs_approval(branch: str) -> None:
     decision = _decide(Call("Bash", f"git push -u origin HEAD:refs/heads/{branch}"))
     assert decision.outcome == Outcome.REQUIRE_APPROVAL
@@ -342,7 +356,7 @@ def test_force_push_to_an_unprotected_destination_keeps_the_general_approval() -
 
 
 # Shown red: refs/heads/ left in force target (seeded locally on 007745f6, 2026-12-16)
-@pytest.mark.parametrize("branch", ["main", "prod"])
+@pytest.mark.parametrize("branch", ["main", "prod", "production", "prod-eu"])
 def test_force_push_to_a_fully_qualified_protected_destination_has_high_severity(
     branch: str,
 ) -> None:
@@ -354,7 +368,7 @@ def test_force_push_to_a_fully_qualified_protected_destination_has_high_severity
 
 # Shown red: search matched only part of the line (seeded locally on 007745f6, 2026-12-16)
 def test_an_unclassified_shell_line_keeps_the_sql_hard_deny() -> None:
-    decision = _decide(Call("Bash", "cd migrations && rg -n 'drop table' ."))
+    decision = _decide(Call("Bash", "cd migrations && rg -n 'DROP TABLE' ."))
     assert decision.outcome == Outcome.DENY
     assert decision.reason == "Hard-deny: drop_table"
 

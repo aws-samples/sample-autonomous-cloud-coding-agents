@@ -386,6 +386,15 @@ describe('ApiClient', () => {
   });
 
   describe('catchUpEvents', () => {
+    test('stops an event stream that keeps returning a cursor', async () => {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({ data: [], pagination: { next_token: 'again', has_more: true } }),
+      });
+      await expect(client.catchUpEvents('abc', 'cursor')).rejects.toThrow('exceeded 100 pages');
+      expect(mockFetch).toHaveBeenCalledTimes(100);
+    });
+
     test('returns first page when server says no more', async () => {
       const events = [
         { event_id: '01ARZ3NDEKTSV4RRFFQ69G5FB0', event_type: 'agent_turn', timestamp: 't1', metadata: {} },

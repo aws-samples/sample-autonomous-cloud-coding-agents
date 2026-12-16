@@ -75,9 +75,6 @@ function createStack(overrides?: {
     sortKey: { name: 'event_id', type: dynamodb.AttributeType.STRING },
   });
 
-  const userConcurrencyTable = new dynamodb.Table(stack, 'UserConcurrencyTable', {
-    partitionKey: { name: 'user_id', type: dynamodb.AttributeType.STRING },
-  });
   const taskApprovalsTable = overrides?.withApprovals
     ? new dynamodb.Table(stack, 'TaskApprovalsTable', {
       partitionKey: { name: 'task_id', type: dynamodb.AttributeType.STRING },
@@ -109,7 +106,6 @@ function createStack(overrides?: {
     taskTable,
     taskEventsTable,
     taskApprovalsTable,
-    userConcurrencyTable,
     githubTokenSecret,
     memoryId: overrides?.memoryId,
     agentMemory,
@@ -646,7 +642,6 @@ describe('EcsAgentCluster construct', () => {
             Match.objectLike({ Name: 'CLAUDE_CODE_USE_BEDROCK', Value: '1' }),
             Match.objectLike({ Name: 'TASK_TABLE_NAME', Value: Match.anyValue() }),
             Match.objectLike({ Name: 'TASK_EVENTS_TABLE_NAME', Value: Match.anyValue() }),
-            Match.objectLike({ Name: 'USER_CONCURRENCY_TABLE_NAME', Value: Match.anyValue() }),
             Match.objectLike({ Name: 'LOG_GROUP_NAME', Value: Match.anyValue() }),
             // K14: ECS big-box substrate raises the build-verify cap so a
             // slow-but-healthy CI-parity build isn't mis-flagged as a timeout.
@@ -772,9 +767,6 @@ describe('EcsAgentCluster construct', () => {
       const taskTable = mk('TaskTable');
       const taskEventsTable = mk('TaskEventsTable');
       const taskApprovalsTable = mk('TaskApprovalsTable');
-      const userConcurrencyTable = new dynamodb.Table(stack, 'UserConcurrencyTable', {
-        partitionKey: { name: 'user_id', type: dynamodb.AttributeType.STRING },
-      });
       const githubTokenSecret = new secretsmanager.Secret(stack, 'GitHubTokenSecret');
       const sessionRole = new AgentSessionRole(stack, 'AgentSessionRole', {
         assumingRoles: [
@@ -793,7 +785,6 @@ describe('EcsAgentCluster construct', () => {
         taskTable,
         taskEventsTable,
         taskApprovalsTable,
-        userConcurrencyTable,
         githubTokenSecret,
         agentSessionRole: sessionRole,
       });
@@ -911,9 +902,6 @@ describe('EcsAgentCluster payload bucket (#502)', () => {
       partitionKey: { name: 'task_id', type: dynamodb.AttributeType.STRING },
       sortKey: { name: 'event_id', type: dynamodb.AttributeType.STRING },
     });
-    const userConcurrencyTable = new dynamodb.Table(stack, 'UserConcurrencyTable', {
-      partitionKey: { name: 'user_id', type: dynamodb.AttributeType.STRING },
-    });
     const githubTokenSecret = new secretsmanager.Secret(stack, 'GitHubTokenSecret');
     const payloadBucket = new s3.Bucket(stack, 'PayloadBucket');
 
@@ -922,7 +910,6 @@ describe('EcsAgentCluster payload bucket (#502)', () => {
       agentImageAsset,
       taskTable,
       taskEventsTable,
-      userConcurrencyTable,
       githubTokenSecret,
       payloadBucket,
     });
@@ -986,9 +973,6 @@ describe('EcsAgentCluster artifacts bucket (#299 ECS-parity)', () => {
       partitionKey: { name: 'task_id', type: dynamodb.AttributeType.STRING },
       sortKey: { name: 'event_id', type: dynamodb.AttributeType.STRING },
     });
-    const userConcurrencyTable = new dynamodb.Table(stack, 'UserConcurrencyTable', {
-      partitionKey: { name: 'user_id', type: dynamodb.AttributeType.STRING },
-    });
     const githubTokenSecret = new secretsmanager.Secret(stack, 'GitHubTokenSecret');
     const artifactsBucket = new s3.Bucket(stack, 'ArtifactsBucket');
 
@@ -997,7 +981,6 @@ describe('EcsAgentCluster artifacts bucket (#299 ECS-parity)', () => {
       agentImageAsset,
       taskTable,
       taskEventsTable,
-      userConcurrencyTable,
       githubTokenSecret,
       artifactsBucket,
     });

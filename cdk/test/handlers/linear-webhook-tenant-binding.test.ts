@@ -61,6 +61,7 @@ process.env.LINEAR_WORKSPACE_REGISTRY_TABLE_NAME = REGISTRY;
 import { handler } from '../../src/handlers/linear-webhook';
 import { _resetCachesForTesting } from '../../src/handlers/shared/linear-oauth-resolver';
 import { _resetActiveWorkspaceCountCache, invalidateLinearSecretCache } from '../../src/handlers/shared/linear-verify';
+import { logger } from '../../src/handlers/shared/logger';
 
 const OWN_SECRET = 'lin_wh_acmeOwnSecret';
 const STACK_WIDE_SECRET = 'lin_wh_firstWorkspaceSecret';
@@ -193,10 +194,13 @@ describe('the stack-wide fallback cannot name a tenant among several', () => {
     // a multi-tenant stack the stack-wide secret cannot say who sent this.
     withRegistry({ activeCount: 2, row: null });
 
+    const warn = jest.spyOn(logger, 'warn');
     const res = await handler(event(body(), STACK_WIDE_SECRET));
 
     expect(res.statusCode).toBe(401);
     expect(JSON.parse(res.body)).toEqual({ error: 'Invalid signature' });
+    expect(warn).toHaveBeenCalledWith('Refusing the stack-wide fallback on a multi-workspace stack', expect.any(Object));
+    warn.mockRestore();
     expect(lambdaSend).not.toHaveBeenCalled();
   });
 

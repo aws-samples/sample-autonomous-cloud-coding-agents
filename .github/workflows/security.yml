@@ -204,7 +204,7 @@ jobs:
           if [ -n "${number}" ]; then
             gh issue comment "${number}" --body-file "${body_file}"
           else
-            gh issue create --title "${title}" --label bug --assignee krokoko --body-file "${body_file}"
+            gh issue create --title "${title}" --label bug --body-file "${body_file}"
           fi
 
       - name: Fail job if security suite failed

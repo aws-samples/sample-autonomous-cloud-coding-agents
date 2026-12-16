@@ -70,5 +70,7 @@ when { context.file_path like "*/.git/*" };
 @rule_id("drop_table")
 forbid (principal, action == Agent::Action::"execute_bash", resource)
 when { context.command like "*DROP TABLE*"
-    || context.command like "*drop table*" }
+    || ((context.command like "psql *" || context.command like "mysql *"
+         || context.command like "sqlite3 *" || context.command like "mariadb *")
+        && context.command like "*drop table*") }
 unless { context has literal_search && context.literal_search };

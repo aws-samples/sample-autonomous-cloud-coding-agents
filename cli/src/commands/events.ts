@@ -18,15 +18,10 @@
  */
 
 import { Command } from 'commander';
-import { ApiClient } from '../api-client';
+import { ApiClient, MAX_EVENT_PAGES } from '../api-client';
 import { CliError } from '../errors';
 import { formatEvents, formatJson } from '../format';
 import { Pagination, TaskEvent } from '../types';
-
-/** Defensive cap on pagination drains with ``--all`` so a runaway/looping
- *  ``next_token`` cannot spin forever. At 100 events/page this covers 10k
- *  events — far beyond any real task's event stream. */
-const MAX_PAGES = 100;
 
 export function makeEventsCommand(): Command {
   return new Command('events')
@@ -58,12 +53,12 @@ export function makeEventsCommand(): Command {
         } else {
           console.log(formatEvents(events));
           if (pagination.has_more) {
-            // Only reachable when the defensive MAX_PAGES cap tripped with
+            // Only reachable when the defensive MAX_EVENT_PAGES cap tripped with
             // pages still remaining — without this notice a capped drain
             // looks identical to a complete one. (The --limit cap clears
             // has_more, so it never lands here.)
             console.error(
-              `\n(Stopped after ${MAX_PAGES} pages — more events exist. `
+              `\n(Stopped after ${MAX_EVENT_PAGES} pages — more events exist. `
               + 'Use --output json to get a resume token.)',
             );
           }
@@ -87,7 +82,7 @@ export function makeEventsCommand(): Command {
 }
 
 /** Follow ``next_token`` until the server reports no more pages, the
- *  defensive ``MAX_PAGES`` cap trips, or ``limit`` total events have been
+ *  defensive ``MAX_EVENT_PAGES`` cap trips, or ``limit`` total events have been
  *  collected. With ``--all``, ``limit`` caps the TOTAL events returned, so
  *  it is enforced here client-side rather than forwarded as a per-page
  *  size (the server's ``limit`` param is a page size, which would make
@@ -100,7 +95,7 @@ export function makeEventsCommand(): Command {
  *    off the end, so that cursor points PAST the dropped events and a
  *    script following it would silently skip them. The cap is the caller
  *    saying "I only want N" — the honest cursor is "done".
- *  - ``MAX_PAGES`` cap hit → the last page's live cursor (``has_more``
+ *  - ``MAX_EVENT_PAGES`` cap hit → the last page's live cursor (``has_more``
  *    still true) so JSON consumers can resume; the text path prints a
  *    truncation notice. */
 async function drainAllEvents(
@@ -112,7 +107,7 @@ async function drainAllEvents(
   let nextToken: string | undefined;
   let pagination: Pagination = { next_token: null, has_more: false };
 
-  for (let page = 0; page < MAX_PAGES; page += 1) {
+  for (let page = 0; page < MAX_EVENT_PAGES; page += 1) {
     // 100 is the largest page the server returns; its default is 50.
     const result = await client.getTaskEvents(taskId, { nextToken, limit: 100 });
     events.push(...result.data);

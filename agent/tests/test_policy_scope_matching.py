@@ -108,6 +108,7 @@ def test_bash_pattern_scope_pre_approves_one_command_with_its_redirections(
             f"PY=1 {_PUSH} PATH=src pytest",
             id="a glob with a wildcard in the variable name",
         ),
+        pytest.param("CI=* npm test*", f"CI=1 {_PUSH} npm test", id="wildcard assignment value"),
         pytest.param("CI=1 pytest*", f"CI=1 pytest=1 {_PUSH}", id="one more than its glob has"),
         pytest.param(
             "AWS_PROFILE=dev terraform apply*",

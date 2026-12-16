@@ -75,6 +75,7 @@ def _grown(*paths: str) -> tuple[int, list[str]]:
     [
         pytest.param("# noqa: C901 -- 16 when the ceiling was set", "16", id="above its record"),
         pytest.param("# noqa: C901 -- 17 when the ceiling was set", None, id="at its record"),
+        pytest.param("# noqa: C901 -- 18 when the ceiling was set", None, id="below its record"),
         pytest.param("# noqa: C901", "nothing", id="no record"),
     ],
 )

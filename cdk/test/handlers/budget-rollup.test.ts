@@ -141,6 +141,14 @@ describe('budget rollup handler', () => {
   });
 
   // Shown red: returned null above the scoreboard bound (seeded locally on 007745f6, 2026-12-16)
+  test('counts the exact scoreboard bound without warning', async () => {
+    const rollup = await loadRollup();
+    const stdout = jest.spyOn(process.stdout, 'write').mockReturnValue(true);
+    expect(rollup.parseTaskCostEvent(recordWith({ cost_usd: { S: String(LARGEST_COST_USD) } })))
+      .toEqual({ ...PARSED, costUsd: LARGEST_COST_USD });
+    expect(stdout).not.toHaveBeenCalled();
+  });
+
   test.each([LARGEST_COST_USD + 0.01, 1e9])('warns and counts a cost above the scoreboard bound: %s', async cost => {
     const rollup = await loadRollup();
     const stdout = jest.spyOn(process.stdout, 'write').mockReturnValue(true);

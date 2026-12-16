@@ -802,7 +802,6 @@ export class AgentStack extends Stack {
         // pseudocode line 793). Kept in sync with the AgentCore
         // lifecycle configuration below so drift is visible. 8 hours.
         AGENTCORE_MAX_LIFETIME_S: '28800',
-        USER_CONCURRENCY_TABLE_NAME: userConcurrencyTable.table.tableName,
         // Per-task SessionRole: the agent assumes this with session tags
         // {user_id, repo, task_id} and uses the scoped creds for tenant-data
         // (DDB/S3) access. Resolved lazily — the role lists runtime.role as an
@@ -1302,7 +1301,6 @@ export class AgentStack extends Stack {
         taskTable: taskTable.table,
         taskEventsTable: taskEventsTable.table,
         taskApprovalsTable: taskApprovalsTable.table,
-        userConcurrencyTable: userConcurrencyTable.table,
         // ECS parity: NUDGES_TABLE_NAME in the container env, without which the
         // agent's nudge reader is off. No task-role grant: the agent reads the
         // table through the SessionRole, which lists it above.

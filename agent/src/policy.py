@@ -167,7 +167,10 @@ _REF_NAME = r"[A-Za-z0-9_/][A-Za-z0-9_./-]*"
 _LITERAL_PUSH = re.compile(
     r"[ \t]*git[ \t]+push[ \t]+(?:(?P<option>-u|--set-upstream|-f|--force)[ \t]+)?"
     r"(?P<remote>[A-Za-z0-9][A-Za-z0-9_.-]*)[ \t]+"
-    rf"(?:(?P<source>{_REF_NAME}):)?(?P<destination>{_REF_NAME})[ \t]*"
+    rf"(?:(?P<source>{_REF_NAME}):)?(?P<destination>{_REF_NAME})"
+    r"(?:[ \t]+2>&1)?(?:[ \t]*\|[ \t]*tail[ \t]+-[0-9]+)?"
+    r"(?:[ \t]*&&[ \t]*(?:git[ \t]+pull[ \t]+origin[ \t]+[A-Za-z0-9_./-]+"
+    r"""|gh[ \t]+pr[ \t]+create(?:[ \t]+(?:[A-Za-z0-9_./-]+|"[A-Za-z0-9_ ./():-]*"))+))?[ \t]*"""
 )
 
 
@@ -397,8 +400,20 @@ class ApprovalAllowlist:
                 return not re.search(r"[;|\n`]|(?<!>)&(?!>)|\\>&|[$<>]\(", cmd) and any(
                     fnmatch(cmd, pat)
                     and (
-                        pat.startswith("*")
-                        or all(re.match(r"\w+\+?=", word) for word in pat.split()[:count])
+                        not count
+                        or pat.startswith("*")
+                        or (
+                            len(pat.split()) > count
+                            and all(
+                                re.match(r"\w+\+?=", pattern) and fnmatch(word, pattern)
+                                for word, pattern in zip(
+                                    cmd.split()[:count], pat.split()[:count], strict=True
+                                )
+                            )
+                            and fnmatch(
+                                " ".join(cmd.split()[count:]), " ".join(pat.split()[count:])
+                            )
+                        )
                     )
                     for pat in self._bash_patterns
                 )

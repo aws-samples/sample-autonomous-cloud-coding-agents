@@ -49,7 +49,6 @@ export interface EcsAgentClusterProps {
   readonly taskEventsTable: dynamodb.ITable;
   /** Approval storage. Required for human approval gates; optional in isolated tests. */
   readonly taskApprovalsTable?: dynamodb.ITable;
-  readonly userConcurrencyTable: dynamodb.ITable;
   readonly githubTokenSecret: secretsmanager.ISecret;
   readonly memoryId?: string;
 
@@ -269,7 +268,6 @@ const RESERVED_BUILD_ENV_KEYS = new Set([
   'TASK_TABLE_NAME',
   'TASK_EVENTS_TABLE_NAME',
   'TASK_APPROVALS_TABLE_NAME',
-  'USER_CONCURRENCY_TABLE_NAME',
   'NUDGES_TABLE_NAME',
   'LOG_GROUP_NAME',
   'GITHUB_TOKEN_SECRET_ARN',
@@ -430,7 +428,6 @@ export class EcsAgentCluster extends Construct {
       ...(props.taskApprovalsTable && {
         TASK_APPROVALS_TABLE_NAME: props.taskApprovalsTable.tableName,
       }),
-      USER_CONCURRENCY_TABLE_NAME: props.userConcurrencyTable.tableName,
       // Mid-task nudges, parity with the AgentCore runtime env: without the
       // table name the agent's nudge reader is off, and a nudge the API accepted
       // for an ECS task is never delivered.

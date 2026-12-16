@@ -203,6 +203,12 @@ describe('renderSlackBlocks', () => {
     expect(text).toContain('...');
   });
 
+  test('truncates the raw reason before escaping Slack entities', () => {
+    const task = { ...baseTask, error_message: '&'.repeat(301) };
+    expect(sectionText(renderSlackBlocks('task_failed', task).blocks[0]))
+      .toContain('_Reason:_ ' + '&amp;'.repeat(297) + '...');
+  });
+
   const TYPED = 'a < b && c > d <e> & f';
   const SENT = 'a &lt; b &amp;&amp; c &gt; d &lt;e&gt; &amp; f';
 
