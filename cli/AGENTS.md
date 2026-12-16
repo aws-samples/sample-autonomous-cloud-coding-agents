@@ -2,7 +2,7 @@
 
 Parent guide: [../AGENTS.md](../AGENTS.md)
 
-You maintain the **`bgagent` CLI** (`@abca/cli`, private, not published): Commander commands, Cognito auth, HTTP client, and API types mirrored from CDK.
+You maintain the **`bgagent` CLI** (`@abca/cli`, private, not published): Commander commands, Cognito auth, HTTP client, and API types mirrored from CDK. `mise run bgagent:install` (`scripts/install-cli-shim.ts`, tested in `cdk/test/scripts/install-cli-shim.test.ts`) writes the `bgagent` command, which always runs the CLI of the checkout that installed it; `bgagent --version` prints the version and commit `cli/scripts/write-build-info.mjs` records at compile.
 
 ## Commands (run these)
 
@@ -10,7 +10,7 @@ You maintain the **`bgagent` CLI** (`@abca/cli`, private, not published): Comman
 mise //cli:build            # compile + type-check + test + lint
 mise //cli:typecheck        # type-check src and test (jest does not check types)
 cd cli && mise run test     # Jest only
-cd cli && mise run compile  # tsc only
+cd cli && mise run compile  # tsc, then lib/build-info.json for --version
 mise //cli:eslint           # ESLint --fix (run after merging main)
 mise //cli:eslint:check     # ESLint without --fix: reports only; a warning fails too
 ```
@@ -29,7 +29,7 @@ Mock `ApiClient` in command tests; reset `process.exitCode` in `beforeEach`/`aft
 The suite is sealed off from the machine it runs on (`test/setup/`):
 
 - **No home, no AWS identity** — `HOME` is an empty scratch directory and every `AWS_*` and `BGAGENT_*` variable is removed before the first test, so no test sees `~/.bgagent`, `~/.aws` or `~/.cdk.json`. A test that needs a config creates a directory and points `BGAGENT_CONFIG_DIR` at it (see `test/config.test.ts`).
-- **No network** — a connection to anything but loopback throws `cli tests must not open network connections…`. Mock the client or `fetch` call that sends the request; do not add hosts to the list.
+- **No network** — a connection to anything but loopback throws `Unit tests must not open network connections…`. Mock the client or `fetch` call that sends the request; do not add hosts to the list.
 - **Snapshots** — the suite runs with `--ci`, which fails on a missing or changed snapshot instead of writing it. To add or update one on purpose: `npx jest --coverage=false -u <file>`, then commit the snapshot.
 
 ## Primary locations

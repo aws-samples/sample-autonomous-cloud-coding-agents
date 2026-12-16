@@ -20,10 +20,12 @@ When a rule marked `@tier("soft")` matches a tool call:
 
 A decision is recorded at most once per request. Replaying approve/deny on the same `(task_id, request_id)` is idempotent.
 
+If the operator console cannot confirm your answer, the API may already have recorded it. Check the task's activity before answering again. A request can also leave the pending list because it expired or was answered elsewhere.
+
 ### Listing pending approvals
 
 ```bash
-node lib/bin/bgagent.js pending
+bgagent pending
 ```
 
 Lists every approval across your tasks that is currently awaiting your decision. The default text output gives you the `request_id`, tool, severity, the reason the rule matched, the tool-input preview, the expiry time, and ready-to-run `approve` / `deny` command lines. Pipe through `--output json` for scripting.
@@ -46,10 +48,10 @@ Lists every approval across your tasks that is currently awaiting your decision.
 ### Approving a gate
 
 ```bash
-node lib/bin/bgagent.js approve <TASK_ID> <REQUEST_ID>
-node lib/bin/bgagent.js approve <TASK_ID> <REQUEST_ID> --scope tool_type:Bash
-node lib/bin/bgagent.js approve <TASK_ID> <REQUEST_ID> --scope rule:force_push_any
-node lib/bin/bgagent.js approve <TASK_ID> <REQUEST_ID> --scope all_session --yes
+bgagent approve <TASK_ID> <REQUEST_ID>
+bgagent approve <TASK_ID> <REQUEST_ID> --scope tool_type:Bash
+bgagent approve <TASK_ID> <REQUEST_ID> --scope rule:force_push_any
+bgagent approve <TASK_ID> <REQUEST_ID> --scope all_session --yes
 ```
 
 The `--scope` flag controls how long the approval carries forward within the running task:
@@ -67,12 +69,14 @@ The `--scope` flag controls how long the approval carries forward within the run
 
 Approvals only affect the current task; they do not persist across tasks.
 
+A `bash_pattern:` scope approves a single command with its output redirections (`2>&1`, `> out.log`) and input from a file (`< in.txt`). A command line that chains, pipes or substitutes another command (`;`, `&&`, `||`, `&`, `|`, a line break, `$(...)`, backticks, `<(...)` or `>(...)`, also inside quotes) is judged by the rules as if the scope were not set, and so is a path with a `..` segment under a `write_path:` scope. A command line that begins with variable assignments (`NAME=value command`) is judged by the rules too when the glob begins with the command. To have such a line covered, spell out each assignment in the glob (`bash_pattern:AWS_PROFILE=dev terraform apply*`); a glob that begins with `*` is not held to this.
+
 ### Denying a gate
 
 ```bash
-node lib/bin/bgagent.js deny <TASK_ID> <REQUEST_ID>
-node lib/bin/bgagent.js deny <TASK_ID> <REQUEST_ID> --reason "run the migration dry-run first"
-node lib/bin/bgagent.js deny <TASK_ID> <REQUEST_ID> --reason-file deny.txt
+bgagent deny <TASK_ID> <REQUEST_ID>
+bgagent deny <TASK_ID> <REQUEST_ID> --reason "run the migration dry-run first"
+bgagent deny <TASK_ID> <REQUEST_ID> --reason-file deny.txt
 ```
 
 The optional `--reason` text is sanitized and truncated server-side, then best-effort injected into the agent's Stop-hook context so it can adapt (try a different approach, ask you a question, or stop gracefully) instead of retrying blindly. Use `--reason-file` when the reason is multi-line and would otherwise require careful shell quoting.
@@ -90,9 +94,9 @@ If you want the action to go through this time and be asked again the next time,
 Before submitting a task you can list the rules that apply to the target repository:
 
 ```bash
-node lib/bin/bgagent.js policies list --repo owner/repo
-node lib/bin/bgagent.js policies list --repo owner/repo --tier soft
-node lib/bin/bgagent.js policies show --repo owner/repo --rule force_push_any
+bgagent policies list --repo owner/repo
+bgagent policies list --repo owner/repo --tier soft
+bgagent policies show --repo owner/repo --rule force_push_any
 ```
 
 `policies list` prints both tiers: **hard-deny** rules are absolute (even `--pre-approve` cannot bypass them), **soft-deny** rules are the approvable ones. `policies show` prints the full detail for a specific rule (severity, timeout, category, summary).
@@ -102,12 +106,12 @@ node lib/bin/bgagent.js policies show --repo owner/repo --rule force_push_any
 If you trust a task to make a certain class of changes without interactive confirmation, pre-approve them up front:
 
 ```bash
-node lib/bin/bgagent.js submit --repo owner/repo --issue 42 \
+bgagent submit --repo owner/repo --issue 42 \
   --pre-approve tool_type:Bash \
   --pre-approve 'write_path:tests/**'
 
 # Per-task timeout override (platform default is 300s)
-node lib/bin/bgagent.js submit --repo owner/repo --issue 42 --approval-timeout 600
+bgagent submit --repo owner/repo --issue 42 --approval-timeout 600
 ```
 
 `--pre-approve` can be repeated up to 20 times. Valid scope forms are `all_session` and those of the `approve --scope` table above that name their target: `tool_type:<name>`, `tool_group:<name>`, `bash_pattern:<glob>`, `write_path:<glob>` and `rule:<rule_id>`. `this_call`, `tool_type_session` and `tool_group_session` stand for a call that is waiting for approval and are rejected. Hard-deny rules are still enforced — `--pre-approve` only short-circuits soft-deny rules.

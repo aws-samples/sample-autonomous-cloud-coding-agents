@@ -50,12 +50,33 @@ config_roots = ["cdk", "agent", "cli", "docs", "web"]
 # One `yarn install` at the repo root installs every Yarn workspace (`cdk`, `cli`, `docs`, `web`).
 # `//cdk:install`, `//cli:install`, `//docs:install` and `//web:install` are thin wrappers around the same command.
 [tasks.install]
-description = "Yarn workspaces (cdk, cli, docs, web) + agent Python (uv) + prek git hooks when inside a Git repo whose core.hooksPath prek may use"
+description = "Yarn workspaces (cdk, cli, docs, web) + agent Python (uv) + prek git hooks when inside a Git repo whose core.hooksPath prek may use + the bgagent command"
 run = [
   "yarn install --check-files",
+  # The Forge app is no yarn workspace. npm's own check that its lockfile matches package.json: a dry
+  # run writes nothing. Standard output is dropped (a dry run lists every package); errors are on stderr.
+  "npm ci --dry-run --ignore-scripts --no-audit --no-fund --prefix integrations/jira-forge-app > /dev/null",
   "cd agent && mise run install",
   # prek refuses a core.hooksPath set only outside local or worktree scope (prek install.rs); skip it there, as outside a checkout
   '''bash -c 'git rev-parse --git-dir >/dev/null 2>&1 || exit 0; if git config --includes --get core.hooksPath >/dev/null && ! git config --includes --local --get core.hooksPath >/dev/null && ! git config --includes --worktree --get core.hooksPath >/dev/null 2>&1; then echo "install: git hooks not installed: core.hooksPath is set outside this repository (global, system or command line git config), so prek refuses to install them. Dependencies are installed. To get the hooks, see CONTRIBUTING.md, then run mise run hooks:install." >&2; exit 0; fi; prek install --prepare-hooks' ''',
+  # The `bgagent` command (#913), without compiling: `mise run build`, the Quick Start's
+  # next step, compiles the CLI. --keep-existing writes it only when there is none, or
+  # updates this checkout's own; never from a linked worktree (a throwaway issue
+  # worktree, a fork's PR under review), never when CI is set, and never fails the install.
+  "node --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/install-cli-shim.ts --keep-existing",
+]
+
+# The CLI is not published to npm: it is tied to the checkout the stack was deployed
+# from. This writes ~/.local/bin/bgagent (BGAGENT_BIN_DIR overrides the directory), a sh
+# script that always runs the CLI of this checkout, from any directory, and never code
+# from the directory it is run in. `mise run bgagent:install --force` from another checkout
+# makes the command run that one instead. Run it from the repo root (from cli/, mise finds no
+# such task). Not `cli:install`: from cli/ that name runs //cli:install, a yarn install.
+[tasks."bgagent:install"]
+description = "Compile the CLI and install the bgagent command into ~/.local/bin (--force replaces another checkout's)"
+run = [
+  { task = "//cli:compile" },
+  "node --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/install-cli-shim.ts",
 ]
 
 # Dependency upgrades for the scheduled upgrade-main workflow (and local use).
@@ -126,7 +147,10 @@ depends = [
 # scripts import.
 [tasks."check:scripts"]
 description = "Type-check the gate scripts (scripts/*.ts) with the TypeScript they import"
-run = "node node_modules/typescript/bin/tsc --noEmit --strict --noUnusedLocals --noUnusedParameters --noImplicitReturns --erasableSyntaxOnly --verbatimModuleSyntax --skipLibCheck --target es2022 --module esnext --moduleResolution bundler --types node scripts/*.ts"
+run = [
+  "node node_modules/typescript/bin/tsc --noEmit --strict --noUnusedLocals --noUnusedParameters --noImplicitReturns --erasableSyntaxOnly --verbatimModuleSyntax --skipLibCheck --target es2022 --module esnext --moduleResolution bundler --types node scripts/*.ts",
+  "ls scripts/*.ts | sh scripts/gate-scope.sh 'tsc gate scripts: files examined'",
+]
 
 [tasks."check:types-sync"]
 description = "Drift check: CDK shared/types.ts ↔ cli/src/types.ts (S8) and web/src/core/api/types.ts. Fails if a public type exists in both with different shapes, if CLI exports a name CDK doesn't, or if the web mirror declares a member its canonical type lacks or exports a name that has no canonical declaration and is not listed as console-only."
@@ -144,6 +168,10 @@ run = "node --experimental-strip-types scripts/check-coverage-thresholds-sync.ts
 description = "Check that GitHub Actions and the contributor image pin the same mise release"
 run = "node --experimental-strip-types cdk/scripts/check-mise-version-sync.ts"
 
+[tasks."check:requirements"]
+description = "Requirement coverage (ADR-020): every numbered EARS statement of an ADR is named by a test title or marked [verified-by: review], and no test title names an unknown ID"
+run = "node --experimental-strip-types scripts/check-requirement-coverage.ts"
+
 [tasks."test:jira-forge-app"]
 description = "Test the standalone Jira Forge app-actor proxy"
 run = "npm test --prefix integrations/jira-forge-app"
@@ -159,7 +187,7 @@ run = "node scripts/sync-abca-commands.mjs"
 [tasks."check:deadcode"]
 description = "Dead-code gate (#282): knip must report nothing in the TS/JS workspaces — no unused file, dependency, export or exported type, no unlisted or unresolved import. Zero tolerance, no baseline."
 run = '''
-node_modules/.bin/knip --no-progress && exit 0
+node_modules/.bin/knip --no-progress --reporter symbols --reporter ./scripts/knip-scope-reporter.ts && exit 0
 echo 'check:deadcode: knip must report nothing (zero tolerance, no baseline). For each finding above: remove the unused file, dependency or code; drop `export` if the symbol is used only in its own file; declare a use that knip cannot see in knip.json. Decide per symbol and do not bulk-apply `knip --fix`.' >&2
 exit 1
 '''
@@ -183,6 +211,7 @@ run = "node scripts/check-transitive-pin-sync.mjs"
 description = "File hygiene over all tracked files (the five generic prek hooks): trailing whitespace, final newline, merge-conflict markers, YAML syntax, JSON syntax"
 run = '''
 unset SKIP PREK_SKIP
+git ls-files | sh scripts/gate-scope.sh 'hygiene hooks: tracked files, before the exclusions of .pre-commit-config.yaml'
 rc=0
 for hook in trailing-whitespace end-of-file-fixer check-merge-conflict check-yaml check-json; do
   prek run --all-files "$hook" || rc=1
@@ -214,6 +243,7 @@ if [ ! -s "$list" ]; then
   echo 'check:shell: git listed no shell script, so nothing was checked.' >&2
   exit 1
 fi
+echo "gate scope: shellcheck: scripts examined: $(tr -cd '\0' < "$list" | wc -c | tr -d ' ')"
 xargs -0 shellcheck --norc --severity=warning -- < "$list"
 '''
 
@@ -229,6 +259,7 @@ run = [
   { task = "check:coverage-thresholds-sync" },
   { task = "check:mise-version-sync" },
   { task = "check:transitive-pin-sync" },
+  { task = "check:requirements" },
   { task = "check:deadcode" },
   { task = "//docs:link-check" },
 ]
@@ -370,7 +401,7 @@ run = [
   "semgrep test .semgrep/",
   "node scripts/check-masking-suppression-placement.mjs",
   "mkdir -p test-reports",
-  "semgrep scan --config .semgrep/silent-success-masking.yaml --exclude '.semgrep/*' --sarif-output=test-reports/semgrep-silent-success-masking.sarif --error --quiet .",
+  "semgrep scan --config .semgrep/silent-success-masking.yaml --exclude '.semgrep/*' --sarif-output=test-reports/semgrep-silent-success-masking.sarif --error .",
 ]
 
 [tasks."security:sast:masking:range"]
@@ -389,7 +420,7 @@ description = "Masking scan ratcheted to newly-introduced findings only (per-PR 
 run = [
   "semgrep test .semgrep/",
   "node scripts/check-masking-suppression-placement.mjs",
-  "semgrep scan --config .semgrep/silent-success-masking.yaml --exclude '.semgrep/*' --baseline-commit \"${SEMGREP_MASKING_BASELINE:-origin/main}\" --error --quiet .",
+  "semgrep scan --config .semgrep/silent-success-masking.yaml --exclude '.semgrep/*' --baseline-commit \"${SEMGREP_MASKING_BASELINE:-origin/main}\" --error .",
 ]
 
 [tasks."security:deps"]

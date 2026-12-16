@@ -93,7 +93,7 @@ python3 -c "import json; json.load(open('docs/abca-plugin/plugin.json')); print(
 # Layer 3: Content — mise tasks exist
 mise tasks --all 2>/dev/null | grep -E '(build|install|compile|test|deploy|destroy|diff|synth|bootstrap)'
 
-# Layer 3: Content — CLI flags match
+# Layer 3: Content — CLI flags match (this checkout's CLI: `bgagent` may run another checkout's)
 node cli/lib/bin/bgagent.js submit --help && node cli/lib/bin/bgagent.js list --help
 ```
 

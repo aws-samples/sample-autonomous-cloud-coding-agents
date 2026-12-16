@@ -21,7 +21,7 @@ import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { loadConfig, loadCredentials, saveConfig, saveCredentials, writeSecretFile } from '../src/config';
+import { loadConfig, loadCredentials, saveConfig, saveCredentials, tryLoadConfig, writeSecretFile } from '../src/config';
 import { CliError } from '../src/errors';
 
 describe('config', () => {
@@ -62,6 +62,19 @@ describe('config', () => {
         'Unexpected end of JSON input',
       ],
       ['cannot be read', (file: string) => fs.mkdirSync(file), 'EISDIR: illegal operation on a directory, read'],
+      ['holds a JSON array', (file: string) => fs.writeFileSync(file, '[]'), 'not a JSON object'],
+      ['holds the JSON null', (file: string) => fs.writeFileSync(file, 'null'), 'not a JSON object'],
+      ['holds a JSON string', (file: string) => fs.writeFileSync(file, '"https://api.example.com/v1"'), 'not a JSON object'],
+      ['holds an empty object', (file: string) => fs.writeFileSync(file, '{}'), 'missing, empty or not a string: api_url'],
+      ['holds an empty API URL', (file: string) => fs.writeFileSync(file, '{"api_url":""}'), 'missing, empty or not a string: api_url'],
+      [
+        'holds fields that are not strings',
+        (file: string) => fs.writeFileSync(
+          file,
+          '{"api_url":5,"region":5,"user_pool_id":null,"client_id":[],"registry_api_url":{},"stack_name":false}',
+        ),
+        'missing, empty or not a string: api_url, region, user_pool_id, client_id, registry_api_url, stack_name',
+      ],
     ])('reports a config file that %s, with its path and the reason', (_how, damage, reason) => {
       const file = path.join(tmpDir, 'config.json');
       damage(file);
@@ -70,6 +83,45 @@ describe('config', () => {
         `Cannot read the config file ${file}: ${reason}. Fix or remove the file, or run \`bgagent configure\` to replace it.`,
       ));
     });
+
+    test.each([
+      ['only the API URL, which is all that use with an API key needs', { api_url: 'https://api.example.com/v1' }],
+      ['an empty registry API URL (`bgagent configure --registry-api-url ""`)', { api_url: 'https://api.example.com/v1', registry_api_url: '' }],
+      [
+        'the registry API and the stack name as well',
+        {
+          api_url: 'https://api.example.com/v1',
+          region: 'us-east-1',
+          user_pool_id: 'us-east-1_abc',
+          client_id: 'client123',
+          registry_api_url: 'https://registry.example.com/v1',
+          stack_name: 'backgroundagent-dev',
+        },
+      ],
+    ])('loads a config file that holds %s', (_what, config) => {
+      fs.writeFileSync(path.join(tmpDir, 'config.json'), JSON.stringify(config));
+
+      expect(loadConfig()).toEqual(config);
+    });
+
+    test.each([
+      ['takes a file that holds no JSON object for absent', '"us-east-1"', null],
+      ['loads an object with fields missing, which `bgagent configure` completes', '{"region":"us-east-1"}', { region: 'us-east-1' }],
+      ['keeps a field that this version does not know', '{"added_later":true}', { added_later: true }],
+    ])('tryLoadConfig %s', (_rule, content, expected) => {
+      fs.writeFileSync(path.join(tmpDir, 'config.json'), content);
+
+      expect(tryLoadConfig()).toEqual(expected);
+    });
+
+    test.each(['api_url', 'region', 'user_pool_id', 'client_id', 'registry_api_url', 'stack_name'])(
+      'tryLoadConfig takes a file whose %s is not a string for absent, which `bgagent configure` then replaces',
+      (field) => {
+        fs.writeFileSync(path.join(tmpDir, 'config.json'), JSON.stringify({ [field]: 5 }));
+
+        expect(tryLoadConfig()).toBeNull();
+      },
+    );
   });
 
   describe('saveCredentials / loadCredentials', () => {
@@ -90,6 +142,24 @@ describe('config', () => {
     test('throws a CliError pointing at `bgagent login` on corrupt JSON', () => {
       fs.writeFileSync(path.join(tmpDir, 'credentials.json'), '{ not valid json');
       expect(() => loadCredentials()).toThrow('bgagent login');
+    });
+
+    test.each([
+      ['a JSON array', '[]'],
+      ['an ID token that is a number', '{"id_token":12345}'],
+      ['a refresh token that is null', '{"refresh_token":null}'],
+      ['an expiry that is a number', '{"token_expiry":0}'],
+    ])('reports a credentials file that holds %s as corrupt', (_what, content) => {
+      fs.writeFileSync(path.join(tmpDir, 'credentials.json'), content);
+
+      expect(() => loadCredentials()).toThrow(new CliError('Credentials file is corrupt. Run `bgagent login` to re-authenticate.'));
+    });
+
+    test('loads a credentials file that holds no ID token', () => {
+      const creds = { refresh_token: 'tok-refresh', token_expiry: '2026-01-01T00:00:00.000Z' };
+      fs.writeFileSync(path.join(tmpDir, 'credentials.json'), JSON.stringify(creds));
+
+      expect(loadCredentials()).toEqual(creds);
     });
 
     test('credentials file has restricted permissions', () => {

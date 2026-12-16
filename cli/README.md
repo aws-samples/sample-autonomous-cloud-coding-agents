@@ -4,13 +4,34 @@ Command-line interface for the ABCA platform. Submit coding tasks, monitor their
 
 ## Installation
 
-The CLI is not published to npm: its package (`@abca/cli`) is private. Build it in the monorepo (`mise run install`, then `mise //cli:build`) and run it from there:
+The CLI is not published to npm: its package (`@abca/cli`) is private, and it belongs to the checkout you deploy the stack from (it checks the bootstrap version, reads the stack's `DeploymentFeatures` output, and shares API shapes with the handlers). From the repository root:
 
 ```bash
-node cli/lib/bin/bgagent.js
+mise run install       # dependencies; also writes the bgagent command when there is none
+mise run bgagent:install   # compiles the CLI and writes the bgagent command
 ```
 
-The examples below write `bgagent` for that command.
+`mise run bgagent:install`, run from the repository root, compiles the CLI and writes `~/.local/bin/bgagent` (`BGAGENT_BIN_DIR` sets another directory). It prints the line to add to your shell profile when that directory is not on your `PATH`, and warns when another `bgagent` comes first on it; remove any `alias bgagent=…` an older guide had you add. `mise run install` writes the command too, but only from a main checkout (a submodule or a `--separate-git-dir` clone counts as one), never a linked worktree (a throwaway issue worktree or a fork's pull request under review must not become what `bgagent` runs), only when there is none or to update this checkout's own, and never in CI. It does not compile: run `mise run build` or `mise //cli:compile` before the first `bgagent`.
+
+**Which checkout runs.** `bgagent` always runs the CLI of the checkout that installed it, from whatever directory you run it in, and keeps that directory, so relative paths such as `--attachment` resolve where you typed them. It never runs CLI code from the directory you are in: typing `bgagent` inside a fork's pull request checked out for review in another directory does not run that fork's CLI with your credentials. It pins a directory, not a commit: check a fork's branch out in the pinned checkout and compile it, and `bgagent` runs that code. To use another checkout or worktree, run `mise run bgagent:install --force` from its repository root; without `--force` the task never replaces a `bgagent` it did not write or one that another checkout installed, even when that checkout has since been deleted (`bgagent` then says so).
+
+**`bgagent setup` is the exception: it deploys the checkout you run it in.** Setup finds the repository from the working directory (or `--repo-root`) and runs that checkout's `mise //cdk:*` tasks there, so in a second checkout the CLI of the installing checkout deploys the second checkout's CDK app, with your AWS credentials. Run `bgagent setup` only from a checkout you mean to deploy, never from one under review.
+
+**What the installer does not guard against.**
+
+- `mise run install` itself runs the checkout's code (its `mise.toml`, yarn lifecycle scripts and this installer): only run it in a checkout you trust. The linked-worktree rule keeps an honest throwaway worktree from becoming what `bgagent` runs; it is no defence against a hostile checkout.
+- A full clone (not a linked worktree) of a fork, or of any other repository with this layout, becomes what `bgagent` runs when `mise run install` runs in it and no `bgagent` exists yet. Check `head -3 ~/.local/bin/bgagent` (the `INSTALLED=` line) after a first install.
+- A `bgagent` pinned to a checkout that was deleted runs what is later created at that path, as long as you own it. When you owned the checkout at install time, `bgagent` refuses (exit 126) a checkout or CLI entry point that is not yours, so another user who creates the path under a shared directory such as `/tmp` gets nothing run. When you did not own it (a root container on a bind mount, say), there is no such check. Either way, install from a checkout under your home directory, and after deleting a checkout run `mise run bgagent:install --force` from the one you keep.
+
+**Configuration is per user, not per checkout.** `~/.bgagent/` (stack, API URL, tokens) is shared by every checkout. Use `bgagent configure --stack-name …` to switch stacks (operator commands also take `--stack-name`), or set `BGAGENT_CONFIG_DIR` per worktree.
+
+Without the command, run the entrypoint from the repository root once it is compiled:
+
+```bash
+node cli/lib/bin/bgagent.js <command>
+```
+
+The examples below write `bgagent` for that command. `bgagent --version` prints the package version and the commit the CLI was compiled from (`-dirty` when `cli/src`, `cli/package.json` or `cli/tsconfig.json` had uncommitted changes or new files). A CLI that is not the `cli/` of a git checkout prints the version alone.
 
 ## Quick start
 
@@ -173,6 +194,17 @@ bgagent events <task-id> \
   --output <text|json>         Output format (default: text)
 ```
 
+### `bgagent replay <task-id>`
+
+Fetch the replay bundle of a task you own: its events, the build and lint verdicts, the trace URI, the cost and the correlation ids in one answer ([Get replay bundle](../docs/design/API_CONTRACT.md#get-replay-bundle)).
+
+```
+bgagent replay <task-id> \
+  --json                       Print the bundle as JSON instead of a summary
+  --output <file>              Write the bundle as JSON to a file instead of stdout
+  --force                      Overwrite the output file if it exists
+```
+
 ### `bgagent webhook create`
 
 Create a new webhook integration. The HMAC secret is displayed once at creation time — store it securely.
@@ -205,6 +237,56 @@ bgagent webhook revoke <webhook-id> \
   --output <text|json>         Output format (default: text)
 ```
 
+### `bgagent api-key create` / `list` / `revoke`
+
+Manage platform API keys for headless and CI use. A key cannot manage keys: these three commands need a `bgagent login` session. The key is displayed once, at creation time: store it securely. `bgagent webhook create`, `list` and `revoke` take a key with the `webhooks:manage` scope in place of a login: pass `--api-key <key>` or set `BGAGENT_API_KEY`. While the variable is set, every command that would send the login token sends the key instead, and only those three webhook commands accept a key: unset it before any other command that needs a login, the `api-key` commands included.
+
+```
+bgagent api-key create \
+  --name <name>                Key name (required)
+  --scopes <list>              Comma-separated scopes (default: webhooks:manage)
+  --expires-at <iso>           ISO-8601 expiry timestamp (default: never)
+  --output <text|json>         Output format (default: text)
+
+bgagent api-key list \
+  --include-revoked            Include revoked keys
+  --limit <n>                  Maximum results to return
+  --output <text|json>         Output format (default: text)
+
+bgagent api-key revoke <key-id> \
+  --output <text|json>         Output format (default: text)
+```
+
+### `bgagent registry publish` / `resolve` / `list` / `show`
+
+Publish and look up the versioned assets of the [agent asset registry](../docs/design/REGISTRY.md): MCP servers, Cedar policy modules and skills. The commands need a stack that deploys the Agent Registry (the `agentRegistry` feature) and a CLI configured with the registry's API URL: `bgagent configure --stack-name <name>` reads it from the stack, and `bgagent configure --registry-api-url <url>` sets it by hand. `publish` requires the `RegistryPublisher` Cognito group, and `--auto-approve` the `RegistryApprover` group as well; `resolve`, `list` and `show` are open to every logged-in user.
+
+```
+bgagent registry publish \
+  --kind <kind>                mcp_server, cedar_policy_module or skill (required)
+  --namespace <namespace>      Owner namespace (required)
+  --name <name>                Asset name (required)
+  --asset-version <semver>     Exact version, for example 1.4.1 (required)
+  --discovery <file>           JSON file with the discovery descriptor (required)
+  --runtime <file>             JSON file with the runtime payload (required)
+  --custom                     Store the record verbatim instead of as a native descriptor
+  --auto-approve               Drive the record to APPROVED
+  --output <text|json>         Output format (default: text)
+
+bgagent registry resolve <ref> \
+  --output <text|json>         Output format (default: text)
+
+bgagent registry list \
+  --kind <kind>                Filter by kind
+  --namespace <namespace>      Filter by namespace
+  --output <text|json>         Output format (default: text)
+
+bgagent registry show <kind> <namespace> <name> \
+  --output <text|json>         Output format (default: text)
+```
+
+`<ref>` is `registry://<kind>/<namespace>/<name>@<constraint>`. The constraint is required: an exact version (`1.4.1`), or a caret or tilde range (`^1.4.1`, `~1.4.1`).
+
 ## Operator commands
 
 These commands support day-2 operations using **operator AWS credentials** (IAM profile or environment). They read CloudFormation outputs, DynamoDB, and Secrets Manager directly — no Cognito login required. The read-only and introspection commands (`platform`, `repo`, `runtime`, `ops`, `webhook test`, `admin list-users`) support `--output json` for scripting; the credential-writing commands (`github set-token`/`set-webhook-secret`, `admin invite-user`/`delete-user`/`reset-password`) do not.
@@ -228,7 +310,7 @@ bgagent setup --features none --no-deploy          # write abca.deployment.json 
 bgagent setup -c networkTopology=split             # extra CDK context for diff and deploy (repeatable)
 ```
 
-It first confirms the AWS account your credentials resolve to and lets you update an existing deployment or create a new one (named by you). For a new installation it then asks where agents run (AgentCore, ECS, or both), and prepares the account (CDK bootstrap) if needed. It then asks y/n per feature, shows a review screen, summarizes the changes, asks to deploy, and then shows live per-component progress and the result (complete, or the failed component and its cause). Raw CDK output is written to `~/.bgagent/logs/<stack>/setup-changes.log` and `setup-deploy.log`. New stacks default to the governed minimal profile. Existing stacks preselect their deployed features. Before writing `abca.deployment.json`, the wizard shows `cdk diff` and asks for confirmation. Deleting, replacing or orphaning state-bearing resources needs the stack name typed back, or `--yes --accept-data-loss` when non-interactive. The same applies when `--no-deploy` removes a stateful feature. Cancelling exits with code 130 and leaves the repository unchanged. After deploying, it configures the CLI from the stack outputs. Features: `slack`, `linear`, `jira`, `deployPreviewScreenshots`, `agentRegistry`, `toolGateway`. A feature or compute backend the Region does not support fails with the supported Regions, before the diff.
+It first confirms the AWS account your credentials resolve to and lets you update an existing deployment or create a new one (named by you). For a new installation it then asks where agents run (AgentCore, ECS, or both), and prepares the account (CDK bootstrap) if needed. It then asks y/n per feature, shows a review screen, summarizes the changes, asks to deploy, and then shows live per-component progress and the result (complete, or the failed component and its cause). Raw CDK output is written to `~/.bgagent/logs/<stack>/setup-changes.log` and `setup-deploy.log`. New stacks default to the governed minimal profile. Existing stacks preselect their deployed features. Before writing `abca.deployment.json`, the wizard shows `cdk diff` and asks for confirmation. Deleting, replacing or orphaning state-bearing resources needs the stack name typed back, or `--yes --accept-data-loss` when non-interactive. The same applies when `--no-deploy` removes a stateful feature. Cancelling exits with code 130 and leaves the repository unchanged. After deploying, it configures the CLI from the stack outputs. After an update it then runs the checks of `bgagent platform doctor` and lists the ones that fail, without changing the exit status; a new installation gets that command as the last of its next steps. Features: `slack`, `linear`, `jira`, `deployPreviewScreenshots`, `agentRegistry`, `toolGateway`. A feature or compute backend the Region does not support fails with the supported Regions, before the diff.
 
 Commands for a feature the stack omits (for example `bgagent slack setup`) fail and point back to `bgagent setup`.
 

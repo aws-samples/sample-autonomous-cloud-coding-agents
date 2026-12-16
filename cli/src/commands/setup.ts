@@ -54,6 +54,7 @@ import {
 } from '../deployment-profile';
 import { CliError } from '../errors';
 import { DEFAULT_STACK_NAME } from '../operator-context';
+import { DoctorCheckResult, runPlatformDoctor } from '../platform-doctor';
 import { AccountPreparation, bootstrapNameProblem, planAccountPreparation, REQUIRED_BOOTSTRAP_VERSION } from '../setup-account';
 import { describeDataLoss, parseStateBearingChanges } from '../setup-diff';
 import {
@@ -154,6 +155,8 @@ export interface SetupDeps {
     cwd: string; env: NodeJS.ProcessEnv; logFile: string; onLine?: (line: string) => void;
   }) => Promise<RunResult>;
   readonly configureFromStack: (region: string, stackName: string) => Promise<CliConfig>;
+  /** The checks of `bgagent platform doctor`: read-only calls with the operator's AWS credentials. */
+  readonly doctor: (region: string, stackName: string) => Promise<readonly DoctorCheckResult[]>;
   /**
    * The container engine CDK should build the agent image with: `CDK_DOCKER`
    * when set, else Docker, else Finch; `undefined` when none is running.
@@ -527,6 +530,8 @@ function printNextSteps(
     const step = FEATURE_SETUP_STEPS[feature];
     if (step) steps.push([step[0], `${step[1].replace(/^bgagent/, cli)} ${flags}`]);
   }
+  // Last, because the token and the repository of the steps above are among what it checks.
+  if (!update.existing) steps.push(['Check the deployment', `${cli} platform doctor ${flags}`]);
   if (steps.length === 0) return;
   ui.title('Next steps');
   steps.forEach(([label, command], index) => {
@@ -562,7 +567,7 @@ async function confirmDataLoss(deps: SetupDeps, opts: SetupOptions, stackName: s
 }
 
 /** Interactive or scripted `bgagent setup` (ADR-024). */
-// eslint-disable-next-line complexity -- predates the ceiling (132 when it landed); must not grow
+// eslint-disable-next-line complexity -- predates the ceiling (131, down from 132 when it landed); must not grow
 export async function runSetup(opts: SetupOptions, deps: SetupDeps): Promise<void> {
   const ui = new Ui(deps);
   const { style } = ui;
@@ -904,23 +909,69 @@ export async function runSetup(opts: SetupOptions, deps: SetupDeps): Promise<voi
     );
   }
   const { registry_api_url: _stale, ...previous } = tryLoadConfig() ?? ({} as Partial<CliConfig>);
+  // Tokens from another stack's user pool would only produce 401s.
+  if (previous.user_pool_id !== bundle.user_pool_id) clearCredentials();
   // A removed Registry must not leave its URL behind; stack_name lets feature guards find the stack.
   saveConfig({ ...previous, ...bundle, stack_name: stackName } as CliConfig);
-  // Tokens from another stack's user pool would only produce 401s.
-  if (previous.user_pool_id && previous.user_pool_id !== bundle.user_pool_id) clearCredentials();
   ui.line();
   ui.field('API', bundle.api_url);
   ui.field('CLI', `now points at ${stackName}`);
   const added = enabledFeatures(selection).filter(feature => !deployedFeatures?.[feature]);
   printNextSteps(ui, cli, region, stackName, { existing: existing !== null, added });
+  await checkUpdatedDeployment(deps, ui, cli, region, stackName, existing !== null);
 }
 
 /**
- * The command an operator types to run this CLI again: `bgagent` for an installed binary,
- * otherwise `node <script>` relative to the working directory (absolute when it is outside it).
- * The Quick Start runs `node lib/bin/bgagent.js` from `cli/`, where a bare `bgagent` is not found.
+ * After an update: the checks of `bgagent platform doctor`, with the failing ones listed. The
+ * exit status stays as it is, because the deployment itself succeeded. A new installation is
+ * not checked: its GitHub token and its first repository come with the next steps. The caller
+ * passes `updated` instead of branching on it, because `runSetup` is at its complexity record.
  */
-export function cliInvocation(script: string | undefined, cwd: string): string {
+async function checkUpdatedDeployment(
+  deps: SetupDeps,
+  ui: Ui,
+  cli: string,
+  region: string,
+  stackName: string,
+  updated: boolean,
+): Promise<void> {
+  if (!updated) return;
+  const { style } = ui;
+  const command = `${cli} platform doctor --region ${region} --stack-name ${stackName}`;
+  ui.line();
+  const checking = new Step(deps.screen, style, 'Checking the deployment');
+  let checks: readonly DoctorCheckResult[];
+  try {
+    checks = await deps.doctor(region, stackName);
+  } catch (err) {
+    checking.fail(`the platform checks could not run (${err instanceof Error ? err.message : String(err)}); run ${command}`);
+    return;
+  }
+  const failing = checks.filter(check => check.status === 'fail');
+  if (failing.length === 0) {
+    // A warning does not fail a check, and is not a pass either.
+    const passed = checks.filter(check => check.status === 'pass').length;
+    checking.succeed(`${passed} of ${checks.length} platform checks passed${passed < checks.length ? `, the rest with warnings: ${command}` : ''}`);
+    return;
+  }
+  checking.fail(`${failing.length} of ${checks.length} platform checks failed`);
+  for (const check of failing) {
+    ui.line(`    ${style.bold(check.label)}`);
+    ui.line(`    ${style.red(check.detail)}`);
+  }
+  ui.line(`    ${style.dim(`Full list: ${command}`)}`);
+}
+
+/**
+ * The command an operator types to run this CLI again: `bgagent` for an installed binary or
+ * the `bgagent` command `mise run bgagent:install` writes (it sets `BGAGENT_INVOKED_AS=bgagent`,
+ * since it runs `node <checkout>/cli/lib/bin/bgagent.js`), otherwise `node <script>` relative to
+ * the working directory (absolute when it is outside it): `node lib/bin/bgagent.js` from `cli/`.
+ * Only the value `bgagent` is honoured: any other, inherited from wherever, would otherwise
+ * become the command prefix of the next steps setup prints.
+ */
+export function cliInvocation(script: string | undefined, cwd: string, invokedAs: string | undefined): string {
+  if (invokedAs === 'bgagent') return 'bgagent';
   if (!script || path.basename(script) === 'bgagent') return 'bgagent';
   const relative = path.relative(cwd, script);
   return `node ${relative && !relative.startsWith('..') && !path.isAbsolute(relative) ? relative : script}`;
@@ -934,7 +985,7 @@ function defaultDeps(): SetupDeps {
   return {
     cwd: process.cwd(),
     interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
-    cliCommand: cliInvocation(process.argv[1], process.cwd()),
+    cliCommand: cliInvocation(process.argv[1], process.cwd(), process.env.BGAGENT_INVOKED_AS),
     screen: { tty: Boolean(process.stdout.isTTY), write: text => { process.stdout.write(text); } },
     describeStack: async (region, stackName) => {
       const cf = makeClient(CloudFormationClient, { region });
@@ -1026,6 +1077,7 @@ function defaultDeps(): SetupDeps {
       });
     }),
     configureFromStack: fetchConfigureBundleFromStack,
+    doctor: (region, stackName) => runPlatformDoctor({ region, stackName }),
     containerEngine: async () => {
       const answers = (command: string) => new Promise<boolean>(resolve => {
         // nosemgrep: javascript.lang.security.detect-child-process.detect-child-process -- command is the literal 'docker'/'finch' or the operator's own CDK_DOCKER (which CDK itself executes), validated as a plain executable path below; argument vector, no shell

@@ -236,7 +236,8 @@ export function makeBudgetCommand(): Command {
     addOperatorOptions(addScopeOptions(
       new Command('set')
         .description('Set a recurring monthly USD limit')
-        .requiredOption('--monthly-usd <amount>', 'Monthly limit in USD', parseFloat)
+        // ponytail: Number also reads 0x10, 0b11 and 0o17. To refuse them, match a decimal pattern first.
+        .requiredOption('--monthly-usd <amount>', 'Monthly limit in USD', Number)
         .option('--hard-stop', 'Reject new tasks at 100% utilization', false)
         .action(async (opts) => {
           requestedScope(opts);

@@ -206,6 +206,7 @@ function linearVaultWorkloadName(stack: Stack): string {
     : LINEAR_VAULT_WORKLOAD_PREFIX;
 }
 
+const RECONCILER_DLQ_ALARM_PERIOD_MINUTES = 5;
 const WEBHOOK_SCREENING_ALARM_PERIOD_MINUTES = 5;
 
 /**
@@ -756,7 +757,15 @@ export class AgentStack extends Stack {
     let runtime: agentcore.Runtime | undefined;
     let agentLogGroup: logs.ILogGroup | undefined;
     if (agentCoreEnabled) {
-      const artifact = agentcore.AgentRuntimeArtifact.fromAsset(repoRoot, { file: 'agent/Dockerfile' });
+      // The platform is passed, as for the ECS image below. agent/Dockerfile selects its own
+      // binaries by the image's architecture and checks them, so an image built without it is
+      // correct too; passing it keeps what BuildKit derives from the platform the build
+      // targets, which is the host's when none is passed (TARGETARCH, a `COPY --from` of a
+      // registry image), in line with the image (#1112).
+      const artifact = agentcore.AgentRuntimeArtifact.fromAsset(repoRoot, {
+        file: 'agent/Dockerfile',
+        platform: ecr_assets.Platform.LINUX_ARM64,
+      });
       const runtimeEnvironmentVariables = {
         GITHUB_TOKEN_SECRET_ARN: githubTokenSecret.secretArn,
         AWS_REGION: process.env.AWS_REGION ?? 'us-east-1',
@@ -793,7 +802,6 @@ export class AgentStack extends Stack {
         // pseudocode line 793). Kept in sync with the AgentCore
         // lifecycle configuration below so drift is visible. 8 hours.
         AGENTCORE_MAX_LIFETIME_S: '28800',
-        USER_CONCURRENCY_TABLE_NAME: userConcurrencyTable.table.tableName,
         // Per-task SessionRole: the agent assumes this with session tags
         // {user_id, repo, task_id} and uses the scoped creds for tenant-data
         // (DDB/S3) access. Resolved lazily — the role lists runtime.role as an
@@ -927,12 +935,9 @@ export class AgentStack extends Stack {
       // {user_id, repo, task_id}, and that role carries the tenant-data grants
       // constrained by aws:PrincipalTag conditions. The runtime role keeps only
       // non-tenant / shared access:
-      //   - UserConcurrencyTable: user-scoped counter (agent path does not write
-      //     it today; left here for the reconciler/orchestrator parity).
       //   - GitHub PAT secret: read once at startup, before the agent assumes the
       //     SessionRole.
       //   - CloudWatch Logs + AgentCore Memory: shared/non-tenant.
-      userConcurrencyTable.table.grantReadWriteData(runtime);
       githubTokenSecret.grantRead(runtime);
       applicationLogGroup.grantWrite(runtime);
       agentMemory.grantReadWrite(runtime);
@@ -1296,7 +1301,6 @@ export class AgentStack extends Stack {
         taskTable: taskTable.table,
         taskEventsTable: taskEventsTable.table,
         taskApprovalsTable: taskApprovalsTable.table,
-        userConcurrencyTable: userConcurrencyTable.table,
         // ECS parity: NUDGES_TABLE_NAME in the container env, without which the
         // agent's nudge reader is off. No task-role grant: the agent reads the
         // table through the SessionRole, which lists it above.
@@ -2249,6 +2253,22 @@ export class AgentStack extends Stack {
       // because the widest inline deployment fills the root stack's resource budget.
       ...webhookScreeningAlarms(concurrencyMaintenance, issueOrchestrationEnabled),
       prOutcomeSweep.errorAlarm,
+      // The other DLQ alarms belong to their constructs. This one is created here, in the maintenance
+      // stack, because the widest inline deployment fills the root stack's resource budget.
+      new cloudwatch.Alarm(concurrencyMaintenance, 'ReconcilerDlqDepthAlarm', {
+        metric: orchestrationReconciler.dlq.metricApproximateNumberOfMessagesVisible({
+          period: Duration.minutes(RECONCILER_DLQ_ALARM_PERIOD_MINUTES),
+          statistic: 'Maximum',
+        }),
+        threshold: 1,
+        evaluationPeriods: 1,
+        comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription:
+          'The dead-letter queue of the orchestration reconciler holds a message: records of the task stream '
+          + 'failed every retry, so an orchestration child may not have been released, or a task\'s cost not '
+          + 'rolled up into its budget. Check the logs of the OrchestrationReconciler function for the error.',
+      }),
     );
 
     // #812: the Linear webhook processor announces a revoked authorization here.
