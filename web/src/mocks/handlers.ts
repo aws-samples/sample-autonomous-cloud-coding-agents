@@ -288,7 +288,7 @@ export function createHandlers(baseUrl: string, data: MockData, { latencyMs = 0 
       const limit = parseLimit(url.searchParams.get('limit'));
       if (limit === null) return error(400, 'VALIDATION_ERROR', 'limit must be an integer from 1 to 100.');
       const after = url.searchParams.get('after');
-      if (after && url.searchParams.get('desc') === '1') return error(400, 'VALIDATION_ERROR', 'after and desc cannot be combined.');
+      if (after && url.searchParams.get('desc') === '1') return error(400, 'VALIDATION_ERROR', 'Parameters `desc` and `after` are mutually exclusive.');
       const ordered = [...(data.events[taskId] ?? [])]
         .sort((a, b) => a.event_id.localeCompare(b.event_id))
         .filter((e) => !after || e.event_id > after);
@@ -307,7 +307,7 @@ export function createHandlers(baseUrl: string, data: MockData, { latencyMs = 0 
       if (denied) return denied;
       const key = request.headers.get('Idempotency-Key');
       const existing = key ? data.tasks.find((t) => t.task_id === data.idempotency[key]) : undefined;
-      if (existing) return HttpResponse.json({ data: existing }, { status: 201 });
+      if (existing) return HttpResponse.json({ data: existing }, { status: 200 });
       const body = (await jsonBody(request)) as Partial<CreateTaskRequest> | null;
       if (!body || typeof body.repo !== 'string' || !REPO_PATTERN.test(body.repo)) {
         return error(400, 'VALIDATION_ERROR', "Field 'repo' must be in owner/repo format.");
@@ -401,7 +401,7 @@ export function createHandlers(baseUrl: string, data: MockData, { latencyMs = 0 
       const found = data.tasks.find((t) => t.task_id === taskId);
       if (!found) return error(404, 'TASK_NOT_FOUND', `Task ${taskId} not found.`);
       if (TERMINAL_STATUSES.includes(found.status)) {
-        return error(409, 'TASK_NOT_ACTIVE', `Task ${taskId} is in terminal state ${found.status}; cannot accept nudges.`);
+        return error(409, 'TASK_ALREADY_TERMINAL', `Task ${taskId} is in terminal state ${found.status}; cannot accept nudges.`);
       }
       const message = (await jsonBody(request))?.message;
       if (typeof message !== 'string' || !message.trim()) return error(400, 'VALIDATION_ERROR', 'Missing required field: message (string).');
@@ -425,7 +425,7 @@ export function createHandlers(baseUrl: string, data: MockData, { latencyMs = 0 
       const taskId = String(params.taskId);
       const requestId = (await jsonBody(request))?.request_id;
       const pending = data.pending.find((p) => p.task_id === taskId && p.request_id === requestId);
-      if (!pending) return error(404, 'REQUEST_NOT_FOUND', 'No pending approval with that request id.');
+      if (!pending) return error(404, 'REQUEST_NOT_FOUND', 'Approval request not found or not owned by caller.');
       const now = new Date();
       data.pending = data.pending.filter((p) => p !== pending);
       patchTask(data, taskId, { status: 'RUNNING', awaiting_approval_request_id: null, agent_heartbeat_at: now.toISOString() }, now);

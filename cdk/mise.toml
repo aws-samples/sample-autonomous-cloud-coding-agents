@@ -24,7 +24,12 @@ run = "yarn compile"
 # along) replace the rules for that directory, with the gate still green.
 [tasks.eslint]
 description = "ESLint"
-run = "../node_modules/.bin/eslint --config eslint.config.mjs --max-warnings 0 --fix src test scripts"
+run = [
+  "../node_modules/.bin/eslint --config eslint.config.mjs --max-warnings 0 --fix src test scripts",
+  # From the repository root (-C ..): git exports GIT_DIR to a hook in a linked worktree, and with
+  # it set takes the directory it is run in for the top of the checkout.
+  "git -C .. ls-files -- cdk/src cdk/test cdk/scripts | grep -E '[.](ts|tsx|mts|cts)$' | sh ../scripts/gate-scope.sh 'eslint cdk: files tracked under src, test and scripts'",
+]
 
 # The same command without --fix, for checks that must not rewrite files (the root
 # `lint` task). Keep the targets of the two tasks identical. --max-warnings 0 in both:
@@ -64,7 +69,10 @@ run = "yarn jest --coverage=false --runInBand"
 [tasks.typecheck]
 description = "Type-check src, test and scripts (tsc --noEmit); jest does not check types"
 wait_for = [":compile"]
-run = "yarn typecheck"
+run = [
+  "yarn typecheck",
+  "yarn --silent typecheck --listFilesOnly | sh ../scripts/gate-scope.sh 'tsc cdk: files of the type-check program examined'",
+]
 
 [tasks.synth]
 description = "cdk synth"
@@ -80,7 +88,15 @@ run = "yarn census"
 [tasks."synth:quiet"]
 description = "cdk synth (quiet)"
 depends = [":compile", "//web:bundle"]
-run = ["mkdir -p $TMPDIR", "yarn synth:quiet"]
+# The counts read every cdk-nag report in cdk.out: on a developer machine that includes a stale
+# report of a stack that is no longer synthesized; a CI checkout is fresh.
+run = [
+  "mkdir -p $TMPDIR",
+  "yarn synth:quiet",
+  "grep -h AwsSolutions- cdk.out/AwsSolutions-*-NagReport.csv | cut -d, -f2 | sort -u | sh ../scripts/gate-scope.sh 'cdk-nag: resources visited'",
+  "grep -h AwsSolutions- cdk.out/AwsSolutions-*-NagReport.csv | sh ../scripts/gate-scope.sh 'cdk-nag: rule evaluations'",
+  "echo \"gate scope: cdk-nag: suppressed: $(grep -h AwsSolutions- cdk.out/AwsSolutions-*-NagReport.csv | grep -c ',.Suppressed.,')\"",
+]
 
 # Reclaim regenerable build artifacts that otherwise grow unbounded and fill the
 # disk (observed in practice: a deploy died with ENOSPC — the uv cache had grown

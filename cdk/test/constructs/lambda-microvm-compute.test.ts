@@ -631,6 +631,8 @@ describe('LambdaMicrovmCompute — image provisioned from a managed base image',
         Match.objectLike({ IpProtocol: 'tcp', FromPort: 443, ToPort: 443, CidrIp: '0.0.0.0/0' }),
       ],
     });
+    // A rule can also be attached as a resource of its own.
+    template.resourceCountIs('AWS::EC2::SecurityGroupEgress', 0);
   });
 
   test('BUILD security group additionally allows TCP 80 (apt-get), and only there', () => {

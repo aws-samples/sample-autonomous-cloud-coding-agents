@@ -540,6 +540,19 @@ describe('downloadScreenAndStoreLinearAttachments', () => {
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
+  test('SSRF: a redirect is not followed: the upload is refused and nothing is stored', async () => {
+    // A server that redirects: fetch rejects only when asked with `redirect: 'error'`; by default it follows, here to the bytes.
+    (global.fetch as jest.Mock).mockImplementation((_url: string, init?: { redirect?: string }) => (
+      init?.redirect === 'error'
+        ? Promise.reject(new TypeError('fetch failed', { cause: new Error('unexpected redirect') }))
+        : Promise.resolve(bytesResponse(PNG_BYTES))
+    ));
+    await expect(
+      downloadScreenAndStoreLinearAttachments(desc(UPLOAD_URL), 10, storageCtx()),
+    ).rejects.toBeInstanceOf(LinearAttachmentError);
+    expect(putSendMock).not.toHaveBeenCalled();
+  });
+
   test('body exceeding size limit while streaming → LinearAttachmentError', async () => {
     // Stream a body larger than the cap in one chunk.
     const tooBig = Buffer.concat([PNG_BYTES, Buffer.alloc(MAX_ATTACHMENT_SIZE_BYTES + 1)]);

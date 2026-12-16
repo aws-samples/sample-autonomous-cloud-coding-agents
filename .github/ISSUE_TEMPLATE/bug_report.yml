@@ -37,6 +37,13 @@ body:
     validations:
       required: true
   - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: How a reviewer can tell that the bug is fixed, for example a command and its result or a test that passes.
+    validations:
+      required: true
+  - type: textarea
     id: current
     attributes:
       label: Current behavior

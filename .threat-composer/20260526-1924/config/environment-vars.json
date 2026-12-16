@@ -2,7 +2,7 @@
   "safe_aws_vars": {
     "AWS_REGION": null,
     "AWS_DEFAULT_REGION": "us-east-1",
-    "AWS_PROFILE": "alkrok-Admin"
+    "AWS_PROFILE": "default"
   },
   "threat_composer_vars": {
     "THREAT_COMPOSER_OUTPUT_DIR": null,

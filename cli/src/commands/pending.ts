@@ -64,6 +64,12 @@ function renderText(pending: readonly PendingApprovalSummary[]): void {
       console.log(`  rules:      ${p.matching_rule_ids.join(', ')}`);
     }
     console.log(`  preview:    ${p.tool_input_preview}`);
+    // ponytail: read off the preview's text (the agent's "..." marker), not a field of the request;
+    // a full preview is JSON and ends in "}". If the agent changes the marker, this line is lost.
+    // Upgrade path: a flag on the request.
+    if (p.tool_input_preview.endsWith('...')) {
+      console.log('  shortened:  only the start of the tool input is shown; your answer applies to the whole input.');
+    }
     console.log(`  created:    ${p.created_at}`);
     console.log(`  expires:    ${p.expires_at} (timeout_s=${p.timeout_s})`);
     console.log(

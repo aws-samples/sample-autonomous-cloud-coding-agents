@@ -803,7 +803,7 @@ bgagent watch <TASK_ID>
 bgagent watch <TASK_ID> --output json
 ```
 
-Exit codes: `0` on `COMPLETED`, `1` on `FAILED` / `CANCELLED` / `TIMED_OUT`, `2` when the CLI gives up because the API kept failing (the task may still be running: run the command again to resume). Press Ctrl+C to exit early without affecting the task.
+The command exits with `0` on `COMPLETED`, `1` on `FAILED` / `CANCELLED` / `TIMED_OUT`, or `2` when repeated API failures prevent it from continuing. Run the command again to resume. Pressing Ctrl+C exits with `130`, including while the CLI is reading a finished task's events. The task itself keeps its status.
 
 ### Steering a running task (nudge)
 
@@ -907,6 +907,8 @@ When a rule marked `@tier("soft")` matches a tool call:
 
 A decision is recorded at most once per request. Replaying approve/deny on the same `(task_id, request_id)` is idempotent.
 
+If the operator console cannot confirm your answer, the API may already have recorded it. Check the task's activity before answering again. A request can also leave the pending list because it expired or was answered elsewhere.
+
 ### Listing pending approvals
 
 ```bash
@@ -953,6 +955,8 @@ The `--scope` flag controls how long the approval carries forward within the run
 | `all_session` | Nuclear option — approves every subsequent gate in the task. Requires `--yes`. |
 
 Approvals only affect the current task; they do not persist across tasks.
+
+A `bash_pattern:` scope approves a single command with its output redirections (`2>&1`, `> out.log`) and input from a file (`< in.txt`). A command line that chains, pipes or substitutes another command (`;`, `&&`, `||`, `&`, `|`, a line break, `$(...)`, backticks, `<(...)` or `>(...)`, also inside quotes) is judged by the rules as if the scope were not set, and so is a path with a `..` segment under a `write_path:` scope. A command line that begins with variable assignments (`NAME=value command`) is judged by the rules too when the glob begins with the command. To have such a line covered, spell out each assignment in the glob (`bash_pattern:AWS_PROFILE=dev terraform apply*`); a glob that begins with `*` is not held to this.
 
 ### Denying a gate
 

@@ -518,8 +518,11 @@ class TestCrossLanguageHashParity:
             return json.load(f)["vectors"]
 
     def test_all_vectors_match(self, vectors):
-        import hashlib
+        from memory import _hash_content
 
+        # ponytail: a floor, not the exact count. Raise it when vectors are added: until
+        # then a new vector can be lost unnoticed.
+        assert len(vectors) >= 6
         for v in vectors:
-            actual = hashlib.sha256(v["input"].encode("utf-8")).hexdigest()
+            actual = _hash_content(v["input"])
             assert actual == v["sha256"], f"Hash mismatch for: {v['note']}"

@@ -235,10 +235,12 @@ The platform's memory system ([MEMORY.md](/sample-autonomous-cloud-coding-agents
 
 ### AgentCore Memory
 
-AgentCore Memory has no native backup mechanism. Mitigation:
+AgentCore Memory has no native backup mechanism, and the platform adds none today.
 
-- **Periodic S3 export** - Scheduled Lambda exports memory records per namespace to a versioned S3 bucket (`s3://bgagent-memory-backups/{date}/{namespace}.json`).
-- **Purge mechanism** - Search by namespace and time range, delete via `delete_memory_records`. S3 exports provide pre-poisoning restore capability.
+**Planned, not built:**
+
+- **Periodic S3 export** - A scheduled Lambda would export memory records per namespace to a versioned S3 bucket, one object per date and namespace.
+- **Purge mechanism** - Would search by namespace and time range and delete the records found. The S3 exports would provide pre-poisoning restore capability.
 
 ### Recovery procedures
 
@@ -246,7 +248,7 @@ AgentCore Memory has no native backup mechanism. Mitigation:
 |---|---|---|
 | DynamoDB corruption | Restore from PITR to new table | Minutes to hours |
 | Poisoned memory rule | Query namespace + content search, delete | Minutes |
-| Bulk memory corruption | Restore from S3 export, re-import | Hours |
+| Bulk memory corruption | None today: nothing is exported, so there is nothing to restore from | n/a |
 
 ## Known limitations
 
@@ -254,9 +256,23 @@ AgentCore Memory has no native backup mechanism. Mitigation:
 |---|---|---|
 | Shared GitHub PAT | One token for all repos. No per-user repo scoping. | Planned: GitHub App + AgentCore Token Vault for per-task, repo-scoped tokens |
 | Input-only Bedrock Guardrails | Model output during execution is not screened by Guardrails | PostToolUse hook screens tool outputs for secrets/PII via regex |
-| No memory rollback | 365-day expiration is the only cleanup | S3 exports provide manual restore capability |
+| No memory rollback | 365-day expiration is the only cleanup | None today. The S3 export is planned, not built (see Data protection) |
 | No MFA | Cognito MFA disabled for CLI auth flow | Enable for production deployments |
 | No customer-managed KMS | AWS-managed encryption keys | Add customer-managed KMS if required by compliance |
 | CORS fully open | `ALL_ORIGINS` configured for CLI | Restrict origins for browser clients |
 | DNS Firewall IP bypass | Direct IP connections bypass DNS filtering | Acceptable for confused-agent threat model. AWS Network Firewall for stronger enforcement. |
 | No AgentCore Memory IAM isolation | All namespaces accessible if principal can access the agent's memory | Pool model (application-layer scoping) for single-org; silo model (separate resources) for multi-tenant |
+
+## Supply chain and verification scope
+
+The sections above describe the running platform. This section is about the repository's own build and checks: for each position below, what holds today and what covers the gap.
+
+| Position | Today | What covers the gap |
+|---|---|---|
+| Lifecycle scripts of dependencies | Yarn 1 and npm run them at install. The tree has no `.yarnrc` and no `.npmrc`. | On a pull request, the jobs that install dependencies or build the agent image run with a `GITHUB_TOKEN` that can only read the repository (`permissions` in [`build.yml`](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/blob/main/.github/workflows/build.yml), [`emulator.yml`](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/blob/main/.github/workflows/emulator.yml) and [`security-pr.yml`](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/blob/main/.github/workflows/security-pr.yml)). A pull request that changes a lockfile has it checked by OSV-Scanner against published advisories. [`cli/README.md`](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/blob/main/cli/README.md) says to run `mise run install` only in a checkout you trust. |
+| Release-age cooldown | 7 days for Dependabot version updates in all four ecosystems ([`.github/dependabot.yml`](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/blob/main/.github/dependabot.yml)). For a bump of the pinned gate tools the same 7 days are a written rule, not a check (the comment above them in [`mise.toml`](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/blob/main/mise.toml)). None for a re-lock (`mise run upgrade`): Yarn 1 has no such setting, and uv's `exclude-newer` is left unset on purpose ([`agent/pyproject.toml`](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/blob/main/agent/pyproject.toml) says why). | The agent's direct dependencies are exact pins, and its installs take only what `agent/uv.lock` names (`uv sync --locked`; `--frozen` in the image). The CI build fails when its install changes `yarn.lock`. A re-lock is a lockfile change in a pull request, which OSV-Scanner checks. |
+| Unpinned fetches in the agent image | [`agent/Dockerfile`](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/blob/main/agent/Dockerfile) pins its four images by digest (Node.js 24 is copied from the `node` image), the GitHub CLI by version and checksum, the Claude Code CLI and npm by version, and the Python dependencies by `agent/uv.lock`. It names yarn by version as well; that fixes the build's download only, because a task runs as `agent`, for whom Corepack resolves yarn when it is first called. Not pinned: the Debian packages (`apt-get upgrade` takes the fixes of the current point release) and the `npm update` line after the Claude Code CLI install, which names five packages without a version. | `mise //agent:security:image` builds the image and fails on a HIGH or CRITICAL vulnerability that has a fix and no dated exception in `agent/.trivyignore` (Trivy). It runs in the weekly [`security.yml`](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/blob/main/.github/workflows/security.yml) and in the pre-push hook. A pull request that changes `agent/.trivyignore`, `agent/Dockerfile`, or a file the Dockerfile copies by name (`agent/pyproject.toml` and `agent/uv.lock` among them) builds and scans the image in the required pull-request job. [`agent-image-pins.test.ts`](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/blob/main/cdk/test/constructs/agent-image-pins.test.ts) fails when an image loses its digest or the GitHub CLI its checksum, and when the Dockerfile pipes into `bash` or `sh`, names `@latest` or `@stable`, or gives `npm install -g` or `corepack prepare` a package without an exact version. |
+| Dependency licenses | Not checked: no task, hook or workflow reads the license of a dependency. | Review only: a new dependency is an "Ask first" change ([`AGENTS.md`](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/blob/main/AGENTS.md)). |
+| A deployed stack | No workflow deploys a stack or assumes an AWS role. The tree holds no dynamic scan, no adversarial test and no penetration test of a deployed stack. | Before a deployment: Semgrep, gitleaks, zizmor and OSV-Scanner in the required pull-request job; cdk-nag at the synthesis that the build runs (`AwsSolutionsChecks` in [`cdk/src/main.ts`](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/blob/main/cdk/src/main.ts)); Trivy, Grype, Retire.js and Bandit weekly and before a push. Against a deployed stack, by hand: `bgagent platform doctor` (a readiness check of an installation) and the acceptance runs of the Lambda MicroVM backend ([`docs/verification/README.md`](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/blob/main/docs/verification/README.md)). Also by hand: the one-time checks cited above (the IAM policy simulator, the MicroVM role trust, the guardrail pass of 2026-06). |
+| Threat model | [`.threat-composer/`](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/tree/main/.threat-composer) holds one run, of 2026-05-26. No task or workflow uses it. | This document describes the current boundaries and controls. It is changed by hand, with the code. |
+| SBOM and build provenance | None. The repository publishes no package and no image: every `package.json` is private, and a deployment builds the agent image and the Lambda bundles from its own checkout. | Nothing is distributed for a consumer to verify. An operator deploys from the commit they checked out. |

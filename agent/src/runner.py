@@ -622,6 +622,10 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
         disallowed_tools=list(_DISALLOWED_TOOLS),
         permission_mode="bypassPermissions",
         cwd=cwd,
+        # The SDK frames one NDJSON record, including the tool result and its envelope,
+        # before screening. This buffer can receive a 10 MiB attachment in base64;
+        # the hook replaces an oversized image or PDF result with the scan-limit marker.
+        max_buffer_size=16 * 1024 * 1024,
         max_turns=config.max_turns,
         setting_sources=_resolve_setting_sources(config),
         hooks=hooks,

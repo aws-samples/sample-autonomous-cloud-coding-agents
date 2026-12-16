@@ -196,7 +196,7 @@ describe('check-constants-sync', () => {
       // The counts are the anti-vacuity assertion: a script that checked NOTHING
       // would also exit 0.
       expect(result.stdout).toMatch(/[1-9]\d* Python names checked across [1-9]\d* files under agent\/src/);
-      expect(result.stdout).toMatch(/\d+ TypeScript name\(s\) across \d+ consumer\(s\)/);
+      expect(result.stdout).toMatch(/[1-9]\d* TypeScript name\(s\) across [1-9]\d* consumer\(s\)/);
     });
   });
 
@@ -735,6 +735,32 @@ describe('check-constants-sync', () => {
 
       expect(result.status).toBe(1);
       expect(result.stderr).toContain('microvm_hook_budgets');
+    });
+  });
+
+  describe('contract invariants, one planted violation each', () => {
+    test.each<[string, (json: Record<string, any>) => void]>([
+      ['approval_gate_cap.min must be > 0', (json) => { json.approval_gate_cap.min = 0; }],
+      ['approval_gate_cap.default must be >= min', (json) => { json.approval_gate_cap.default = json.approval_gate_cap.min - 1; }],
+      ['approval_gate_cap.max must be >= default', (json) => { json.approval_gate_cap.max = json.approval_gate_cap.default - 1; }],
+      ['approval_timeout_s.min must be > 0', (json) => { json.approval_timeout_s.min = 0; }],
+      ['approval_timeout_s.default must be >= min', (json) => { json.approval_timeout_s.default = json.approval_timeout_s.min - 1; }],
+      ['approval_timeout_s.max must be >= default', (json) => { json.approval_timeout_s.max = json.approval_timeout_s.default - 1; }],
+      ['jira_app_actor.min_secret_length must be >= 32', (json) => { json.jira_app_actor.min_secret_length = 31; }],
+      ['jira_app_actor.forge_webtrigger_suffix must start with "."', (json) => { json.jira_app_actor.forge_webtrigger_suffix = 'webtrigger.atlassian.app'; }],
+      ['microvm_platform_config.env_by_key must not be empty', (json) => { json.microvm_platform_config.env_by_key = {}; }],
+      ['microvm_platform_config.required must not be empty', (json) => { json.microvm_platform_config.required = []; }],
+      ['microvm_platform_config.required contains a duplicate', (json) => { json.microvm_platform_config.required.push(json.microvm_platform_config.required[0]); }],
+      ['microvm_platform_config.arn_keys contains a duplicate', (json) => { json.microvm_platform_config.arn_keys.push(json.microvm_platform_config.arn_keys[0]); }],
+      ['microvm_hook_budgets.lifecycle_handler_budget_seconds must be > 0', (json) => { json.microvm_hook_budgets.lifecycle_handler_budget_seconds = 0; }],
+      ['is missing approval_gate_cap.{min,max,default}', (json) => { delete json.approval_gate_cap; }],
+      ['is missing approval_timeout_s.{min,max,default}', (json) => { delete json.approval_timeout_s.default; }],
+      ['is missing jira_app_actor.{min_secret_length,forge_webtrigger_suffix}', (json) => { delete json.jira_app_actor; }],
+    ])('rejects with: %s', (message, mutate) => {
+      const result = runInMutatedRepo(root => patchContract(root, mutate));
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(message);
     });
   });
 });
