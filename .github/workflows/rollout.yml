@@ -1,0 +1,44 @@
+# Publishing a release rolls it out to every customer deployment of the Bilanc factory: the factory API
+# (bilanc-factory-backend, POST /admin/rollout) deploys the latest release to each deployment at another one,
+# through its usual preflight and CodeBuild deploy. New deployments build the latest release as well.
+#
+# Runs in the "customer-rollout" environment, which holds the variable FACTORY_API_URL (the factory API's base
+# URL) and the secret FACTORY_OPERATOR_TOKEN (the API's FACTORY_OPERATOR_TOKEN). Add required reviewers to it to
+# approve each rollout before it starts. Does nothing while the variable is unset.
+name: Roll out release
+on:
+  release:
+    # Published, or a pre-release made a release. Drafts and pre-releases are not rolled out.
+    types: [released]
+  workflow_dispatch: {}
+permissions: {}
+concurrency:
+  group: rollout
+  cancel-in-progress: false
+jobs:
+  rollout:
+    name: Deploy the release to customer deployments
+    runs-on: ubuntu-latest
+    environment: customer-rollout
+    timeout-minutes: 20
+    steps:
+      - name: Call the factory API
+        env:
+          API_URL: ${{ vars.FACTORY_API_URL }}
+          OPERATOR_TOKEN: ${{ secrets.FACTORY_OPERATOR_TOKEN }}
+          # Empty when run by hand: the API then rolls out the latest release.
+          RELEASE: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          # Checked here, not in the job's `if`: an environment's variables are not known before the job starts.
+          if [ -z "$API_URL" ]; then echo "::notice::FACTORY_API_URL is not set; nothing rolled out"; exit 0; fi
+          if [ -z "$OPERATOR_TOKEN" ]; then echo "::error::FACTORY_OPERATOR_TOKEN is not set"; exit 1; fi
+          body="$(jq -n --arg release "$RELEASE" 'if $release == "" then {} else {release: $release} end')"
+          # Safe to retry: the API leaves a deployment that is already deploying or at the release alone.
+          curl -fsS --retry 5 --retry-all-errors --retry-delay 20 --max-time 600 \
+            -X POST "${API_URL%/}/admin/rollout" \
+            -H "Authorization: Bearer $OPERATOR_TOKEN" -H "Content-Type: application/json" \
+            -d "$body" -o rollout.json
+          jq . rollout.json
+          jq -e '.failed | length == 0' rollout.json > /dev/null || {
+            echo "::error::Some deployments could not be deployed; see .failed above"; exit 1; }
