@@ -20,7 +20,7 @@ jobs:
     name: Deploy the release to customer deployments
     runs-on: ubuntu-latest
     environment: customer-rollout
-    timeout-minutes: 20
+    timeout-minutes: 75
     steps:
       - name: Call the factory API
         env:
@@ -34,11 +34,26 @@ jobs:
           if [ -z "$API_URL" ]; then echo "::notice::FACTORY_API_URL is not set; nothing rolled out"; exit 0; fi
           if [ -z "$OPERATOR_TOKEN" ]; then echo "::error::FACTORY_OPERATOR_TOKEN is not set"; exit 1; fi
           body="$(jq -n --arg release "$RELEASE" 'if $release == "" then {} else {release: $release} end')"
-          # Safe to retry: the API leaves a deployment that is already deploying or at the release alone.
-          curl -fsS --retry 5 --retry-all-errors --retry-delay 20 --max-time 600 \
-            -X POST "${API_URL%/}/admin/rollout" \
-            -H "Authorization: Bearer $OPERATOR_TOKEN" -H "Content-Type: application/json" \
-            -d "$body" -o rollout.json
-          jq . rollout.json
+          rollout() {
+            # Safe to retry: the API leaves a deployment that is already deploying or at the release alone.
+            curl -fsS --retry 5 --retry-all-errors --retry-delay 20 --max-time 600 \
+              -X POST "${API_URL%/}/admin/rollout" \
+              -H "Authorization: Bearer $OPERATOR_TOKEN" -H "Content-Type: application/json" \
+              -d "$body" -o rollout.json
+            jq . rollout.json
+          }
+          rollout
+          # A deployment still building an older release is listed under `waiting`: it can only be deployed
+          # once that build ends, and each call records the builds that ended. So call again until none waits.
+          deadline=$(( $(date +%s) + 3600 ))
+          while [ "$(jq '.waiting | length' rollout.json)" -gt 0 ]; do
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::Deployments still building an older release after an hour; see .waiting above"
+              exit 1
+            fi
+            echo "$(jq '.waiting | length' rollout.json) deployment(s) still building an older release; checking again in a minute"
+            sleep 60
+            rollout
+          done
           jq -e '.failed | length == 0' rollout.json > /dev/null || {
             echo "::error::Some deployments could not be deployed; see .failed above"; exit 1; }
