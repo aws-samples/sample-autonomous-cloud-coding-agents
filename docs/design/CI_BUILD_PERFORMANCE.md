@@ -46,7 +46,7 @@ Two landed changes cut the suite, and the ledger credits each its own delta rath
 | 4 | Bump the default runner (4-core → 8/16-core; label path already exists) | Open | win for jest workers, once `JEST_MAX_WORKERS` is raised with the runner, + parallel synth |
 | 5 | Path-filtered builds so docs/CLI/agent-only PRs skip `//cdk:test` | Open | biggest win for the long tail of non-CDK PRs |
 | 6 | Investigate `yarn install --check-files` and whether the CI caches earn their restore cost | Open | **measured: install cost is cache-independent** — restoring hits is net-neutral-to-*slower* (see Implementer notes), so this is a "delete or fix" investigation, not a "faster cache" win |
-| 7 | Drop / narrow the `Free Disk Space` step (dominant addressable overhead) | Open | **new — the single biggest addressable pre-build cost:** `Free Disk Space` is **47–67%** of per-job overhead (see Implementer notes); the experiment the measurement protocol demands |
+| 7 | Drop / narrow the `Free Disk Space` step (dominant addressable overhead) | ✅ Done: the step is dropped and the `build` step reports the free disk before and after (restore the step if a run fails with `ENOSPC`, 'no space left on device', which some tools print with a capital N) | **new — the single biggest addressable pre-build cost:** `Free Disk Space` was **47–67%** of per-job overhead (see Implementer notes); the experiment the measurement protocol demands |
 
 ### Current baseline (post #1 + #1b)
 

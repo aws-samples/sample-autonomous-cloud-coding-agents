@@ -2230,10 +2230,12 @@ Built-in policies shipped with the agent:
 
 **Hard-deny (absolute, cannot be disabled by blueprint)**: `rm_slash`, `write_git_internals`, `write_git_internals_nested`, `drop_table`. Absolute; no scope bypasses them; blueprint `disable:` cannot remove them (§5.1, finding #9).
 
+The `drop_table` rule matches upper-case `DROP TABLE` in Bash command text, with an exception for a stand-alone literal search using the recognized `grep` or `rg` options. Lower-case `drop table` also matches, with an additional exception for whole literal `git commit` messages, `gh pr create` or `edit` text arguments, and `git log --grep` searches. Shell operators outside quoted data, substitutions and unrecognized options keep the conservative match.
+
 **Soft-deny starter set (require approval by default, may be disabled by blueprint)**:
 - `force_push_any` — `like "*git push --force*"` — medium, 300s
-- `push_to_protected_branch` — pushes to `main`/`master`/`prod`/`release/*` (non-force) — medium, 300s
-- `force_push_main` — force-push specifically to `main`/`prod` — high, 600s
+- `push_to_protected_branch` — pushes to `main`, `master`, `prod`, `production`, `prod-*` or `release/*` (non-force) — medium, 300s
+- `force_push_main` — force-push to `main`, `prod`, `production` or `prod-*` — high, 600s
 - `write_env_files` — `like "*.env"` — high, 600s
 - `write_credentials` — `like "*credentials*"` — high, 300s
 

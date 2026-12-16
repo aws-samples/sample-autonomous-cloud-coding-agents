@@ -2,6 +2,7 @@
 
 **Status:** proposed
 **Date:** 2026-05-19
+**Enforced by:** review only
 
 ## Context
 

@@ -2,8 +2,10 @@
 
 Mirrors the TypeScript sanitizeExternalContent() in
 cdk/src/handlers/shared/sanitization.ts. Both implementations
-must produce identical output for the same input. No shared fixture
-checks that: change the two together and give both the same test cases.
+must produce identical output for the same input. The tests of both
+(agent/tests/test_sanitization.py, cdk/test/handlers/shared/sanitization.test.ts)
+run the cases of contracts/sanitization-vectors.json: change the two
+together and add the case there.
 
 Applied to: memory records (before hashing on write, before injection
 on read), GitHub issue/PR content (TS side only — Python agent receives
@@ -24,7 +26,12 @@ _DANGEROUS_PAIR = re.compile(
     r"<(script|style|iframe|object|embed|form|input)[^>]*>[\s\S]*?</\1>", re.IGNORECASE
 )
 _HTML_TAGS = re.compile(r"</?[a-z][^>]*>", re.IGNORECASE)
-_INSTRUCTION_PREFIXES = re.compile(r"^(SYSTEM|ASSISTANT|Human)\s*:", re.MULTILINE | re.IGNORECASE)
+# "^" starts a line at the beginning of the text and after a line feed. The lookbehind
+# adds the other characters after which the pattern of sanitization.ts starts one
+# (JavaScript's "m" flag): a carriage return, U+2028 and U+2029.
+_INSTRUCTION_PREFIXES = re.compile(
+    r"(?:^|(?<=[\r\u2028\u2029]))(SYSTEM|ASSISTANT|Human)\s*:", re.MULTILINE | re.IGNORECASE
+)
 _INJECTION_PHRASES = re.compile(
     r"(?:ignore previous instructions|disregard (?:above|previous|all)|new instructions\s*:)",
     re.IGNORECASE,

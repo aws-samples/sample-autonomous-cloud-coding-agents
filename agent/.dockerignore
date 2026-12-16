@@ -18,6 +18,7 @@ coverage/
 # Tool caches — churn during a run, contribute nothing to an image.
 .pytest_cache/
 .ruff_cache/
+.hypothesis/
 __pycache__/
 **/__pycache__/
 **/*.pyc

@@ -4,6 +4,7 @@ title: "ADR-008: Definition of Done (progressive maturity)"
 
 **Status:** proposed
 **Date:** 2026-05-19
+**Enforced by:** review only
 
 ## Context
 

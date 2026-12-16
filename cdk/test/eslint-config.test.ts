@@ -52,6 +52,11 @@ const CASES: Array<[file: string, code: string, rules: string[]]> = [
   ['src/a.ts', '/* v8 ignore next */', ['no-warning-comments']],
   ['src/a.ts', '/* c8 ignore start */', ['no-warning-comments']],
   ['src/a.ts', '/* node:coverage disable */', ['no-warning-comments']],
+  // An explicit any: refused in src and scripts; allowed in tests and in a file the config lists.
+  ['src/handlers/a.ts', 'export const value: any = 1;', ['@typescript-eslint/no-explicit-any']],
+  ['scripts/a.ts', 'export const value: any = 1;', ['@typescript-eslint/no-explicit-any']],
+  ['test/a.test.ts', 'export const value: any = 1;', []],
+  ['src/handlers/shared/ua.ts', 'export const value: any = 1;', []],
   // An error thrown from a catch block without the caught one as its cause, in a file
   // beside the one file the config exempts.
   ['src/handlers/shared/a.ts', "try { run(); } catch (err) { throw new Error('failed'); }", ['preserve-caught-error']],

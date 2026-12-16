@@ -3,7 +3,7 @@
   "aws": {
     "model_id": "global.anthropic.claude-opus-4-6-v1",
     "region": "us-east-1",
-    "profile": "alkrok-Admin"
+    "profile": "default"
   },
   "runtime": {
     "execution_timeout_seconds": 2400.0,
