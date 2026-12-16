@@ -37,10 +37,9 @@ describe('TaskListPage', () => {
     expect(screen.getAllByRole('link', { name: 'acme/infra' })[0]).toHaveAttribute('href', '/repos/acme/infra');
   });
 
-  it('names an issue-only task after the issue', async () => {
+  it('names a task with an issue after the issue, not after its extra guidance', async () => {
     renderRoute('/tasks');
-    await screen.findByRole('link', { name: titleOf(MOCK_IDS.running) });
-    expect(titleOf(MOCK_IDS.queued)).toBe('Add pagination to GET /invoices');
+    expect(await screen.findByRole('link', { name: 'Add pagination to GET /invoices' })).toHaveAttribute('href', `/tasks/${MOCK_IDS.queued}`);
   });
 
   it('narrows to tasks that need you from the URL', async () => {

@@ -372,3 +372,25 @@ describe('registry-show handler', () => {
     expect(versions[0]).toMatchObject({ version: '1.0.0', status: 'APPROVED', malformed: true, publisher: null, created_at: null });
   });
 });
+
+describe('registry read handlers', () => {
+  test.each<[string, typeof resolveHandler, Partial<APIGatewayProxyEvent>]>([
+    ['resolve', resolveHandler, { queryStringParameters: { ref: 'registry://mcp_server/acme/pdf-tools@^1.4.1' } }],
+    ['list', listHandler, {}],
+    ['show', showHandler, { pathParameters: { kind: 'mcp_server', namespace: 'acme', name: 'pdf-tools' } }],
+  ])('%s: 401 without authentication, and the registry is not called', async (_name, handler, request) => {
+    // The registry answers as in the 200 tests, so a handler that went on would answer 200.
+    const record = { kind: 'mcp_server', namespace: 'acme', name: 'pdf-tools', version: '1.4.1', status: 'APPROVED', storageMode: 'native', discovery: {}, runtime: {} as never } as const;
+    mockClient.resolve.mockResolvedValue({ kind: 'mcp_server', namespace: 'acme', name: 'pdf-tools', version: '1.4.1', runtime: {} as never, warnings: [] });
+    mockClient.listRecords.mockResolvedValue([record]);
+    mockClient.listBrowseEntries.mockResolvedValue([{ malformed: false, record }]);
+
+    const res = await handler(makeEvent({ httpMethod: 'GET', ...request, requestContext: { ...makeEvent().requestContext, authorizer: undefined } }));
+
+    expect(res.statusCode).toBe(401);
+    expect(JSON.parse(res.body).error.code).toBe('UNAUTHORIZED');
+    expect(mockClient.resolve.mock.calls).toEqual([]);
+    expect(mockClient.listRecords.mock.calls).toEqual([]);
+    expect(mockClient.listBrowseEntries.mock.calls).toEqual([]);
+  });
+});

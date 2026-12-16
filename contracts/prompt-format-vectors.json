@@ -1,0 +1,77 @@
+{
+  "_comment": "Cross-language vectors for the two assemblers of the user prompt: cdk/src/handlers/shared/context-hydration.ts (assembleUserPrompt, the platform's) and agent/src/context.py (assemble_prompt, the agent's for local and dry runs). Both test suites (cdk/test/handlers/shared/context-hydration.test.ts, agent/tests/test_context.py) run every vector, so the format of the prompt cannot change in one assembler alone. 'expected_lines' is the prompt split at line feeds. '<BEGIN>' stands for the line that starts with 'begin_prefix' and ends with 'begin_suffix': the two assemblers word that line differently, and the system prompt of the agent (agent/src/prompts/base.py) names it by these two ends. Apart from that line, only prompts that both assemblers write alike belong here: none for a task without a repository (the platform writes no 'Repository:' line there, the agent writes 'Repository: ' with nothing after it) and none with text that a sanitizer changes.",
+  "begin_prefix": "<<<BEGIN UNTRUSTED EXTERNAL CONTENT",
+  "begin_suffix": ">>>",
+  "vectors": [
+    {
+      "name": "issue-with-comments-and-description",
+      "task_id": "T1",
+      "repo": "o/r",
+      "issue": {
+        "number": 1,
+        "title": "Test issue",
+        "body": "Issue body here",
+        "comments": [
+          { "id": 301, "author": "dev", "body": "A comment" },
+          { "id": 302, "author": "rev", "body": "Second" }
+        ]
+      },
+      "task_description": "Do the thing",
+      "expected_lines": [
+        "Task ID: T1",
+        "Repository: o/r",
+        "<BEGIN>",
+        "",
+        "## GitHub Issue #1: Test issue",
+        "",
+        "Issue body here",
+        "",
+        "### Comments",
+        "",
+        "**@dev**: A comment",
+        "",
+        "**@rev**: Second",
+        "",
+        "<<<END UNTRUSTED EXTERNAL CONTENT>>>",
+        "",
+        "## Task",
+        "",
+        "Do the thing"
+      ]
+    },
+    {
+      "name": "issue-without-body-comments-or-description",
+      "task_id": "T2",
+      "repo": "o/r",
+      "issue": { "number": 5, "title": "Empty issue", "body": "", "comments": [] },
+      "expected_lines": [
+        "Task ID: T2",
+        "Repository: o/r",
+        "<BEGIN>",
+        "",
+        "## GitHub Issue #5: Empty issue",
+        "",
+        "(no description)",
+        "<<<END UNTRUSTED EXTERNAL CONTENT>>>",
+        "",
+        "## Task",
+        "",
+        "Resolve the GitHub issue described above. Follow the workflow in your system instructions."
+      ]
+    },
+    {
+      "name": "description-without-issue",
+      "task_id": "T3",
+      "repo": "o/r",
+      "task_description": "Refactor the utils module",
+      "expected_lines": [
+        "Task ID: T3",
+        "Repository: o/r",
+        "",
+        "## Task",
+        "",
+        "Refactor the utils module"
+      ]
+    }
+  ]
+}

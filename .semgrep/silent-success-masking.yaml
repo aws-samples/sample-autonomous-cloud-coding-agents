@@ -82,7 +82,8 @@ rules:
           try { ... } catch ($E) { ... return $RET; ... throw $ERR; }
       - metavariable-regex:
           metavariable: $RET
-          regex: ^(null|undefined|\[\s*\]|\{\s*\}|""|''|``)$
+          # For an empty template literal semgrep 1.185.0 binds $RET to one backtick, hence the `?`.
+          regex: ^(null|undefined|\[\s*\]|\{\s*\}|""|''|``?)$
       - focus-metavariable: $RET
 
   - id: py-silent-success-masking
