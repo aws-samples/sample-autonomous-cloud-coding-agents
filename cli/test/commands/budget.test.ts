@@ -311,11 +311,21 @@ describe('budget command', () => {
     expect(getStackOutputMock).not.toHaveBeenCalled();
   });
 
-  test('rejects non-positive monthly limits', async () => {
+  test.each(['0', '-5', '0.009', 'abc', 'NaN', 'Infinity', '1,000', '10abc', ''])('rejects --monthly-usd %j', async value => {
     const command = makeBudgetCommand();
     await expect(
-      command.parseAsync(['node', 'test', 'set', '--user', 'user-1', '--monthly-usd', '0']),
+      command.parseAsync(['node', 'test', 'set', '--user', 'user-1', '--monthly-usd', value]),
     ).rejects.toThrow('--monthly-usd must be at least 0.01');
     expect(setMonthlyBudgetMock).not.toHaveBeenCalled();
+  });
+
+  test.each<[string, number]>([
+    ['0.01', 0.01],
+    ['125.50', 125.5],
+    ['1e3', 1000],
+  ])('sets --monthly-usd %j as %d', async (value, expected) => {
+    const command = makeBudgetCommand();
+    await command.parseAsync(['node', 'test', 'set', '--user', 'user-1', '--monthly-usd', value]);
+    expect(setMonthlyBudgetMock.mock.calls[0]?.[3]).toBe(expected);
   });
 });

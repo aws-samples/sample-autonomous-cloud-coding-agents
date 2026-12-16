@@ -1,6 +1,7 @@
 name: monthly-repo-metrics
-# Files two issues on the 1st of each month with github/issue-metrics reports
-# (time-to-first-response, time-to-close, …) over last month's issues and PRs.
+# Files three issues on the 1st of each month: two github/issue-metrics reports
+# (time-to-first-response, time-to-close, …) over last month's issues and PRs,
+# and the first-pass acceptance of last month's merged pull requests.
 on:
   workflow_dispatch: {}
   schedule:
@@ -26,6 +27,7 @@ jobs:
     name: metrics
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       issues: write
       pull-requests: read
     if: github.repository == 'aws-samples/sample-autonomous-cloud-coding-agents'
@@ -65,3 +67,40 @@ jobs:
           title: Monthly PR metrics report
           token: ${{ secrets.GITHUB_TOKEN }}
           content-filepath: ./issue_metrics.md
+
+      # First-pass acceptance of last month's merged pull requests, by cohort and
+      # change type, and the pull requests above the size guidance of ADR-001
+      # (scripts/monthly-pr-metrics.ts; cdk/test/scripts/monthly-pr-metrics.test.ts
+      # is its suite). These steps come last, so that a failure here cannot hold
+      # back the two reports above. One `gh pr view` per pull request: a single
+      # list query that asks for commits and reviews exceeds GitHub's node limit.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.x
+
+      - name: Read last month's merged pull requests
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh pr list --repo "${GITHUB_REPOSITORY}" --state merged --search "merged:${last_month}" --limit 1000 --json number --jq '.[].number' > "${RUNNER_TEMP}/merged.txt"
+          while read -r number; do
+            gh pr view "${number}" --repo "${GITHUB_REPOSITORY}" --json number,title,author,body,additions,deletions,changedFiles,files,mergedAt,commits,reviews
+          done < "${RUNNER_TEMP}/merged.txt" > "${RUNNER_TEMP}/merged.jsonl"
+
+      # The script reads standard input only, so its step gets no token.
+      - name: Report on first-pass acceptance
+        run: node --experimental-strip-types scripts/monthly-pr-metrics.ts < "${RUNNER_TEMP}/merged.jsonl" > first_pass.md
+
+      - name: Create report on first-pass acceptance
+        uses: peter-evans/create-issue-from-file@fca9117c27cdc29c6c4db3b86c48e4115a786710 # v6.0.0
+        with:
+          title: Monthly first-pass acceptance report
+          token: ${{ secrets.GITHUB_TOKEN }}
+          content-filepath: ./first_pass.md

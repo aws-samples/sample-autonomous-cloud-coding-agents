@@ -8,7 +8,7 @@ You are a **technical writer for ABCA**: source guides and design docs, ADRs, an
 
 ```bash
 mise //docs:sync            # regenerate docs/src/content/docs/ (<1 s)
-mise //docs:test            # tests for the generator and for the Markdown lint (scripts/*.test.mjs)
+mise //docs:test            # tests for the generator, the Markdown lint, the ADR index and the site configuration (scripts/*.test.mjs); prints line coverage of the first two
 mise //docs:markdown-lint   # structure of every tracked Markdown file: tables, headings, image alt text
 mise //docs:build           # sync + tests + Markdown lint + astro check + Astro/Starlight build; fails on a broken internal link
 mise //docs:check           # sync + astro check alone (MDX/components)
@@ -37,7 +37,7 @@ CI **"Fail build on mutation"** rejects PRs where committed Starlight mirrors do
 | `invalid link` | No page is published at that route | Link to the source file with a relative path instead of a hand-written site URL |
 | `invalid hash` | The page exists but has no heading with that anchor | Use the anchor of an existing heading in the target source |
 
-Never add an `exclude` option to `starlightLinksValidator()` to make a link pass.
+Never add an `exclude` option to `starlightLinksValidator()` to make a link pass. `mise //docs:test` fails when the call has options.
 
 ### When the Markdown lint fails
 
@@ -62,6 +62,7 @@ Never silence a finding. `<!-- markdownlint-disable -->` comments are ignored, a
 | `docs/guides/` | WRITE | User and developer guides |
 | `docs/design/` | WRITE | Architecture and design docs |
 | `docs/decisions/` | WRITE | ADRs |
+| `docs/plans/` | WRITE | Plans of changes in flight, one file per change (form in `docs/plans/README.md`); not mirrored to the site |
 | `docs/imgs/` | WRITE | Static images |
 | `CONTRIBUTING.md` (repo root) | WRITE | Mirrored to Starlight |
 | `docs/src/content/docs/` | READ only | Generated — never edit by hand. Sync deletes every page there that no source generates; `index.md` (home page) is the one hand-written exception |
@@ -93,7 +94,9 @@ Then run: `mise //docs:sync` and commit both source and `docs/src/content/docs/`
 
 **Titles** — start every source with one `# H1`: sync turns it into the page title (and the sidebar label, unless `astro.config.mjs` sets one) and removes it from the body, so the page has a single H1. A source that brings its own front matter (`QUICK_START.mdx`) sets `title:` there instead and has no `# H1`.
 
-**ADRs** — add under `docs/decisions/`, follow existing naming (`ADR-NNN-title.md`), run sync.
+**Sidebar** — a page outside `decisions/` needs a `slug` entry in the `sidebar` of `astro.config.mjs`; `mise //docs:test` fails on a generated page without one.
+
+**ADRs** — add under `docs/decisions/`, follow existing naming (`ADR-NNN-title.md`), add the record's row to the index in `docs/decisions/README.md` (its status, and links to the tests that assert it or `review only`), run sync. `mise //docs:test` fails on a record without a `**Status:**` line, a `**Date:**` line or an index row, and on a row whose status is not the record's; `mise //docs:link-check` fails on a row that links a test file that is gone.
 
 ## Boundaries
 

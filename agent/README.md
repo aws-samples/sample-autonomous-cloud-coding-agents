@@ -15,6 +15,8 @@ The Docker image is built for `linux/arm64` to match AgentCore Runtime requireme
 
 ### GitHub PAT — Minimal Permissions
 
+For a local run with `run.sh`, prefer a fine-grained token limited to the repository of the task: the commands the agent starts in the container can read the token.
+
 Two token types work. Choose based on your access model:
 
 #### Fine-grained PAT (recommended for repos you own)
@@ -70,11 +72,13 @@ A token can read a repository and still be refused every push. A classic PAT wit
 
 The dry run sends no ref update, so the remote is not changed. It checks write access only: branch rules and push protection are evaluated on a real push. Tasks that never push skip the check: read-only workflows (`coding/pr-review-v1`) and repository-bound workflows that deliver an artifact instead of a PR.
 
-Setup also makes every push from the clone use the task's token over HTTPS. It pins the push URL to `https://github.com/<owner>/<repo>.git`, which git's `pushInsteadOf` rules do not rewrite, and stops with an error if an `insteadOf` rule in the machine's git configuration still would. It clears the `github.com` credential helpers the clone would inherit (a saved GitHub login, for instance) before adding `gh`; helpers for other hosts keep working. Tasks whose workflow only looks up an existing pull request (`ensure_pr` with the `resolve` strategy) skip the check, as they never push.
+Setup also makes every push from the clone use the task's token over HTTPS. It pins the push URL to `https://github.com/<owner>/<repo>.git`, which git's `pushInsteadOf` rules do not rewrite, and stops with an error if an `insteadOf` rule in the machine's git configuration still would. For a read-only workflow (`coding/pr-review-v1`) setup then replaces that push URL with `no_push`, which git cannot push to: `git push` to `origin` fails in its clone, and fetching and `gh` work as before. It clears the `github.com` credential helpers the clone would inherit (a saved GitHub login, for instance) before adding `gh`; helpers for other hosts keep working. Tasks whose workflow only looks up an existing pull request (`ensure_pr` with the `resolve` strategy) skip the check, as they never push.
 
 ### AWS Credentials
 
 The agent uses Amazon Bedrock for Claude inference. You need credentials with `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` permissions.
+
+Run local tasks under a dedicated AWS profile, not an everyday or administrator one: the commands the agent starts in the container inherit its environment, so they can read the credentials that `run.sh` passes in. Give the profile's role or user only the two permissions above, and any that the target repository's own build needs. With such a profile named `bgagent-local` and no AWS keys exported: `AWS_PROFILE=bgagent-local ./agent/run.sh "owner/repo" 42`.
 
 Common ways to pass credentials into the container (when using `run.sh`):
 
@@ -93,6 +97,8 @@ export AWS_REGION="us-east-1"
 export AWS_PROFILE="my-profile"
 export AWS_REGION="us-east-1"
 ```
+
+The mount makes every profile in `~/.aws` readable in the container, not only the one that `AWS_PROFILE` names, so prefer Option A or B where one of them works.
 
 ## Quick Start (Local Mode)
 
@@ -195,7 +201,7 @@ To be safe, the agent isolates each task into its own workspace directory:
 
 **`GET /ping`** — Health check. Returns `{"status": "healthy"}` while the last accepted task completed normally (or no task has failed in the background thread). If the background pipeline thread raised after `/invocations` returned, returns **503** with `{"status":"unhealthy","reason":"background_pipeline_failed"}` so a live process is not mistaken for successful work. The task should also be marked **FAILED** in DynamoDB (written from both `pipeline.run_task` and the server thread as a backup). A separate daemon thread writes a DynamoDB heartbeat (`agent_heartbeat_at`) every 45 seconds while a task is running; the orchestrator uses this to detect agent crashes (see [ORCHESTRATOR.md](../docs/design/ORCHESTRATOR.md)). The heartbeat worker is resilient to transient DynamoDB errors — each write is wrapped in try/except so a single failure does not kill the thread.
 
-**`POST /invocations`** — Accept a task and start the agent in a **background thread**. The handler returns **immediately** with an acceptance payload; it does not wait for the agent to finish. While the task runs, progress and the final outcome are written to **DynamoDB** when `TASK_TABLE_NAME` is set (see `task_state.py`); the deployed platform polls that table via the orchestrator. For ad-hoc local testing without DynamoDB, follow **`docker logs -f bgagent-run`** (or your container name).
+**`POST /invocations`** — Accept a task and start the agent in a **background thread**. The handler returns **immediately** with an acceptance payload; it does not wait for the agent to finish. While the task runs, progress and the final outcome are written to **DynamoDB** when `TASK_TABLE_NAME` is set (see `task_state.py`); the deployed platform polls that table via the orchestrator. For ad-hoc local testing without DynamoDB, follow **`docker logs -f bgagent-run`** (or your container name). The server reserves the process before installing task configuration. Both `/invocations` and the MicroVM `/run` hook return **409** `TASK_ALREADY_RUNNING` for a different or anonymous task during preparation or execution. A concurrent retry with the same task ID waits for the first start to succeed or fail. It receives acceptance only after the pipeline thread starts. A validation or startup failure releases the reservation for a later request.
 
 Request payload (representative fields — the API orchestrator sends a fuller object including hydrated GitHub/issue context):
 
@@ -408,6 +414,12 @@ The agent pipeline (shared by both modes). Behavior varies by task type (`new_ta
 7. **Status resolution** — `_resolve_overall_task_status()` maps the agent outcome (success/end_turn/error/unknown) and build gate into a final task status. `agent_status=unknown` (SDK stream ended without a ResultMessage) always fails — success is never inferred from PR or build alone. If a post-hook raises after the agent ran, `_chain_prior_agent_error()` preserves the agent-layer error so it is not masked by the later exception.
 8. **Metrics** — returns duration, disk usage, turn count, cost, and PR URL
 
+### Tool output limits
+
+The SDK accepts a complete CLI protocol message up to 16,777,216 characters of decoded JSON. This includes the tool result and its envelope. A larger message fails the SDK stream before any hook can read it.
+
+The output scanner examines up to 5,000,000 characters of each string in a tool result. For an oversized text value, it returns complete screened lines followed by a redaction marker. It omits a partial final line and any unfinished PEM private key. For an oversized image, PDF, or other structured content block that cannot contain a text marker, the hook replaces the result with text. The trajectory records `SCAN_LIMIT exceeded`.
+
 ### Commit trailers
 
 The `prepare-commit-msg` hook (`prepare-commit-msg.sh`, installed into the clone at the end of the pre-hooks) adds attribution trailers to every commit made in the clone from then on: the agent's commits, and the safety-net commit of work the agent left uncommitted. It reads the values from environment variables that the agent sets itself (they are not inputs of `run.sh`):
@@ -488,7 +500,7 @@ agent/
 │   ├── repo.py          Repository setup: clone, branch, git auth, mise trust/install/build/lint
 │   ├── shell.py         Shell utilities: log(), run_cmd(), redact_secrets(), slugify(), truncate()
 │   ├── telemetry.py     Metrics, disk usage, trajectory writer (_TrajectoryWriter with write_policy_decision)
-│   ├── server.py        FastAPI — async /invocations (background thread), /ping health check, MicroVM /ready + /run lifecycle hooks, heartbeat daemon; OTEL session correlation
+│   ├── server.py        FastAPI — /invocations (background pipeline thread), /ping health check, MicroVM /ready + /run lifecycle hooks, heartbeat daemon; OTEL session correlation
 │   ├── task_state.py    Best-effort DynamoDB task status and heartbeat writes (no-op if TASK_TABLE_NAME unset)
 │   ├── observability.py OpenTelemetry helpers (e.g. AgentCore session id)
 │   ├── memory.py        Optional memory / episode integration for the agent

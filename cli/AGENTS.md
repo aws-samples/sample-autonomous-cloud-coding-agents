@@ -29,7 +29,7 @@ Mock `ApiClient` in command tests; reset `process.exitCode` in `beforeEach`/`aft
 The suite is sealed off from the machine it runs on (`test/setup/`):
 
 - **No home, no AWS identity** — `HOME` is an empty scratch directory and every `AWS_*` and `BGAGENT_*` variable is removed before the first test, so no test sees `~/.bgagent`, `~/.aws` or `~/.cdk.json`. A test that needs a config creates a directory and points `BGAGENT_CONFIG_DIR` at it (see `test/config.test.ts`).
-- **No network** — a connection to anything but loopback throws `cli tests must not open network connections…`. Mock the client or `fetch` call that sends the request; do not add hosts to the list.
+- **No network** — a connection to anything but loopback throws `Unit tests must not open network connections…`. Mock the client or `fetch` call that sends the request; do not add hosts to the list.
 - **Snapshots** — the suite runs with `--ci`, which fails on a missing or changed snapshot instead of writing it. To add or update one on purpose: `npx jest --coverage=false -u <file>`, then commit the snapshot.
 
 ## Primary locations

@@ -103,7 +103,8 @@ Run the per-PR reviews as a **`Workflow`**, not as inline subagent dispatch. The
 requires explicit opt-in — reaching for it here is warranted because the user invoked a batch
 review, and it is what keeps the diffs and nested-agent transcripts out of the caller's context
 (see the Persona note). For a **single** PR, skip the Workflow and just run `review_pr` directly —
-orchestration overhead isn't worth it for `N == 1`.
+orchestration overhead isn't worth it for `N == 1`. Step 3 below (the revision) and Stage 3 (a
+comment review, marker line first) still apply.
 
 **Pre-stage shared git state ONCE, inline, before invoking the Workflow** — worktree/branch
 creation mutates shared `.git` state and must not race across concurrent agents:
@@ -115,9 +116,12 @@ creation mutates shared `.git` state and must not race across concurrent agents:
    `gh pr diff <n>` to a scratch file, and capture the head SHA (`gh pr view <n> --json
    headRefOid`) and base branch (`--json baseRefName`). Use a run-scoped scratch dir (e.g. a
    per-invocation temp path) so concurrent or repeated runs don't collide on worktree paths.
+3. Record the revision of the review command, once, in the checkout this command runs from:
+   `git hash-object .abca/commands/review_pr.md | cut -c1-12`.
 
-Assemble one descriptor per PR — `{ number, worktreePath, diffPath, headSha, baseRef }` — and pass
-the **array** as the Workflow's `args`. Then invoke `Workflow` with a self-contained script that:
+Assemble one descriptor per PR — `{ number, worktreePath, diffPath, headSha, baseRef,
+reviewPrRevision }` — and pass the **array** as the Workflow's `args`. Then invoke `Workflow` with
+a self-contained script that:
 
 - reads the descriptors from `args` and fans out **one agent per PR concurrently** (`parallel()`
   over the descriptors, or `pipeline()` if you add a downstream stage); the tool caps real
@@ -125,14 +129,20 @@ the **array** as the Workflow's `args`. Then invoke `Workflow` with a self-conta
   `args` first: it can arrive as a JSON-encoded string instead of the array, and `.map` on a
   string throws before any agent spawns.
 - has each agent execute the full [`review_pr`](./review_pr.md) workflow for its PR and **submit**
-  the review (inline suggestions + an Approve / Comment / Request-changes decision) via the Stage-3
-  mechanism. The agent prompt must include that PR's `worktreePath`, `diffPath`, `headSha` (the
+  the result as a **comment review** (`event: COMMENT`, with inline suggestions) via the Stage-3
+  mechanism. An agent never submits an approval or a change request: its verdict (Approve /
+  Comment / Request changes) is a recommendation, written in the review body and returned in the
+  result. The body opens with the marker line, exactly:
+  `Agent review (advisory): model <model id>, review_pr.md <reviewPrRevision>` — the prompt carries
+  the line with the revision filled in, and the agent adds the model id it runs as (`unknown` if it
+  cannot tell). The agent prompt must include that PR's `worktreePath`, `diffPath`, `headSha` (the
   review `commit_id`), and `baseRef` — and **flag stacked PRs** whose `baseRef != main` (the diff
   is against the base branch, not `main`, and merge order matters).
 - carries the standing `review_pr` governance rule into each agent prompt: the gate is an
   **approved backing issue** (see
-  [ADR-003](../../docs/decisions/ADR-003-contribution-governance.md)); a `pr/*` branch name is a
-  de-facto-waived nit, **not** a blocker. Each agent must **read existing review threads first**
+  [ADR-003](../../docs/decisions/ADR-003-contribution-governance.md)); a branch name without an
+  issue number is flagged, as `review_pr` Stage 1 says, and does not block a pull request whose
+  backing issue is approved. Each agent must **read existing review threads first**
   and independently verify any prior blocking claim against current code before finalizing.
 - returns a **compact `schema`-validated result per PR** — `{ number, verdict, rationale,
   reviewUrl }` — and nothing larger. The `schema` is what guarantees only the summary crosses back
@@ -149,6 +159,7 @@ export const meta = {
 }
 const RESULT = { type: 'object', required: ['number', 'verdict', 'rationale', 'reviewUrl'], properties: {
   number: { type: 'number' },
+  // The recommendation the agent returns. The review it submits is always a COMMENT.
   verdict: { enum: ['APPROVE', 'COMMENT', 'REQUEST_CHANGES'] },
   rationale: { type: 'string' },
   reviewUrl: { type: 'string' },
@@ -157,10 +168,14 @@ const RESULT = { type: 'object', required: ['number', 'verdict', 'rationale', 'r
 const prs = typeof args === 'string' ? JSON.parse(args) : args
 const results = await parallel(prs.map((pr) => () =>
   agent(
-    `Run the /review_pr workflow for PR #${pr.number} and SUBMIT the review with inline ` +
-    `suggestions. Worktree: ${pr.worktreePath}. Diff: ${pr.diffPath}. commit_id: ${pr.headSha}. ` +
+    `Run the /review_pr workflow for PR #${pr.number} and SUBMIT the result as a COMMENT review ` +
+    `(event COMMENT, never APPROVE or REQUEST_CHANGES) with inline suggestions. The body opens ` +
+    `with the line "Agent review (advisory): model <your model id, or unknown>, review_pr.md ` +
+    `${pr.reviewPrRevision}". Your verdict is a recommendation: write it in the body and return ` +
+    `it. Worktree: ${pr.worktreePath}. Diff: ${pr.diffPath}. commit_id: ${pr.headSha}. ` +
     `Base: ${pr.baseRef}${pr.baseRef !== 'main' ? ' (STACKED — diff is vs the base branch)' : ''}. ` +
-    `Governance: gate is an approved backing issue; a pr/* branch is a waived nit. Read existing ` +
+    `Governance: gate is an approved backing issue; flag a branch name without an issue number ` +
+    `(not a blocker when that issue is approved). Read existing ` +
     `review threads first and verify prior blocking claims. Submit via gh api (see Stage 3).`,
     { label: `review:#${pr.number}`, phase: 'Review', schema: RESULT },
   )))
@@ -181,8 +196,8 @@ that `review_pr` itself prescribes.
   gh api --method POST repos/<owner>/<repo>/pulls/<n>/reviews --input <review>.json
   ```
 
-  where `<review>.json` has `commit_id`, `event` (`APPROVE` | `COMMENT` | `REQUEST_CHANGES`),
-  `body`, and `comments[]`. Inline comments must anchor to a line present on the **RIGHT** side of
+  where `<review>.json` has `commit_id`, `event` (always `COMMENT`), `body` (marker line first),
+  and `comments[]`. Inline comments must anchor to a line present on the **RIGHT** side of
   the diff, or the call returns `422` — move any such finding into the review body instead.
   Each Workflow agent submits its own review this way from inside its context — the review bodies
   never return to the caller (only the compact `schema` result does).
@@ -193,8 +208,12 @@ that `review_pr` itself prescribes.
   blast radius applies to the reviewer too. (The forced refspec in Stage 2 also lets a later run
   self-heal if a crash skipped teardown entirely.)
 - **Report** — assemble a summary table from the Workflow's returned results:
-  **PR · verdict · one-line rationale · review URL**. Include the count reviewed and the count
-  (and reasons) dropped in Stage 1.
+  **PR · recommended verdict · one-line rationale · review URL**. Include the count reviewed and
+  the count (and reasons) dropped in Stage 1.
+- **Approval is the operator's** — neither an agent nor the session that runs this command turns
+  a recommended verdict into a decision. After reading a review, the operator submits their own:
+  `gh pr review <n> --approve`, or `gh pr review <n> --request-changes --body "<why>"`. The
+  summary table is the list to work from: a reviewed PR no longer matches the Stage-1 default query.
 
 ## Notes
 

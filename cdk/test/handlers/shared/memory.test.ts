@@ -35,7 +35,7 @@ jest.mock('../../../src/handlers/shared/logger', () => ({
   },
 }));
 
-import { loadMemoryContext, writeMinimalEpisode } from '../../../src/handlers/shared/memory';
+import { hashContent, loadMemoryContext, writeMinimalEpisode } from '../../../src/handlers/shared/memory';
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -467,8 +467,6 @@ describe('cross-language hash parity', () => {
   const vectors = require('../../../../contracts/memory-hash-vectors.json').vectors;
 
   test.each<{ input: string; sha256: string; note: string }>(vectors)('SHA-256 matches fixture: $note', ({ input, sha256 }) => {
-    const { createHash } = jest.requireActual('crypto') as typeof import('crypto');
-    const actual = createHash('sha256').update(input).digest('hex');
-    expect(actual).toBe(sha256);
+    expect(hashContent(input)).toBe(sha256);
   });
 });

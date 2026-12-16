@@ -36,7 +36,7 @@ import nudge_reader
 import task_state
 from microvm_lifecycle import ApprovalRecord, get_context
 from nudge_reader import _xml_escape
-from output_scanner import _PATTERNS, scan_tool_output
+from output_scanner import _PATTERNS, _SCAN_LIMIT_FINDING, _SCAN_LIMIT_MARKER, scan_tool_output
 from policy import (
     APPROVAL_RATE_LIMIT,
     FLOOR_TIMEOUT_S,
@@ -1528,6 +1528,9 @@ async def post_tool_use_hook(
         # redaction is claimed.
         screened = _fail_closed_output(tool_name, tool_response, marker)
         redacted = str(tool_name).startswith("mcp__") or str(tool_name) in _SCHEMA_FIXED
+    elif _SCAN_LIMIT_FINDING in findings and _has_structured_content(tool_name, tool_response):
+        # An image or PDF cannot carry a truncation marker in its base64 data.
+        screened = _fail_closed_output(tool_name, tool_response, _SCAN_LIMIT_MARKER)
     if findings:
         if trajectory:
             trajectory.write_output_screening_decision(
@@ -1713,6 +1716,19 @@ _SCHEMA_FIXED: dict[str, tuple[str, ...]] = {
     "WebFetch": (),
     "Write": ("type", "status"),
 }
+
+
+def _has_structured_content(tool_name: str, tool_response: Any) -> bool:
+    """Whether a truncation marker could invalidate a binary or structured content block."""
+    if tool_name == "Read" and isinstance(tool_response, dict):
+        return tool_response.get("type") != "text"
+    return (
+        str(tool_name).startswith("mcp__")
+        and isinstance(tool_response, list)
+        and any(
+            not isinstance(block, dict) or block.get("type") != "text" for block in tool_response
+        )
+    )
 
 
 def _fail_closed_output(tool_name: Any, tool_response: Any, marker: str) -> Any:

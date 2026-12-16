@@ -2,11 +2,11 @@
 title: "ADR-024: Deployment profiles and regional capability validation"
 ---
 
-**Status:** proposed
+**Status:** accepted
 **Date:** 2026-10-25
 **Issue:** [#836](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/836)
 
-Per the [ADR lifecycle](/sample-autonomous-cloud-coding-agents/decisions/readme#lifecycle), this decision remains proposed until its implementing PR merges.
+Accepted under the [ADR lifecycle](/sample-autonomous-cloud-coding-agents/decisions/readme#lifecycle): the implementing pull request, [#973](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/973), merged on 2026-11-06.
 
 ## Context
 

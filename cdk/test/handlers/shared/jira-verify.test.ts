@@ -277,6 +277,8 @@ describe('verifyJiraRequestForTenant (multi-tenant trust boundary)', () => {
 });
 
 describe('isWebhookTimestampFresh', () => {
+  afterEach(() => jest.restoreAllMocks());
+
   test('accepts a current timestamp', () => {
     expect(isWebhookTimestampFresh(Date.now())).toBe(true);
   });
@@ -300,4 +302,14 @@ describe('isWebhookTimestampFresh', () => {
     expect(isWebhookTimestampFresh(NaN)).toBe(false);
     expect(isWebhookTimestampFresh(Infinity)).toBe(false);
   });
+
+  test.each([[-3_600_000, true], [-3_600_001, false], [300_000, true], [300_001, false]])(
+    'the window is one hour back and five minutes ahead: a timestamp %i ms from the clock gives %s',
+    (offset, fresh) => {
+      const now = 1_700_000_000_000;
+      jest.spyOn(Date, 'now').mockReturnValue(now);
+
+      expect(isWebhookTimestampFresh(now + offset)).toBe(fresh);
+    },
+  );
 });

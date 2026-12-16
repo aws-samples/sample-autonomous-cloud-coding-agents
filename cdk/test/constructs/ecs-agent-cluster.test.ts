@@ -75,9 +75,6 @@ function createStack(overrides?: {
     sortKey: { name: 'event_id', type: dynamodb.AttributeType.STRING },
   });
 
-  const userConcurrencyTable = new dynamodb.Table(stack, 'UserConcurrencyTable', {
-    partitionKey: { name: 'user_id', type: dynamodb.AttributeType.STRING },
-  });
   const taskApprovalsTable = overrides?.withApprovals
     ? new dynamodb.Table(stack, 'TaskApprovalsTable', {
       partitionKey: { name: 'task_id', type: dynamodb.AttributeType.STRING },
@@ -109,7 +106,6 @@ function createStack(overrides?: {
     taskTable,
     taskEventsTable,
     taskApprovalsTable,
-    userConcurrencyTable,
     githubTokenSecret,
     memoryId: overrides?.memoryId,
     agentMemory,
@@ -361,15 +357,17 @@ describe('EcsAgentCluster construct', () => {
   test('creates a security group with TCP 443 egress only', () => {
     baseTemplate.hasResourceProperties('AWS::EC2::SecurityGroup', {
       GroupDescription: 'ECS Agent Tasks - egress TCP 443 only',
-      SecurityGroupEgress: Match.arrayWith([
+      SecurityGroupEgress: [
         Match.objectLike({
           IpProtocol: 'tcp',
           FromPort: 443,
           ToPort: 443,
           CidrIp: '0.0.0.0/0',
         }),
-      ]),
+      ],
     });
+    // A rule can also be attached as a resource of its own.
+    baseTemplate.resourceCountIs('AWS::EC2::SecurityGroupEgress', 0);
   });
 
   test('creates a CloudWatch log group with 3-month retention and CDK-generated name', () => {
@@ -644,7 +642,6 @@ describe('EcsAgentCluster construct', () => {
             Match.objectLike({ Name: 'CLAUDE_CODE_USE_BEDROCK', Value: '1' }),
             Match.objectLike({ Name: 'TASK_TABLE_NAME', Value: Match.anyValue() }),
             Match.objectLike({ Name: 'TASK_EVENTS_TABLE_NAME', Value: Match.anyValue() }),
-            Match.objectLike({ Name: 'USER_CONCURRENCY_TABLE_NAME', Value: Match.anyValue() }),
             Match.objectLike({ Name: 'LOG_GROUP_NAME', Value: Match.anyValue() }),
             // K14: ECS big-box substrate raises the build-verify cap so a
             // slow-but-healthy CI-parity build isn't mis-flagged as a timeout.
@@ -770,9 +767,6 @@ describe('EcsAgentCluster construct', () => {
       const taskTable = mk('TaskTable');
       const taskEventsTable = mk('TaskEventsTable');
       const taskApprovalsTable = mk('TaskApprovalsTable');
-      const userConcurrencyTable = new dynamodb.Table(stack, 'UserConcurrencyTable', {
-        partitionKey: { name: 'user_id', type: dynamodb.AttributeType.STRING },
-      });
       const githubTokenSecret = new secretsmanager.Secret(stack, 'GitHubTokenSecret');
       const sessionRole = new AgentSessionRole(stack, 'AgentSessionRole', {
         assumingRoles: [
@@ -791,7 +785,6 @@ describe('EcsAgentCluster construct', () => {
         taskTable,
         taskEventsTable,
         taskApprovalsTable,
-        userConcurrencyTable,
         githubTokenSecret,
         agentSessionRole: sessionRole,
       });
@@ -834,25 +827,9 @@ describe('EcsAgentCluster construct', () => {
       expect(taskRolePolicies).toHaveLength(1);
 
       const taskRoleStatements = taskRolePolicies[0][1].Properties.PolicyDocument.Statement;
-      // No unconditioned dynamodb item grant on the task role (the only DDB the
-      // task role may touch directly is UserConcurrencyTable — assert that any
-      // DDB statement present is NOT a leading-key-less task-table grant by
-      // checking none grant dynamodb write actions without a condition beyond
-      // the concurrency table). Simplest robust check: the task role carries no
-      // dynamodb:GetItem/Query/BatchWriteItem statement at all for the task
-      // tables — grantReadWriteData on a removed table would have produced one.
-      const ddbItemStatements = taskRoleStatements.filter((s: { Action: string | string[] }) => {
-        const actions = Array.isArray(s.Action) ? s.Action : [s.Action];
-        return actions.some((a: string) =>
-          ['dynamodb:GetItem', 'dynamodb:Query', 'dynamodb:BatchWriteItem'].includes(a),
-        );
-      });
-      // The only permitted DDB item access on the task role is the
-      // UserConcurrencyTable grant. The two task-scoped tables (TaskTable,
-      // TaskEventsTable) must NOT appear — assert no statement references them.
-      const serialized = JSON.stringify(ddbItemStatements);
-      expect(serialized).not.toContain('TaskTable');
-      expect(serialized).not.toContain('TaskEventsTable');
+      // The task role itself holds no DynamoDB action, on any table.
+      expect(taskRoleStatements.flatMap((s: { Action: string | string[] }) => s.Action)
+        .filter((action: string) => action.startsWith('dynamodb:'))).toEqual([]);
 
       // The conditioned (SessionRole) DDB statements still exist — exactly two
       // task-scoped tables, each leading-key gated.
@@ -925,9 +902,6 @@ describe('EcsAgentCluster payload bucket (#502)', () => {
       partitionKey: { name: 'task_id', type: dynamodb.AttributeType.STRING },
       sortKey: { name: 'event_id', type: dynamodb.AttributeType.STRING },
     });
-    const userConcurrencyTable = new dynamodb.Table(stack, 'UserConcurrencyTable', {
-      partitionKey: { name: 'user_id', type: dynamodb.AttributeType.STRING },
-    });
     const githubTokenSecret = new secretsmanager.Secret(stack, 'GitHubTokenSecret');
     const payloadBucket = new s3.Bucket(stack, 'PayloadBucket');
 
@@ -936,7 +910,6 @@ describe('EcsAgentCluster payload bucket (#502)', () => {
       agentImageAsset,
       taskTable,
       taskEventsTable,
-      userConcurrencyTable,
       githubTokenSecret,
       payloadBucket,
     });
@@ -1006,9 +979,6 @@ describe('EcsAgentCluster artifacts bucket (#299 ECS-parity)', () => {
       partitionKey: { name: 'task_id', type: dynamodb.AttributeType.STRING },
       sortKey: { name: 'event_id', type: dynamodb.AttributeType.STRING },
     });
-    const userConcurrencyTable = new dynamodb.Table(stack, 'UserConcurrencyTable', {
-      partitionKey: { name: 'user_id', type: dynamodb.AttributeType.STRING },
-    });
     const githubTokenSecret = new secretsmanager.Secret(stack, 'GitHubTokenSecret');
     const artifactsBucket = new s3.Bucket(stack, 'ArtifactsBucket');
 
@@ -1017,7 +987,6 @@ describe('EcsAgentCluster artifacts bucket (#299 ECS-parity)', () => {
       agentImageAsset,
       taskTable,
       taskEventsTable,
-      userConcurrencyTable,
       githubTokenSecret,
       artifactsBucket,
     });

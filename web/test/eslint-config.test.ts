@@ -30,16 +30,16 @@ import { describe, expect, it } from 'vitest';
  */
 const CASES: Array<[file: string, code: string, rules: string[]]> = [
   // A test that is skipped, focused, left as a todo or expected to fail.
-  ['test/a.test.ts', "it.skip('name', () => {});", ['no-restricted-syntax']],
+  ['test/a.test.ts', "it.skip('name', () => { expect(1).toBe(1); });", ['no-restricted-syntax']],
   ['test/a.test.ts', "describe.only('name', () => {});", ['no-restricted-syntax']],
-  ['test/a.test.ts', "it.concurrent.only('name', () => {});", ['no-restricted-syntax']],
-  ['test/a.test.ts', "it.skip.each([1])('name %i', () => {});", ['no-restricted-syntax']],
-  ['test/a.test.ts', "it('name', { skip: true }, () => {});", ['no-restricted-syntax']],
-  ['test/a.test.ts', "it.each([1])('name %i', { fails: true }, () => {});", ['no-restricted-syntax']],
-  ['test/a.test.ts', "it('name', (ctx) => { ctx.skip(); });", ['no-restricted-syntax']],
-  ['test/a.test.ts', "it('name', ({ skip }) => { skip(); });", ['no-restricted-syntax']],
+  ['test/a.test.ts', "it.concurrent.only('name', () => { expect(1).toBe(1); });", ['no-restricted-syntax']],
+  ['test/a.test.ts', "it.skip.each([1])('name %i', () => { expect(1).toBe(1); });", ['no-restricted-syntax']],
+  ['test/a.test.ts', "it('name', { skip: true }, () => { expect(1).toBe(1); });", ['no-restricted-syntax']],
+  ['test/a.test.ts', "it.each([1])('name %i', { fails: true }, () => { expect(1).toBe(1); });", ['no-restricted-syntax']],
+  ['test/a.test.ts', "it('name', (ctx) => { ctx.skip(); expect(1).toBe(1); });", ['no-restricted-syntax']],
+  ['test/a.test.ts', "it('name', ({ skip }) => { skip(); expect(1).toBe(1); });", ['no-restricted-syntax']],
   ['test/a.test.ts', "it('name');", ['no-restricted-syntax']],
-  ['test/a.test.ts', "it.each([1])('name %i', { timeout: 5 }, () => {});", []],
+  ['test/a.test.ts', "it.each([1])('name %i', { timeout: 5 }, () => { expect(1).toBe(1); });", []],
   // src/mocks and the test helpers stay out of the production bundle.
   ['src/domains/a.ts', "import '../mocks/browser';", ['no-restricted-imports']],
   ['src/domains/a.ts', "void import('../mocks/browser');", ['no-restricted-syntax']],
@@ -61,6 +61,20 @@ const CASES: Array<[file: string, code: string, rules: string[]]> = [
   ['src/core/a.ts', '/* istanbul ignore next */', ['no-warning-comments']],
   ['src/core/a.ts', '/* c8 ignore start */', ['no-warning-comments']],
   ['src/core/a.ts', '/* node:coverage disable */', ['no-warning-comments']],
+  // A test with an assertion stays legal: expect, a member of it, a helper named expect..., fc.assert.
+  ['test/a.test.ts', "it('name', async () => { await expect(run()).resolves.toBe(1); });", []],
+  ['test/a.test.ts', "it('name', () => { expectTile('a'); });", []],
+  ['test/a.test.ts', "it('name', () => { expect.assertions(0); });", []],
+  ['test/a.test.ts', "it('name', () => { fc.assert(fc.property(fc.string(), (s) => s.length >= 0)); });", []],
+  // A test that asserts nothing, with or without a timeout after its function. A helper
+  // counts when its name starts with "expect"; a method of a variable so named does not.
+  ['test/a.test.ts', "it('name', () => { render(); });", ['no-restricted-syntax']],
+  ['test/a.test.ts', "it('name', async () => { await screen.findByText('x'); });", ['no-restricted-syntax']],
+  ['test/a.test.ts', "it.each([1])('name %i', (n) => { run(n); });", ['no-restricted-syntax']],
+  ['test/a.test.ts', "test('name', function () { helper(); });", ['no-restricted-syntax']],
+  ['test/a.test.ts', "it('name', () => { fc.sample(fc.string()); });", ['no-restricted-syntax']],
+  ['test/a.test.ts', "it('name', () => { render(); }, 5000);", ['no-restricted-syntax']],
+  ['test/a.test.ts', "it('name', () => { expected.forEach(run); });", ['no-restricted-syntax']],
 ];
 const RULES = new Set(CASES.flatMap(([, , rules]) => rules));
 

@@ -15,6 +15,7 @@ set is an error, see ``pyproject.toml``) and the second test asserts it.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -57,3 +58,14 @@ def test_first_party_workflow_path_matches_id() -> None:
         assert data.get("id") == str(rel), (
             f"{path}: declared id {data.get('id')!r} does not match path-derived id {str(rel)!r}"
         )
+
+
+def test_first_party_workflow_lineage_has_one_production_version() -> None:
+    """A lineage <domain>/<name> (the id without -vN) must have at most one production version."""
+    production: dict[str, list[str]] = {}
+    for path in _FILES:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if data.get("status") == "production":
+            production.setdefault(re.sub(r"-v\d+$", "", data["id"]), []).append(data["id"])
+    shared = {lineage: ids for lineage, ids in production.items() if len(ids) > 1}
+    assert not shared, f"workflow lineages with more than one production version: {shared}"

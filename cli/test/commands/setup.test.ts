@@ -102,6 +102,7 @@ function deps(overrides: FakeOptions = {}): SetupDeps {
       return { code: overrides.deployCode ?? 0, output: '' };
     },
     configureFromStack: async () => BUNDLE,
+    doctor: async () => [],
     screen: { tty: false, write: chunk => { out.push(chunk); } },
     now: (() => { let t = 0; return () => (t += 30_000); })(),
     ...overrides,
@@ -618,6 +619,39 @@ describe('data-loss gate and post-deploy state', () => {
     expect(fs.existsSync(credentials)).toBe(false);
   });
 
+  test.each([
+    ['is not JSON', '{'],
+    ['holds a field of the wrong type', JSON.stringify({ ...BUNDLE, stack_name: 5 })],
+  ])('drops cached tokens when the config file it found %s', async (_name, config) => {
+    const credentials = path.join(configDir, 'credentials.json');
+    fs.writeFileSync(path.join(configDir, 'config.json'), config);
+    fs.writeFileSync(credentials, '{}');
+    await setup({ features: 'none', yes: true }, deps());
+    expect(fs.existsSync(credentials)).toBe(false);
+  });
+
+  test('leaves the CLI config as it was when the cached login cannot be removed', async () => {
+    const config = path.join(configDir, 'config.json');
+    const credentials = path.join(configDir, 'credentials.json');
+    const before = JSON.stringify({ ...BUNDLE, user_pool_id: 'other-pool' });
+    fs.writeFileSync(config, before);
+    fs.writeFileSync(credentials, '{}');
+    // `import * as fs` is a read-only view of the module: a spy goes on the module itself.
+    const nodeFs = jest.requireActual<typeof fs>('fs');
+    const rm = nodeFs.rmSync;
+    const spy = jest.spyOn(nodeFs, 'rmSync').mockImplementation((file, options) => {
+      if (file === credentials) throw Object.assign(new Error('EBUSY: simulated'), { code: 'EBUSY' });
+      rm(file, options);
+    });
+    try {
+      await expect(setup({ features: 'none', yes: true }, deps())).rejects.toThrow('EBUSY');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.readFileSync(config, 'utf-8')).toBe(before);
+    expect(fs.existsSync(credentials)).toBe(true);
+  });
+
   test('creates the log directory owner-only', async () => {
     await setup({ features: 'none', yes: true }, deps());
     expect((fs.statSync(path.join(configDir, 'logs')).mode % 0o1000).toString(8)).toBe('700');
@@ -636,6 +670,57 @@ describe('data-loss gate and post-deploy state', () => {
     await setup({ features: 'linear', yes: true }, deps());
     expect(text()).toContain('Create your user');
     expect(text()).toContain('bgagent linear setup <workspace-slug> --region us-east-1');
+  });
+});
+
+describe('platform checks at the end of setup', () => {
+  const existing = stacks({ 'backgroundagent-dev': stack({ DeploymentFeatures: 'none' }) });
+  /** The command an update points to, after the name of the CLI. */
+  const DOCTOR = 'platform doctor --region us-east-1 --stack-name backgroundagent-dev';
+  const check = (status: 'pass' | 'warn' | 'fail', label: string, detail: string) => ({ id: label, label, status, detail });
+
+  test('an update lists the failing checks, not the passing ones, and leaves the exit status alone', async () => {
+    const doctor = jest.fn(async () => [
+      check('fail', 'Platform GitHub token secret populated', 'GitHub token secret is empty. Run `bgagent github set-token`.'),
+      check('pass', 'Task API reachable', 'API responded (401)'),
+    ]);
+    await setup({ yes: true }, deps({ describeStack: existing, doctor }));
+    expect(doctor).toHaveBeenCalledWith('us-east-1', 'backgroundagent-dev');
+    expect(text()).toContain([
+      '  ✗ Checking the deployment  1 of 2 platform checks failed',
+      '    Platform GitHub token secret populated',
+      '    GitHub token secret is empty. Run `bgagent github set-token`.',
+      `    Full list: bgagent ${DOCTOR}`,
+      '',
+    ].join('\n'));
+    expect(text()).not.toContain('Task API reachable');
+    // The doctor is a next step for a new installation only, and this update added no feature.
+    expect(text()).not.toContain('Next steps');
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  test('an update says on one line how many checks passed; a warning neither fails nor counts as passed', async () => {
+    const passing = [check('pass', 'Task API reachable', 'API responded (401)'), check('pass', 'Cognito user pool + app client', 'valid')];
+    await setup({ yes: true }, deps({ describeStack: existing, doctor: async () => passing }));
+    expect(text()).toContain('  ✓ Checking the deployment  2 of 2 platform checks passed\n');
+    const warning = check('warn', 'Bedrock inference profile', 'Stack does not export BedrockGeoRegion.');
+    await setup({ yes: true }, deps({ describeStack: existing, doctor: async () => [...passing, warning] }));
+    expect(text()).toContain(`  ✓ Checking the deployment  2 of 3 platform checks passed, the rest with warnings: bgagent ${DOCTOR}\n`);
+    expect(text()).not.toContain('Bedrock inference profile');
+  });
+
+  test('an update whose checks cannot run names the error and the command, and still succeeds', async () => {
+    const doctor = async () => { throw new Error('ExpiredToken'); };
+    await setup({ yes: true }, deps({ describeStack: existing, doctor, cliCommand: 'node lib/bin/bgagent.js' }));
+    expect(text()).toContain(`  ✗ Checking the deployment  the platform checks could not run (ExpiredToken); run node lib/bin/bgagent.js ${DOCTOR}\n`);
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  test('a new installation is not checked: its next steps end with the doctor command', async () => {
+    const doctor = jest.fn(async () => []);
+    await setup({ features: 'linear', yes: true }, deps({ doctor }));
+    expect(doctor).not.toHaveBeenCalled();
+    expect(text()).toMatch(/\n {2}5\. Connect a Linear workspace\n.*\n {2}6\. Check the deployment\n {5}bgagent platform doctor --region us-east-1\n$/);
   });
 });
 
@@ -785,6 +870,7 @@ describe('brand-new accounts', () => {
     await setup({ features: 'none', yes: true, stackName: 'backgroundagent-dev-fork' }, deps());
     expect(text()).toContain('bgagent github set-token --region us-east-1 --stack-name backgroundagent-dev-fork');
     expect(text()).toContain('bgagent repo onboard owner/repo --region us-east-1 --stack-name backgroundagent-dev-fork');
+    expect(text()).toContain('bgagent platform doctor --region us-east-1 --stack-name backgroundagent-dev-fork');
   });
 
   test('prints next steps in the form the CLI was launched with', async () => {

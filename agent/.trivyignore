@@ -5,6 +5,14 @@
 # issue from 21 days before that day. Remove an entry as soon as a fixed release is
 # available.
 
+# On 2026-12-16 the official gh 2.107.0 Linux binaries both embed Go 1.27.5
+# and golang.org/x/net v0.63.0. Trivy reports these two findings for x/net
+# in /usr/local/bin/gh. The fix is in v0.64.0 and cli/cli#15336 merged it
+# after 2.107.0. Remove both entries when the image uses a gh release built
+# with the fixed module.
+CVE-2026-97044 exp:2026-12-23
+CVE-2026-97047 exp:2026-12-23
+
 # setuptools 70.3.0, path traversal in PackageIndex (CVE-2025-47273), reported for the
 # copy that pip vendors (pip/_vendor/vendor.txt). pip ships only pkg_resources from it:
 # the module the advisory names, setuptools/package_index.py, is not in the image
@@ -17,7 +25,7 @@ CVE-2025-47273 exp:2026-12-30
 
 # node-tar 7.x, 21 advisories, the first 16 published on 2026-12-01 and 2026-12-02 (PAX and GNU
 # header parsing, NUL-byte truncation, linkpath injection, memory and CPU exhaustion), reported for the
-# copy that npm bundles (/usr/lib/node_modules/npm/node_modules/tar). It is the only tar in the
+# copy that npm bundles (/usr/local/lib/node_modules/npm/node_modules/tar). It is the only tar in the
 # image. On 2026-12-02 every current npm release (10.9.11, 11.21.3, 12.2.3 = latest) declares
 # tar ^7.5.22, and the fixes for these are in tar 8.0.0 and later.
 # Replacing npm's bundled tar with tar 8.0.5 makes `npm install` fail. npm extracts packages

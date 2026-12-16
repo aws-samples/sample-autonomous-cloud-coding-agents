@@ -239,4 +239,16 @@ describe('Golden-file parity: TypeScript policies match DEPLOYMENT_ROLES.md', ()
       }
     });
   });
+
+  it('has identical Effect and Condition per statement, across all six policies', () => {
+    // Keyed by Sid, not by position: the document lists BedrockAgentCore in its Observability block.
+    const effectAndCondition = (statements: Array<{ Sid: string; Effect: string; Condition?: unknown }>) =>
+      Object.fromEntries(statements.map((s) => [s.Sid, { Effect: s.Effect, Condition: s.Condition }]));
+
+    expect(effectAndCondition(
+      [tsInfra, tsApp, tsObs, tsComputeAgentcore, tsComputeEcs, tsComputeLambdaMicrovm].flatMap((policy) => policy.Statement),
+    )).toEqual(effectAndCondition(
+      [...goldenInfra.Statement, ...goldenApp.Statement, ...goldenObs.Statement, goldenEcs, ...goldenLambdaMicrovm.Statement],
+    ));
+  });
 });

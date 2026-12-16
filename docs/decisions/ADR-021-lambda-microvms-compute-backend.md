@@ -2,7 +2,7 @@
 
 > Number: candidate ADR-021 (ADR-020 is the highest accepted on `main`; ADR-018 is claimed by open PR [#548](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/548), ADR-019 by open PR [#663](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/663)). Numbers are never reused. If a lower number frees before merge, renumber and coordinate with those PRs.
 
-**Status:** proposed
+**Status:** accepted
 **Date:** 2026-07-29
 
 > **Implementation status:** P1 ([#689](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/689)) and P2 ([#733](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/733)) are merged. P3 is implemented as specified below, with the amendments in [P3 as delivered](#p3-as-delivered). This ADR defines P1–P3.
