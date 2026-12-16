@@ -108,7 +108,7 @@ The tools that the gates run are not part of that upgrade. `prek`, `gitleaks`, `
 Accepting a dependency or image finding that cannot be fixed yet is a maintainer's decision. Ask first. An accepted finding carries a reason and an expiry date.
 
 - For the dependency scan (`mise run security:deps`), add an `[[IgnoredVulns]]` entry with `id`, `effectiveUntil = YYYY-MM-DD` and `reason` to the `osv-scanner.toml` in the directory of the lockfile the finding is reported for.
-- For the image scan (`mise //agent:security:image`), add a line `<id> exp:YYYY-MM-DD` to `agent/.trivyignore`, with the reason in a comment above it. A finding without a fixed version needs no entry, because the scan hides it (`--ignore-unfixed`) until a fix is published.
+- For the image scan (`mise //agent:security:image`), add a line `<id> exp:YYYY-MM-DD` to `agent/.trivyignore`, with the reason in a comment above it. A finding without a fixed version needs no entry, because the scan hides it (`--ignore-unfixed`) until a fix is published. If the scan reports a Debian package, rebuild and scan with `AGENT_IMAGE_NO_CACHE=1 mise //agent:security:image` before considering an exception. This refreshes the cached apt layer so the scan picks up Debian's available fixes.
 
 Say in the reason what was checked and what has to happen before the entry can go.
 

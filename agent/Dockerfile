@@ -1,9 +1,9 @@
 ARG TARGETPLATFORM=linux/arm64
-ARG GH_VERSION=2.103.3
+ARG GH_VERSION=2.106.1
 # SHA-256 of gh_${GH_VERSION}_linux_<arch>.tar.gz, copied from the release's
 # gh_${GH_VERSION}_checksums.txt. Bump these with GH_VERSION.
-ARG GH_SHA256_AMD64=4c806978ffce1cec70853302a56d70ac6da4f19bae7adca4e1a8ab00633dd91d
-ARG GH_SHA256_ARM64=ee32df2323c8847f5fac6cb6b4b69ca75828e9329a8f22f677021f7b3306ce63
+ARG GH_SHA256_AMD64=1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d
+ARG GH_SHA256_ARM64=b661012cb007e5bb27ddc95946c1a4280d266f93af0c99cae7623b7480b72024
 
 # Every external image is pinned by DIGEST, not by tag.
 #
@@ -46,13 +46,7 @@ COPY --from=mise /usr/local/bin/mise /usr/local/bin/mise
 #   - git (repo operations)
 #   - build-essential (native compilation for some repos)
 #   - curl (downloads)
-# Debian's fixes reach the image only when this layer is rebuilt, and a build host keeps the layer
-# in its Docker cache for as long as the lines above are unchanged. `mise //agent:security:image`
-# and run.sh pass the day (UTC) as APT_REFRESH, so the layer they scan or run is at most a day old.
-# A build that does not pass it, such as the deploy, keeps the cached layer as before.
-ARG APT_REFRESH=0
-RUN echo "apt layer of ${APT_REFRESH}" && \
-    apt-get update && \
+RUN apt-get update && \
     # Patch any base-image CVEs that have a fix available in the
     # current Debian point release. Without this, transitive system-
     # library CVEs (e.g. libnghttp2 CVE-2026-27135) ride the base
@@ -143,7 +137,27 @@ RUN python -m pip install --no-cache-dir --root-user-action=ignore pip==26.3
 # npm is named at an exact release too. To bump: what ``npm view npm dist-tags.latest`` prints,
 # once that release is at least 7 days old. agent/.trivyignore names the findings that wait
 # for an npm release.
+#
+# npm bundles its own copy of node-tar (npm/node_modules/tar) and has no command that updates a
+# bundled dependency. npm 12.2.3, the latest release on 2026-12-15, bundles tar 7.5.22. tar 7.5.24
+# is inside the range npm declares (^7.5.22) and fixes CVE-2026-140242, so while the bundled copy
+# is older than the release pinned here it is replaced by that release, checked against the
+# SHA-512 pinned here (the registry's `dist.integrity` for it, in hex). npm's own later installs
+# in this file and in a task then run on it. Once npm bundles this release or a later one the
+# replacement is skipped: remove it and the two ARGs then. tar 8 is not an option here: npm
+# 12.2.3 fails every install with it.
+ARG NPM_TAR_VERSION=7.5.24
+ARG NPM_TAR_SHA512=b68fcec6e0a4e4379538d7238ce0d3eda7a846ae4d20f3e57cf734b4d30bfb02e59dfeaee41709cfded4ba4bf7a53de3ce8ae416151ebf296402206bf99995db
 RUN npm install -g npm@12.2.3 && \
+    NPM_TAR="$(npm root -g)/npm/node_modules/tar" && \
+    if node -e 'const [dir, pinned] = process.argv.slice(1); process.exit(require(dir + "/../semver").lt(require(dir + "/package.json").version, pinned) ? 0 : 1)' "${NPM_TAR}" "${NPM_TAR_VERSION}"; then \
+        curl -fsSLo /tmp/npm-tar.tgz "https://registry.npmjs.org/tar/-/tar-${NPM_TAR_VERSION}.tgz" && \
+        echo "${NPM_TAR_SHA512}  /tmp/npm-tar.tgz" | sha512sum -c - && \
+        rm -rf "${NPM_TAR}" && mkdir "${NPM_TAR}" && \
+        tar -xzf /tmp/npm-tar.tgz -C "${NPM_TAR}" --strip-components=1 --no-same-owner && \
+        rm /tmp/npm-tar.tgz; \
+    fi && \
+    echo "npm $(npm --version) runs on tar $(node -p 'require(process.argv[1] + "/package.json").version' "${NPM_TAR}")" && \
     npm install -g @anthropic-ai/claude-code@2.1.319 && \
     CLAUDE_NPM_ROOT="$(npm root -g)/@anthropic-ai/claude-code" && \
     npm --prefix "${CLAUDE_NPM_ROOT}" update tar minimatch glob cross-spawn picomatch && \
