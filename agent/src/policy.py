@@ -1413,9 +1413,11 @@ class PolicyEngine:
                     duration_ms=(time.monotonic() - start) * 1000,
                 )
 
-            # STEP 4 — Default allow.
+            # STEP 4 — Default allow. An approved command reaches this step when it
+            # writes a file no path approval covers and that file raised no rule:
+            # the approval is still what allowed the command.
             return PolicyDecision.allow(
-                reason="permitted",
+                reason="Pre-approved by allowlist" if command_approved else "permitted",
                 duration_ms=(time.monotonic() - start) * 1000,
             )
 
