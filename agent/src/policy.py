@@ -1014,9 +1014,7 @@ class PolicyEngine:
                 ("NotebookEdit", {"notebook_path": "probe"}),
                 ("Bash", {"command": "probe"}),
             ):
-                self._eval_for_tool(
-                    policies_text, tool_name, tool_input, base_context, tier_name=tier_name
-                )
+                self._eval_for_tool(policies_text, tool_name, tool_input, base_context)
         except Exception as exc:
             raise ValueError(
                 f"{tier_name}-deny Cedar probe failed: {type(exc).__name__}: {exc}"
@@ -1103,11 +1101,7 @@ class PolicyEngine:
         try:
             # STEP 1 — Hard-deny evaluation (absolute).
             hard_decision = self._eval_for_tool(
-                self._hard_policies,
-                tool_name,
-                tool_input,
-                base_context,
-                tier_name="hard",
+                self._hard_policies, tool_name, tool_input, base_context
             )
             if hard_decision and hard_decision[0] == "deny":
                 rule_ids = _matching_rule_ids(self._hard_rules, hard_decision[1], tier_name="hard")
@@ -1151,11 +1145,7 @@ class PolicyEngine:
 
             # STEP 3 — Soft-deny evaluation.
             soft_decision = self._eval_for_tool(
-                self._soft_policies,
-                tool_name,
-                tool_input,
-                base_context,
-                tier_name="soft",
+                self._soft_policies, tool_name, tool_input, base_context
             )
             if soft_decision and soft_decision[0] == "deny":
                 matching_ids = _matching_rule_ids(
@@ -1244,8 +1234,6 @@ class PolicyEngine:
         tool_name: str,
         tool_input: dict,
         base_context: dict,
-        *,
-        tier_name: str,
     ) -> tuple[str, list[str]] | None:
         """Run every Cedar eval that applies to a given tool + input.
 
@@ -1257,12 +1245,8 @@ class PolicyEngine:
         empty when one of the denying evals named no policy, whatever the
         others named: the callers read it as a deny without a known rule.
 
-        ``no_decision`` responses are logged at WARN — Cedar should always
-        reach a definite allow/deny given the base_permit catch-all, so
-        no_decision means the catch-all is missing or malformed (finding
-        #9 from Chunk 2 review). Fall-through to subsequent action evals
-        continues either way; the log gives operators signal without
-        changing behavior.
+        An eval that Cedar answers with neither allow nor deny raises in
+        ``_eval_tier``, like one with errors.
         """
         denials: list[list[str]] = []
 
@@ -1270,14 +1254,7 @@ class PolicyEngine:
             decision, reasons = self._eval_tier(
                 policies_text, action, resource_type, resource_id, ctx
             )
-            if decision == "no_decision":
-                log(
-                    "WARN",
-                    f"{tier_name}: Cedar no_decision for "
-                    f"action={action!r} tool={tool_name!r} — base_permit "
-                    f"catch-all missing or malformed",
-                )
-            elif decision == "deny":
+            if decision == "deny":
                 denials.append(reasons)
 
         # Check tool-type eval first (invoke_tool on the real tool sentinel).
