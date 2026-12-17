@@ -740,8 +740,16 @@ def test_warn_cw_write_blocking_reports_a_boto_error_on_stdout(monkeypatch, capf
     assert "malformed payload" not in out
 
 
-def test_warn_cw_write_blocking_uses_server_warn_stream(monkeypatch):
-    """Warn writes land in ``server_warn/<task_id>``, not the debug stream.
+# Shown red: debug lines written to server_warn/ (seeded locally on 704d9d10, 2026-12-16)
+@pytest.mark.parametrize(
+    ("write", "stream"),
+    [
+        pytest.param(server._warn_cw_write_blocking, "server_warn/t-abc", id="warn"),
+        pytest.param(server._debug_cw_write_blocking, "server_debug/t-abc", id="debug"),
+    ],
+)
+def test_cw_write_blocking_uses_the_stream_of_its_level(monkeypatch, write, stream):
+    """Warn writes land in ``server_warn/<task_id>``, debug writes in ``server_debug/<task_id>``.
 
     A separate stream lets operators alarm on warn traffic independently
     of the (much noisier) ``server_debug`` breadcrumbs.
@@ -766,13 +774,9 @@ def test_warn_cw_write_blocking_uses_server_warn_stream(monkeypatch):
 
     monkeypatch.setitem(__import__("sys").modules, "boto3", _FakeBoto3)
 
-    server._warn_cw_write_blocking(
-        log_group="/some/log-group",
-        task_id="t-abc",
-        stamped="[server/warn] hi",
-    )
+    write(log_group="/some/log-group", task_id="t-abc", stamped="hi")
 
-    assert captured_streams == ["server_warn/t-abc", "server_warn/t-abc"]
+    assert captured_streams == [stream, stream]
 
 
 # ---------------------------------------------------------------------------
