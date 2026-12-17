@@ -382,7 +382,7 @@ class TestEnsurePrCreate:
         assert "create-pr" not in run_cmd.labels()
 
     def test_creates_pr_with_body_basics(self, monkeypatch):
-        # No existing PR; commits present; gh pr create succeeds.
+        # Given a branch with commits and no open PR
         def responder(cmd):
             if "view" in cmd:
                 return _cp(returncode=1, stderr="no pr")
@@ -398,6 +398,7 @@ class TestEnsurePrCreate:
         monkeypatch.setattr(post_hooks.subprocess, "run", sub)
         monkeypatch.setattr(post_hooks, "run_cmd", run_cmd)
 
+        # When ABCA creates the PR without a recorded agent cost
         url = post_hooks.ensure_pr(
             _config(issue_number="55", repo_url="acme/webapp"),
             _setup(default_branch="develop"),
@@ -405,6 +406,8 @@ class TestEnsurePrCreate:
             lint_passed=False,
             strategy="create",
         )
+
+        # Then the PR links the issue and ends with verification results
         assert url == "https://github.com/o/r/pull/42"
         create_cmd = run_cmd.cmd_for("create-pr")
         assert create_cmd is not None
@@ -414,13 +417,8 @@ class TestEnsurePrCreate:
         # Body carries verification statuses and the issue link.
         body = create_cmd[create_cmd.index("--body") + 1]
         assert "Resolves #55" in body
-        assert "**PASS**" in body  # build passed
-        assert "**FAIL**" in body  # lint failed
-        # The licence the contribution is offered under is that of the repository
-        # the pull request is in, on the branch it targets: the link the prompt
-        # has the agent write when it opens the pull request itself.
-        assert "[project license](https://github.com/acme/webapp/blob/develop/LICENSE)" in body
-        assert "sample-autonomous-cloud-coding-agents" not in body
+        assert "- `mise run build` (post-agent): **PASS**" in body
+        assert body.rstrip().endswith("- `mise run lint` (post-agent): **FAIL**")
 
     def test_build_that_could_not_run_is_not_reported_as_a_pass(self, monkeypatch):
         # build_passed=None: the build command could not run (exit 127, no such

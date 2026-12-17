@@ -806,11 +806,7 @@ def ensure_pr(
         f"{gate_warning}"
         f"- `{build_label}` (post-agent): **{build_status}**\n"
         f"- `{lint_label}` (post-agent): **{lint_status}**\n"
-        f"{cost_line}\n"
-        f"---\n\n"
-        f"By submitting this pull request, I confirm that you can use, modify, copy, "
-        f"and redistribute this contribution, under the terms of the "
-        f"[project license](https://github.com/{config.repo_url}/blob/{default_branch}/LICENSE)."
+        f"{cost_line}"
     )
 
     log("POST", f"Creating PR: {pr_title}")
