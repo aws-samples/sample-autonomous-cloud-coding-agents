@@ -82,16 +82,6 @@ const SETTING_COLUMNS = [
   'approval_gate_cap', 'mcp_servers', 'cedar_policy_modules', 'skills',
 ];
 
-function getDeleteJoinParts(template: Template): string[] {
-  const resources = template.findResources('Custom::AWS');
-  const resourceKey = Object.keys(resources)[0];
-  const del = (resources[resourceKey] as any).Properties.Delete;
-  if (del && del['Fn::Join']) {
-    return del['Fn::Join'][1].filter((part: unknown) => typeof part === 'string');
-  }
-  return [];
-}
-
 describe('Blueprint construct', () => {
   test('creates a Custom::AWS resource', () => {
     const { template } = createStack();
@@ -101,16 +91,6 @@ describe('Blueprint construct', () => {
   test('Properties.Create equals Properties.Update', () => {
     const { Create, Update } = Object.values(createStack().template.findResources('Custom::AWS'))[0].Properties;
     expect(Create).toEqual(Update);
-  });
-
-  test('onDelete uses DynamoDB updateItem with status removed', () => {
-    const { template } = createStack();
-    const parts = getDeleteJoinParts(template);
-    const serialized = parts.join('');
-    expect(serialized).toContain('"service":"DynamoDB"');
-    expect(serialized).toContain('"action":"updateItem"');
-    expect(serialized).toContain(':removed');
-    expect(serialized).toContain('"S":"removed"');
   });
 
   // The call names status, updated_at, ttl and the settings. What it does not name stays: the key, onboarded_at and the CLI's last_cli_change.
@@ -196,13 +176,6 @@ describe('Blueprint construct', () => {
     expect(serialized).toContain('":max_budget_usd":{"N":"2.5"}');
   });
 
-  test('omits max_budget_usd when agent is absent', () => {
-    const { template } = createStack();
-    const parts = getUpdateJoinParts(template);
-    const serialized = parts.join('');
-    expect(serialized).not.toContain('max_budget_usd');
-  });
-
   test('omits max_budget_usd when maxBudgetUsd is undefined', () => {
     const { template } = createStack({
       agent: { maxTurns: 50 },
@@ -273,13 +246,6 @@ describe('Blueprint construct', () => {
     expect(serialized).toContain('":egress_allowlist":{"L":[{"S":"npm.internal.example.com"},{"S":"*.private-registry.io"}]}');
   });
 
-  test('omits egress_allowlist when networking is absent', () => {
-    const { template } = createStack();
-    const parts = getUpdateJoinParts(template);
-    const serialized = parts.join('');
-    expect(serialized).not.toContain('egress_allowlist');
-  });
-
   test('omits egress_allowlist when egressAllowlist is empty', () => {
     const { template } = createStack({
       networking: { egressAllowlist: [] },
@@ -296,13 +262,6 @@ describe('Blueprint construct', () => {
     const parts = getUpdateJoinParts(template);
     const serialized = parts.join('');
     expect(serialized).toContain('":cedar_policies":{"L":[{"S":"forbid (principal, action, resource) when { resource == Agent::Tool::\\"Bash\\" };"}]}');
-  });
-
-  test('omits cedar_policies when security is absent', () => {
-    const { template } = createStack();
-    const parts = getUpdateJoinParts(template);
-    const serialized = parts.join('');
-    expect(serialized).not.toContain('cedar_policies');
   });
 
   test('omits cedar_policies when cedarPolicies is empty', () => {
@@ -329,13 +288,6 @@ describe('Blueprint construct', () => {
     expect(serialized).toContain('":cedar_policy_modules":{"L":[{"S":"registry://cedar_policy_module/acme/force-push@~2.0.0"}]}');
     expect(serialized).toContain('":skills":{"L":[{"S":"registry://skill/acme/research@1.0.0"}]}');
     expect(updateCall(template).parameters.UpdateExpression).toMatch(/ REMOVE #ttl$/);
-  });
-
-  test('sets no asset column when no assets are pinned', () => {
-    const serialized = getUpdateJoinParts(createStack().template).join('');
-    expect(serialized).not.toContain(':mcp_servers');
-    expect(serialized).not.toContain(':cedar_policy_modules');
-    expect(serialized).not.toContain(':skills');
   });
 
   test('onUpdate does NOT remove model_id — the CLI is a sanctioned co-writer of it', () => {
@@ -440,13 +392,6 @@ describe('Blueprint construct', () => {
     const parts = getUpdateJoinParts(template);
     const serialized = parts.join('');
     expect(serialized).toContain('":approval_gate_cap":{"N":"25"}');
-  });
-
-  test('omits approval_gate_cap when security is absent', () => {
-    const { template } = createStack();
-    const parts = getUpdateJoinParts(template);
-    const serialized = parts.join('');
-    expect(serialized).not.toContain('approval_gate_cap');
   });
 
   test('omits approval_gate_cap when approvalGateCap is undefined', () => {

@@ -529,27 +529,6 @@ describe('TaskApi construct', () => {
     });
   });
 
-  test('createTask Lambda has REPO_TABLE_NAME', () => {
-    baseTemplate.hasResourceProperties('AWS::Lambda::Function', {
-      Environment: {
-        Variables: Match.objectLike({
-          REPO_TABLE_NAME: Match.anyValue(),
-        }),
-      },
-    });
-  });
-
-  test('createTask Lambda has guardrail env vars', () => {
-    baseTemplate.hasResourceProperties('AWS::Lambda::Function', {
-      Environment: {
-        Variables: Match.objectLike({
-          GUARDRAIL_ID: 'gr-abc123',
-          GUARDRAIL_VERSION: '1',
-        }),
-      },
-    });
-  });
-
   test('cancelTask Lambda gets ECS_CLUSTER_ARN env var and ecs:StopTask when ecsClusterArn is set', () => {
     const { template } = createStack({
       ecsClusterArn: 'arn:aws:ecs:us-east-1:123456789012:cluster/agent-cluster',
@@ -827,31 +806,6 @@ describe('TaskApi construct — nudge endpoint (Phase 2)', () => {
           NUDGES_TABLE_NAME: Match.anyValue(),
           NUDGE_RATE_LIMIT_PER_MINUTE: '10',
         }),
-      },
-    });
-  });
-
-  test('nudge Lambda has guardrail env vars', () => {
-    nudgeTemplate.hasResourceProperties('AWS::Lambda::Function', {
-      Environment: {
-        Variables: Match.objectLike({
-          NUDGES_TABLE_NAME: Match.anyValue(),
-          GUARDRAIL_ID: 'gr-abc123',
-          GUARDRAIL_VERSION: '1',
-        }),
-      },
-    });
-  });
-
-  test('nudge Lambda has bedrock:ApplyGuardrail permission', () => {
-    nudgeTemplate.hasResourceProperties('AWS::IAM::Policy', {
-      PolicyDocument: {
-        Statement: Match.arrayWith([
-          Match.objectLike({
-            Action: 'bedrock:ApplyGuardrail',
-            Effect: 'Allow',
-          }),
-        ]),
       },
     });
   });

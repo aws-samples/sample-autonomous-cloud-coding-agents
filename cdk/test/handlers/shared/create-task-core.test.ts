@@ -39,14 +39,9 @@ jest.mock('@aws-sdk/client-bedrock-runtime', () => ({
   ApplyGuardrailCommand: jest.fn((input: unknown) => ({ _type: 'ApplyGuardrail', input })),
 }));
 
-// create-task-core collapsed the prior checkRepoOnboarded +
-// loadRepoConfig pair into a single ``lookupRepo`` call (see
-// ``cdk/src/handlers/shared/repo-config.ts::lookupRepo``). The mock
-// exposes the one function the submit path now calls; the
-// convenience wrapper loadRepoConfig is still exported on the real module but
-// create-task-core doesn't reach for it, so leaving it off the
-// mock keeps test failures load-bearing if the import surface
-// drifts.
+// The mock exposes ``lookupRepo`` alone, the one function of repo-config that
+// create-task-core calls: with ``loadRepoConfig`` left off, a test fails as
+// soon as the submit path calls it.
 const mockLookupRepo = jest.fn();
 jest.mock('../../../src/handlers/shared/repo-config', () => ({
   lookupRepo: mockLookupRepo,

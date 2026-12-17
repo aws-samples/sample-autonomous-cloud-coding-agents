@@ -230,16 +230,6 @@ describe('makeLinkHandler', () => {
     expect(JSON.parse(result.body).data).toMatchObject({ acme_org_id: 'org-2', acme_user_id: 'member-2', acme_user_name: 'Grace Hopper' });
   });
 
-  test('answers 404 and writes no mapping when DynamoDB refuses the delete', async () => {
-    ddbSend.mockResolvedValueOnce({ Item: pendingRow() }).mockRejectedValueOnce(conditionFailed());
-
-    const result = await handler(linkEvent({ code: CODE }));
-
-    expect(result.statusCode).toBe(404);
-    expect(JSON.parse(result.body).error.message).toBe('Invalid or expired link code.');
-    expect(sent().map((command) => command._type)).toEqual(['Get', 'Delete']);
-  });
-
   test('answers 500 and writes no mapping when the delete fails', async () => {
     ddbSend.mockResolvedValueOnce({ Item: pendingRow() }).mockRejectedValueOnce(new Error('Internal server error'));
 
@@ -275,6 +265,7 @@ describe('makeLinkHandler', () => {
     expect(sent('Put').map((command) => command.input.Item.platform_user_id)).toEqual([winner]);
   });
 
+  // Shown red: the message of a refused link code changed (seeded locally on 5d81b278, 2026-12-16)
   test.each<[string, () => void, Record<string, unknown>]>([
     ['an unknown code', () => tableWith(undefined), {}],
     ['an unknown code in a dry run', () => tableWith(undefined), { dry_run: true }],
@@ -291,6 +282,7 @@ describe('makeLinkHandler', () => {
     const result = await handler(linkEvent({ code: CODE, ...extra }, 'user-a'));
 
     expect(result.statusCode).toBe(404);
+    expect(JSON.parse(result.body).error.message).toBe('Invalid or expired link code.');
     expect(warn.mock.calls).toEqual([['Acme link code refused', { platform_user_id: 'user-a', request_id: 'REQ-ULID' }]]);
     expect(sent('Put')).toHaveLength(0);
   });
