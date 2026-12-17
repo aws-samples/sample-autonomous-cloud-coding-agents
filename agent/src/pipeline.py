@@ -616,7 +616,7 @@ def _run_repoless_task(
 
 
 def _apply_post_hook_gates(
-    workflow: Workflow | None,
+    workflow: Workflow,
     *,
     read_only: bool,
     build_passed: bool,
@@ -647,17 +647,15 @@ def _apply_post_hook_gates(
       (identical to ``gate_status`` with ``gate=None``).
     - An undeclared ``verify_lint`` never gates (legacy: lint is not used for
       terminal status unless a workflow opts in by declaring the step).
-    - ``workflow is None`` falls back to the legacy gating for both.
     """
     from workflow import gate_status
 
-    steps = list(workflow.steps) if workflow is not None else []
     gates_ok = True
     for kind, passed, was_passing_before in (
         ("verify_build", build_passed, build_before),
         ("verify_lint", lint_passed, lint_before),
     ):
-        step = next((s for s in steps if s.kind == kind), None)
+        step = next((s for s in workflow.steps if s.kind == kind), None)
         if step is None:
             if kind == "verify_lint":
                 continue
@@ -692,7 +690,7 @@ def _apply_post_hook_gates(
     return gates_ok
 
 
-def _step_milestone(workflow: Workflow | None, kind: str, phase: str, progress) -> None:
+def _step_milestone(workflow: Workflow, kind: str, phase: str, progress) -> None:
     """Emit ``step:<name>:<phase>`` for the step of ``kind`` that ``workflow`` declares.
 
     The workflow runner emits these around every step it runs, but on the repo
@@ -703,7 +701,7 @@ def _step_milestone(workflow: Workflow | None, kind: str, phase: str, progress) 
     step's ``name``, else its ``kind``. Nothing is emitted for a step the
     workflow does not declare.
     """
-    step = next((s for s in workflow.steps if s.kind == kind), None) if workflow else None
+    step = next((s for s in workflow.steps if s.kind == kind), None)
     if step is not None:
         progress.write_agent_milestone(f"step:{step.name or step.kind}:{phase}")
 
