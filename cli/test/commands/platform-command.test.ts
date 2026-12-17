@@ -112,6 +112,26 @@ describe('platform doctor command', () => {
     expect(output).toContain('All checks passed');
   });
 
+  test('prints a warning among the checks of the JSON output, with passed true, and exits 0', async () => {
+    const checks = [
+      { id: 'active_repos', label: 'repos', status: 'pass', detail: 'ok' },
+      { id: 'repo_record_readable', label: 'Repository record readable', status: 'warn', detail: "RepoTable row for 'acme/paused' has unexpected status 'paused'." },
+    ];
+    runPlatformDoctorMock.mockResolvedValue(checks);
+
+    const cmd = makePlatformCommand();
+    await expect(
+      cmd.parseAsync(['node', 'test', 'doctor', '--region', 'us-east-1', '--output', 'json']),
+    ).resolves.toBeDefined();
+
+    expect(JSON.parse(consoleSpy.mock.calls[0][0] as string)).toEqual({
+      region: 'us-east-1',
+      stack_name: 'backgroundagent-dev',
+      passed: true,
+      checks,
+    });
+  });
+
   test('throws CliError with exit code 1 when a check fails', async () => {
     runPlatformDoctorMock.mockResolvedValue([
       { id: 'api_reachable', label: 'API', status: 'fail', detail: 'down' },

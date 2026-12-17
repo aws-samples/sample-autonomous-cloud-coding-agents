@@ -31,8 +31,7 @@ import type { StateIntent, TransitionOptions } from './orchestration-channel';
  * configured Forge app actor or the legacy OAuth fallback. Used by the
  * webhook processor to give users
  * feedback on pre-container failures (guardrail block, concurrency cap,
- * unmapped project, etc.) — paths where the agent never starts and the
- * agent-side Jira MCP cannot run.
+ * unmapped project, etc.) — paths where the agent never starts.
  *
  * Unlike Linear, Jira has no "reaction" primitive. The failure marker
  * (❌) is folded into the comment text instead of attached as a separate
@@ -839,14 +838,16 @@ export async function updateIssueCommentAdf(
 /**
  * Post a feedback comment with the failure marker (❌) folded into the
  * message text. Mirrors `linear-feedback.reportIssueFailure` semantics
- * (best-effort, never throws, returns void) so callers don't branch on
- * the result. The marker is included in `message` by the caller — this
+ * (best-effort, never throws), so callers need not branch on the result:
+ * it resolves true when the comment was posted, for a caller that records
+ * the answer. The marker is included in `message` by the caller — this
  * helper exists for symmetry with Linear's API surface.
  */
 export async function reportIssueFailure(
   ctx: JiraFeedbackContext,
   issueIdOrKey: string,
   message: string,
-): Promise<void> {
-  await Promise.allSettled([postIssueComment(ctx, issueIdOrKey, message)]);
+): Promise<boolean> {
+  const [post] = await Promise.allSettled([postIssueComment(ctx, issueIdOrKey, message)]);
+  return post.status === 'fulfilled' && post.value !== null;
 }

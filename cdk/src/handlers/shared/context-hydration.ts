@@ -300,11 +300,20 @@ function formatGuardrailBlocked(
  * @param text - the text to screen.
  * @param taskId - the task ID (for logging).
  * @returns a GuardrailScreeningResult with action and assessment details, or undefined when
- *          guardrail is not configured (env vars missing).
- * @throws GuardrailScreeningError when the Bedrock Guardrail API call fails (fail-closed).
+ *          guardrail is not configured (env vars missing) outside a Lambda function.
+ * @throws GuardrailScreeningError when the Bedrock Guardrail API call fails (fail-closed), or
+ *         when guardrail is not configured inside a Lambda function (the runtime sets
+ *         AWS_LAMBDA_FUNCTION_NAME).
  */
 export async function screenWithGuardrail(text: string, taskId: string): Promise<GuardrailScreeningResult | undefined> {
   if (!bedrockClient || !GUARDRAIL_ID || !GUARDRAIL_VERSION) {
+    if (process.env.AWS_LAMBDA_FUNCTION_NAME) {
+      logger.error('GUARDRAIL_ID or GUARDRAIL_VERSION not configured: guardrail screening refused', {
+        task_id: taskId,
+        metric_type: 'admission_misconfiguration',
+      });
+      throw new GuardrailScreeningError('Guardrail screening unavailable: the guardrail is not configured');
+    }
     logger.info('Guardrail screening skipped — guardrail not configured', {
       task_id: taskId,
       metric_type: 'guardrail_screening_skipped',

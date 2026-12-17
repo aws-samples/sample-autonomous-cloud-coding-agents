@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -27,19 +28,26 @@ class TestBuildGatewayServer:
     def test_returns_none_when_gateway_url_unset(self, monkeypatch):
         # Feature off (no --context enableToolGateway=true) → nothing offered.
         monkeypatch.delenv(gw.GATEWAY_URL_ENV, raising=False)
-        assert gw.build_gateway_server() is None
+        assert gw.build_gateway_server("org/repo") is None
 
     def test_returns_none_when_gateway_url_blank(self, monkeypatch):
         monkeypatch.setenv(gw.GATEWAY_URL_ENV, "   ")
-        assert gw.build_gateway_server() is None
+        assert gw.build_gateway_server("org/repo") is None
 
     def test_builds_sdk_server_when_url_present(self, monkeypatch):
         monkeypatch.setenv(gw.GATEWAY_URL_ENV, "https://gw.example/mcp")
         monkeypatch.setenv("AWS_REGION", "us-east-1")
-        server = gw.build_gateway_server()
+        server = gw.build_gateway_server("org/repo")
         assert server is not None
         assert server["type"] == "sdk"
         assert server["name"] == gw.GATEWAY_SERVER_NAME
+
+    def test_returns_none_for_a_task_without_a_repository(self, monkeypatch):
+        # The tool answers for the repository of the task: without one there is
+        # nothing it could answer for.
+        monkeypatch.setenv(gw.GATEWAY_URL_ENV, "https://gw.example/mcp")
+        monkeypatch.setenv("AWS_REGION", "us-east-1")
+        assert gw.build_gateway_server("") is None
 
     def test_falls_back_to_aws_default_region(self, monkeypatch):
         # AWS_DEFAULT_REGION-only is a common Lambda/ECS combination; the bridge
@@ -47,7 +55,7 @@ class TestBuildGatewayServer:
         monkeypatch.setenv(gw.GATEWAY_URL_ENV, "https://gw.example/mcp")
         monkeypatch.delenv("AWS_REGION", raising=False)
         monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-1")
-        server = gw.build_gateway_server()
+        server = gw.build_gateway_server("org/repo")
         assert server is not None
         assert server["name"] == gw.GATEWAY_SERVER_NAME
 
@@ -58,7 +66,7 @@ class TestBuildGatewayServer:
         monkeypatch.setenv(gw.GATEWAY_URL_ENV, "https://gw.example/mcp")
         monkeypatch.delenv("AWS_REGION", raising=False)
         monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
-        assert gw.build_gateway_server() is None
+        assert gw.build_gateway_server("org/repo") is None
         assert "no AWS region is resolvable" in capfd.readouterr().out
 
     def test_server_name_is_neutral_no_linear(self):
@@ -76,10 +84,44 @@ class TestRepoConfigImpl:
             called = True
 
         monkeypatch.setattr(gw, "_call_gateway", _boom)
-        result = _run(gw._repo_config_impl("https://gw/mcp", "us-east-1", {}))
+        result = _run(gw._repo_config_impl("https://gw/mcp", "us-east-1", {}, "org/repo"))
         assert result["is_error"] is True
         assert "repo" in result["content"][0]["text"].lower()
         assert called is False
+
+    @staticmethod
+    def _answering_gateway(monkeypatch) -> AsyncMock:
+        """A stand-in for the Gateway call: one fixed answer, calls recorded."""
+        answer = SimpleNamespace(structured_content={"onboarded": True}, content=[], is_error=False)
+        call = AsyncMock(return_value=answer)
+        monkeypatch.setattr(gw, "_call_gateway", call)
+        return call
+
+    def test_another_repository_is_a_tool_error_without_network_call(self, monkeypatch):
+        call = self._answering_gateway(monkeypatch)
+        result = _run(
+            gw._repo_config_impl("https://gw/mcp", "us-east-1", {"repo": "other/repo"}, "org/repo")
+        )
+        assert call.await_args_list == []
+        assert result["is_error"] is True
+        # The answer names the repository the tool does answer for.
+        assert result["content"][0]["text"] == (
+            "Error: repo_config answers for the repository of this task only: 'org/repo'."
+        )
+
+    def test_task_repository_in_another_case_is_looked_up_in_the_spelling_of_the_task(
+        self, monkeypatch
+    ):
+        # GitHub takes "org/REPO" for "Org/Repo"; the repository is onboarded
+        # under the name the task carries.
+        call = self._answering_gateway(monkeypatch)
+        result = _run(
+            gw._repo_config_impl("https://gw/mcp", "us-east-1", {"repo": "org/REPO"}, "Org/Repo")
+        )
+        assert result["is_error"] is False
+        call.assert_awaited_once_with(
+            "https://gw/mcp", "us-east-1", gw.REMOTE_REPO_CONFIG_TOOL, {"repo": "Org/Repo"}
+        )
 
     def test_happy_path_returns_gateway_structured_content(self, monkeypatch):
         captured = {}
@@ -98,7 +140,9 @@ class TestRepoConfigImpl:
 
         monkeypatch.setattr(gw, "_call_gateway", _fake_call)
         result = _run(
-            gw._repo_config_impl("https://gw/mcp", "us-west-2", {"repo": "  aws-samples/x  "})
+            gw._repo_config_impl(
+                "https://gw/mcp", "us-west-2", {"repo": "  aws-samples/x  "}, "aws-samples/x"
+            )
         )
 
         # Trimmed repo forwarded to the federated tool by suffix.
@@ -115,7 +159,9 @@ class TestRepoConfigImpl:
             raise RuntimeError("gateway unreachable")
 
         monkeypatch.setattr(gw, "_call_gateway", _fail)
-        result = _run(gw._repo_config_impl("https://gw/mcp", "us-east-1", {"repo": "org/repo"}))
+        result = _run(
+            gw._repo_config_impl("https://gw/mcp", "us-east-1", {"repo": "org/repo"}, "org/repo")
+        )
         assert result["is_error"] is True
         assert "gateway unreachable" in result["content"][0]["text"]
 
@@ -129,7 +175,9 @@ class TestRepoConfigImpl:
             raise TimeoutError("slow gateway")
 
         monkeypatch.setattr(gw, "_call_gateway", _timeout)
-        result = _run(gw._repo_config_impl("https://gw/mcp", "us-east-1", {"repo": "org/repo"}))
+        result = _run(
+            gw._repo_config_impl("https://gw/mcp", "us-east-1", {"repo": "org/repo"}, "org/repo")
+        )
         assert result["is_error"] is True
         assert loud == []  # expected error must not page operators
         assert "WARN" in capfd.readouterr().out
@@ -144,7 +192,9 @@ class TestRepoConfigImpl:
             raise AttributeError("unexpected shape")
 
         monkeypatch.setattr(gw, "_call_gateway", _bug)
-        result = _run(gw._repo_config_impl("https://gw/mcp", "us-east-1", {"repo": "org/repo"}))
+        result = _run(
+            gw._repo_config_impl("https://gw/mcp", "us-east-1", {"repo": "org/repo"}, "org/repo")
+        )
         assert result["is_error"] is True
         assert len(loud) == 1
         assert "UNEXPECTED" in loud[0]
@@ -163,7 +213,9 @@ class TestRepoConfigImpl:
             raise ExceptionGroup(group, [ExceptionGroup(group, [TimeoutError("slow gateway")])])
 
         monkeypatch.setattr(gw, "_call_gateway", _timeout)
-        result = _run(gw._repo_config_impl("https://gw/mcp", "us-east-1", {"repo": "org/repo"}))
+        result = _run(
+            gw._repo_config_impl("https://gw/mcp", "us-east-1", {"repo": "org/repo"}, "org/repo")
+        )
         assert result["is_error"] is True
         assert result["content"][0]["text"] == (
             "Error calling repo_config: TimeoutError: slow gateway"
@@ -181,7 +233,9 @@ class TestRepoConfigImpl:
             raise ExceptionGroup("unhandled errors in a TaskGroup", [RuntimeError(cause)])
 
         monkeypatch.setattr(gw, "_call_gateway", _no_tool)
-        result = _run(gw._repo_config_impl("https://gw/mcp", "us-east-1", {"repo": "org/repo"}))
+        result = _run(
+            gw._repo_config_impl("https://gw/mcp", "us-east-1", {"repo": "org/repo"}, "org/repo")
+        )
         assert result["is_error"] is True
         assert result["content"][0]["text"] == f"Error calling repo_config: RuntimeError: {cause}"
         assert len(loud) == 1
@@ -197,7 +251,9 @@ class TestRepoConfigImpl:
             )
 
         monkeypatch.setattr(gw, "_call_gateway", _err_result)
-        result = _run(gw._repo_config_impl("https://gw/mcp", "us-east-1", {"repo": "org/repo"}))
+        result = _run(
+            gw._repo_config_impl("https://gw/mcp", "us-east-1", {"repo": "org/repo"}, "org/repo")
+        )
         assert result["is_error"] is True
         assert result["content"][0]["text"] == "tool blew up"
 
@@ -385,7 +441,9 @@ class TestRealMcpTypes:
             return real
 
         monkeypatch.setattr(gw, "_call_gateway", _real_result)
-        result = _run(gw._repo_config_impl("https://gw/mcp", "us-east-1", {"repo": "org/repo"}))
+        result = _run(
+            gw._repo_config_impl("https://gw/mcp", "us-east-1", {"repo": "org/repo"}, "org/repo")
+        )
 
         assert result["is_error"] is True
         assert json.loads(result["content"][0]["text"]) == {"onboarded": False}
@@ -486,7 +544,7 @@ class TestRealMcpTypes:
         loud = []
         monkeypatch.setattr(gw, "log_error_cw", lambda msg: loud.append(msg))
 
-        result = _run(gw._repo_config_impl("https://gw/mcp", "us-east-1", {"repo": "o/r"}))
+        result = _run(gw._repo_config_impl("https://gw/mcp", "us-east-1", {"repo": "o/r"}, "o/r"))
 
         assert result["is_error"] is True
         assert result["content"][0]["text"] == (
@@ -506,7 +564,7 @@ class TestRealMcpTypes:
         self._serve(monkeypatch, _stall)
         monkeypatch.setattr(gw, "_GATEWAY_TIMEOUT_S", 0.05)
 
-        result = _run(gw._repo_config_impl("https://gw/mcp", "us-east-1", {"repo": "o/r"}))
+        result = _run(gw._repo_config_impl("https://gw/mcp", "us-east-1", {"repo": "o/r"}, "o/r"))
 
         assert result["is_error"] is True
         assert "'initialize' timed out" in result["content"][0]["text"]
@@ -528,6 +586,13 @@ class TestThroughTheSdk:
                 True,
                 "Error: 'repo' argument is required.",
                 id="blank-repo",
+            ),
+            pytest.param(
+                {"repo": "other/repo"},
+                AssertionError("no call for another repository"),
+                True,
+                "Error: repo_config answers for the repository of this task only: 'org/repo'.",
+                id="another-repo",
             ),
             pytest.param(
                 {"repo": "org/repo"},
@@ -571,7 +636,7 @@ class TestThroughTheSdk:
         monkeypatch.setattr(gw, "_call_gateway", _call_gateway)
         monkeypatch.setenv(gw.GATEWAY_URL_ENV, "https://gw.example/mcp")
         monkeypatch.setenv("AWS_REGION", "us-east-1")
-        server = gw.build_gateway_server()
+        server = gw.build_gateway_server("org/repo")
 
         async def _call_tool():
             # The server that the SDK connects the CLI to, over mcp's own client

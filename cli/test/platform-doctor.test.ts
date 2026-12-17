@@ -114,6 +114,62 @@ describe('doctor stack outputs', () => {
   });
 });
 
+describe('doctor verdict for a repository record it cannot read', () => {
+  test('warns once per record, with the record, the reason and what retires it, and writes nothing to stderr', async () => {
+    stackOutputMock.mockImplementation(async (_region: string, _stack: string, output: string) =>
+      (output === 'RepoTableName' ? 'RepoTable-dev' : null));
+    ddbSendMock.mockResolvedValue({
+      Items: [
+        { repo: 'acme/a', status: 'active' },
+        { repo: 'acme/paused', status: 'paused', build_command: 'make release' },
+        { repo: 'acme-typo' },
+      ],
+    });
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
+    try {
+      const checks = await runPlatformDoctor({ region: 'us-east-1', stackName: 'Abca' });
+
+      const warning = { id: 'repo_record_readable', label: 'Repository record readable', status: 'warn' };
+      expect(checks.filter((c) => c.id === 'repo_record_readable')).toEqual([
+        {
+          ...warning,
+          detail: "RepoTable row for 'acme/paused' has unexpected status 'paused' (expected one of active, removed). "
+            + "Skipping it; the API treats this repository as not onboarded. 'bgagent repo offboard acme/paused' marks the record removed and removes its per-repo settings.",
+        },
+        {
+          ...warning,
+          detail: "RepoTable row for 'acme-typo' has unexpected status 'undefined' (expected one of active, removed). "
+            + 'Skipping it; the API treats this repository as not onboarded. '
+            + "Its key is not of the form owner/repo, so no bgagent command takes it: delete the item from table 'RepoTable-dev'.",
+        },
+      ]);
+      // The repository check keeps its verdict over the records that were read.
+      expect(checks.find((c) => c.id === 'active_repos')).toEqual(expect.objectContaining({
+        status: 'pass',
+        detail: '1 active repo(s) in RepoTable-dev.',
+      }));
+      expect(checks.map((c) => c.id).join(' ')).toContain('active_repos repo_record_readable repo_record_readable');
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  test('still names a record it left out when a later page of the scan fails', async () => {
+    stackOutputMock.mockImplementation(async (_region: string, _stack: string, output: string) =>
+      (output === 'RepoTableName' ? 'RepoTable-dev' : null));
+    ddbSendMock
+      .mockResolvedValueOnce({ Items: [{ repo: 'acme/paused', status: 'paused' }], LastEvaluatedKey: { repo: 'acme/paused' } })
+      .mockRejectedValueOnce(new Error('Rate exceeded'));
+
+    const checks = await runPlatformDoctor({ region: 'us-east-1', stackName: 'Abca' });
+
+    expect(checks.find((c) => c.id === 'active_repos')).toEqual(expect.objectContaining({ status: 'fail', detail: 'Rate exceeded' }));
+    expect(checks.filter((c) => c.id === 'repo_record_readable').map((c) => c.detail))
+      .toEqual([expect.stringContaining("RepoTable row for 'acme/paused'")]);
+  });
+});
+
 describe('doctor verdict for Linear signing-secret provenance', () => {
   const REG = 'LinearWorkspaceRegistry';
 
@@ -220,14 +276,13 @@ describe('doctor verdict for Linear project → workspace binding', () => {
   }
   const UNBACKED = [{ linear_project_id: 'proj-unbacked', status: 'active' }];
 
-  test('FAILS when more than one workspace is active — the exposure is live, not hypothetical', async () => {
-    // With several tenants the webhook path admits an unowned mapping with only a warning,
-    // so any of them can name it. "Harmless while one workspace is active" was printed on
-    // a three-workspace stack.
+  test('FAILS when more than one workspace is active: these projects start no new task', async () => {
+    // With several workspaces the label trigger and the agent session refuse an unowned
+    // mapping, so its projects start nothing until onboard-project is run again.
     tables(UNBACKED, [{ status: 'active' }, { status: 'active' }, { status: 'revoked' }]);
     const check = await checkLinearProjectWorkspaces('us-east-1', MAPPING, 'Reg');
     expect(check.status).toBe('fail');
-    expect(check.detail).toMatch(/2 workspaces are active, so any of them can name these projects/);
+    expect(check.detail).toMatch(/2 workspaces are active, so these projects start no new task/);
     expect(check.detail).not.toMatch(/Harmless/);
   });
 

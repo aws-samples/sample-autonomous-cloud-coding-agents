@@ -49,6 +49,7 @@ import {
 import { resolveLinearOauthToken, type ResolvedLinearToken } from './linear-oauth-resolver';
 import { fetchIssueParentId } from './linear-subissue-fetch';
 import { lookupTaskByLinearIssue, type LinearIssueTask } from './linear-task-by-issue';
+import { scanActiveLinearWorkspaces } from './linear-verify';
 import { logger } from './logger';
 import { isLookupFailure, lookupValueOr } from './lookup-result';
 import { submitNudge } from './nudge-core';
@@ -86,7 +87,7 @@ const NOT_OWNER_MESSAGE =
   + 'here once it finishes.';
 const NOT_MAPPED_MESSAGE =
   'This issue\'s Linear project isn\'t mapped to a repository. An ABCA admin can map it with '
-  + '`bgagent linear map`, then mention me again.';
+  + '`bgagent linear onboard-project`, then mention me again.';
 
 /**
  * Entry point for ``AgentSessionEvent`` deliveries (ADR-018 Phase 2). Called by
@@ -553,8 +554,10 @@ async function belongsToOrchestration(accessToken: string, issueId: string): Pro
 
 /**
  * Project → repo mapping, through the same helper as the label trigger so both
- * channels admit the same issues — including mappings written before the owning
- * workspace was recorded, which the label path still accepts.
+ * channels admit the same issues. As on the label path, a mapping written before
+ * the owning workspace was recorded is served while one workspace is active and
+ * refused when more are; that count is not cached and throws when the registry
+ * cannot be read, so the delivery is retried.
  */
 async function resolveMappedRepo(issue: AgentSessionIssue, workspaceId: string): Promise<string | null> {
   const mapping = await lookupLinearProjectMapping(ddb, PROJECT_MAPPING_TABLE, issue.projectId, workspaceId);
@@ -569,6 +572,12 @@ async function resolveMappedRepo(issue: AgentSessionIssue, workspaceId: string):
     logger.warn('Linear project mapping records no owning workspace — cannot verify the tenant', {
       linear_project_id: issue.projectId, event_workspace_id: workspaceId,
     });
+    if (await scanActiveLinearWorkspaces(WORKSPACE_REGISTRY_TABLE) > 1) {
+      logger.warn('Linear project mapping records no owning workspace and more than one workspace is active — creating no task', {
+        issue_id: issue.id, linear_project_id: issue.projectId, event_workspace_id: workspaceId,
+      });
+      return null;
+    }
   }
   return mapping.item.repo;
 }

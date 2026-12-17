@@ -33,9 +33,9 @@ import { type WorkflowRequiredInputs } from './workflows';
 /** Default maximum agent turns per task. */
 export const DEFAULT_MAX_TURNS = 100;
 /** Minimum allowed value for max_turns. */
-const MIN_MAX_TURNS = 1;
+export const MIN_MAX_TURNS = 1;
 /** Maximum allowed value for max_turns. */
-const MAX_MAX_TURNS = 500;
+export const MAX_MAX_TURNS = 500;
 /** Maximum allowed length for task_description. */
 export const MAX_TASK_DESCRIPTION_LENGTH = 10_000;
 
@@ -239,6 +239,61 @@ export function validateMaxBudgetUsd(value: unknown): number | null | undefined 
   return value;
 }
 
+/** The most characters of a stored value that a warning carries. */
+const STORED_VALUE_LOG_LENGTH = 32;
+
+/**
+ * What a row holds where a number is expected, for a warning: its type and the start of its text.
+ * A list or a map is written as JSON, with a bigint as its digits.
+ */
+function describeStored(stored: unknown): { original: string; original_type: string } {
+  const text = typeof stored === 'object' && stored !== null
+    ? JSON.stringify(stored, (_key, item: unknown) => (typeof item === 'bigint' ? String(item) : item))
+    : String(stored);
+  return {
+    original: text.slice(0, STORED_VALUE_LOG_LENGTH),
+    original_type: stored === null ? 'null' : Array.isArray(stored) ? 'array' : typeof stored,
+  };
+}
+
+/**
+ * Bound a repository's stored max_turns or max_budget_usd to the range the API enforces per task.
+ * Zero or less counts as not set. A string or a bigint is bounded as the number it spells;
+ * any other value that is not a number counts as not set.
+ * @param column - the RepoTable attribute the value was read from.
+ * @param stored - the stored value.
+ * @param log - receives a warning when the value is dropped or clamped.
+ * @returns the bounded value, or undefined when the value counts as not set.
+ */
+export function boundRepoLimit(
+  column: 'max_turns' | 'max_budget_usd',
+  stored: unknown,
+  log: { warn(message: string, meta?: Record<string, unknown>): void },
+): number | undefined {
+  if (stored === undefined) return undefined;
+  // A string counts as the number it spells, and so does the bigint that the DynamoDB client
+  // returns from 2^53 on. The clamp warning names that number: the logger cannot serialize a bigint.
+  const value = typeof stored === 'number' ? stored
+    : typeof stored === 'string' || typeof stored === 'bigint' ? Number(stored) : NaN;
+  const [candidate, min, max] = column === 'max_turns'
+    ? [Math.floor(value), MIN_MAX_TURNS, MAX_MAX_TURNS]
+    : [value, MAX_BUDGET_USD_MIN, MAX_BUDGET_USD_MAX];
+  // Not `candidate <= 0`: NaN belongs here too.
+  if (!(candidate > 0)) {
+    // The turn limit has a platform default, the budget has none.
+    const outcome = column === 'max_turns'
+      ? 'the platform default applies'
+      : 'no budget cap applies unless the task sets its own max_budget_usd';
+    log.warn(`${column} is not a positive number; ${outcome}`, describeStored(stored));
+    return undefined;
+  }
+  const clamped = Math.min(Math.max(candidate, min), max);
+  if (clamped !== value) {
+    log.warn(`${column} clamped to safe range`, { original: value, clamped, min, max });
+  }
+  return clamped;
+}
+
 /**
  * Validate a task_description length.
  * @param description - the task description to validate.
@@ -277,11 +332,11 @@ export function validatePrNumber(value: unknown): number | null | undefined {
 /** Maximum attachments per task. */
 export const MAX_ATTACHMENTS_PER_TASK = 10;
 /** Maximum decoded size for inline attachments. */
-export const MAX_INLINE_ATTACHMENT_SIZE_BYTES = 500 * 1024;
+const MAX_INLINE_ATTACHMENT_SIZE_BYTES = 500 * 1024;
 /** Maximum total decoded inline size per request (MiB). */
 const MAX_TOTAL_INLINE_SIZE_MB = 3;
 /** Maximum total decoded inline size per request. */
-export const MAX_TOTAL_INLINE_SIZE_BYTES = MAX_TOTAL_INLINE_SIZE_MB * 1024 * 1024;
+const MAX_TOTAL_INLINE_SIZE_BYTES = MAX_TOTAL_INLINE_SIZE_MB * 1024 * 1024;
 /** Maximum total attachment size per task (MiB). */
 const MAX_TOTAL_ATTACHMENT_SIZE_MB = 50;
 /** Maximum size per attachment (inline or presigned, decoded). */

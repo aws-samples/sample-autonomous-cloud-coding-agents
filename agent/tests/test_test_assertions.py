@@ -20,10 +20,9 @@ _AGENT = Path(__file__).resolve().parents[1]
 # for as long as no test of the tree rests on it: give it a probe when that matters.
 _PYTEST_CHECKS = {"raises", "warns", "fail", "deprecated_call"}
 
-# The tests whose point is that a call does not raise, by module.
-# ponytail: compared one way: an entry whose test is gone, or asserts by now, is not
-# reported. An open change (#1104) removes tests of this list, and an equality would fail
-# whichever of the two merges second. Upgrade: compare for equality once it has merged.
+# The tests whose point is that a call does not raise, by module. Held both ways: a test
+# function that checks nothing fails the test of the tree unless it is listed here, and
+# so does an entry whose test is gone or asserts by now.
 _DOES_NOT_RAISE = {
     "tests/test_jira_reactions.py": {
         "TestFailureIsSwallowed.test_http_500_does_not_raise",
@@ -42,9 +41,6 @@ _DOES_NOT_RAISE = {
         "TestValidateActor.test_valid_repo",
         "TestValidateActor.test_valid_user_namespace",
     },
-    "tests/test_policy.py": {
-        "TestConstantsSemanticValidation.test_passes_with_valid_constants",
-    },
     "tests/test_policy_three_outcome.py": {
         "TestLoadTimeValidation.test_blueprint_soft_timeout_sub_120s_emits_warn",
     },
@@ -55,9 +51,6 @@ _DOES_NOT_RAISE = {
         "test_debug_cw_write_blocking_no_log_group_is_noop",
         "TestInvocationParamContract.test_extracted_params_unpack_into_background_signature",
         "TestHookBudgetContract.test_the_shipped_contract_satisfies_its_own_invariant",
-    },
-    "tests/test_task_state.py": {
-        "TestWriteSessionInfo.test_skips_silently_when_task_already_advanced",
     },
 }
 
@@ -146,20 +139,27 @@ def test_a_test_function_is_listed_unless_it_holds_a_check(
     assert _unchecked(source) == (1, unchecked)
 
 
+# Shown red: an assert added to a recorded test (seeded locally on 704d9d10, 2026-12-16)
 def test_every_test_function_of_the_tree_holds_a_check() -> None:
     read = 0
-    unchecked: list[str] = []
+    found: set[str] = set()
     paths = sorted(_AGENT.glob("tests*/**/test_*.py"))
     assert {path.relative_to(_AGENT).parts[0] for path in paths} == {"tests", "tests_emulator"}
     for path in paths:
         module = path.relative_to(_AGENT).as_posix()
         count, names = _unchecked(path.read_text(encoding="utf-8"))
         read += count
-        recorded = _DOES_NOT_RAISE.get(module, set())
-        unchecked += [f"{module}::{name}" for name in names if name not in recorded]
+        found |= {f"{module}::{name}" for name in names}
     assert read > 1000, f"{read} test functions found under {_AGENT}: the tree was not read"
+    recorded = {f"{module}::{name}" for module, names in _DOES_NOT_RAISE.items() for name in names}
+    unchecked = sorted(found - recorded)
     assert unchecked == [], (
         f"These test functions check nothing: {unchecked}. Assert on what the call returns "
         "or changes. Only when the point of the test is that the call does not raise, add "
         "its name to _DOES_NOT_RAISE."
+    )
+    stale = sorted(recorded - found)
+    assert stale == [], (
+        f"These entries of _DOES_NOT_RAISE name no test function that checks nothing: {stale}. "
+        "The test is gone or renamed, or asserts by now: remove the entry."
     )

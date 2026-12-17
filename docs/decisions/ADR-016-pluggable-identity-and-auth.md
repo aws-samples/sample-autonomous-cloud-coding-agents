@@ -4,6 +4,7 @@
 
 **Status:** proposed
 **Date:** 2026-06-11 (revised 2026-07-21)
+**Last-updated:** 2026-12-03
 
 > **2026-07-21 revision.** The outbound design was restructured to separate **execution semantics** (deterministic REST/GraphQL from Lambda) from **credential transport** (AgentCore Identity vault), and to make **MCP a first-class control plane** (registration + Gateway execution, fail-closed, no direct fallback) rather than a per-vendor transport toggle. Introduces three credential types (`ChannelCredential`, `McpCredential`, `McpRegistration`). This **rejects** the earlier two-flag (`lifecycleViaGateway`/`gatewayOAuthOk`) "derived transport" framing and the Linear Hybrid/two-app framing. **Further (later 2026-07-21, after live validation):** Linear MCP via Gateway was proven non-functional on one OAuth app (`actor=user` reads error; `actor=app` can't consent on an installed app), so **Linear MCP is removed entirely** — Linear becomes 100% deterministic on the one `@bgagent` `ChannelCredential`, and the Gateway is kept as the general MCP control plane for *other* registered servers only. See *Linear is fully deterministic* below.
 
@@ -182,7 +183,8 @@ to the Jira/Slack/GitHub `ChannelCredential`s in P7, and none of them are discov
    `WorkloadAccessToken` header, the agent calls `get_workload_access_token_for_user_id` +
    `get_resource_oauth2_token` through boto3 against its ambient role. AgentCore Runtime and ECS then
    behave identically, which is what makes the substrate-independence claim testable rather than
-   aspirational.
+   aspirational. Since 2026-11-26 the header bridge in `server.py` and the `bedrock-agentcore`
+   package, which the Context section calls vestigial, are removed.
 
 **IAM: the resources the data plane authorizes against are not the ones you would guess.** Both were
 found only by a live `AccessDenied`, because a unit test can only assert the ARN you chose:
@@ -229,6 +231,16 @@ token cannot attribute work to the human who triggered it; per-user attribution 
 until the unresolved task-user propagation (P6) lands. And the vault does not prevent a provider from
 revoking a grant — it changes who stores and refreshes the token, not whether the vendor kills it.
 
+## Amendment (2026-11-28): the invoke names no user; a token for each task is the direction for GitHub
+
+This amendment records the state of the code and one direction. The Context section and the decision stay as written.
+
+**The orchestrator invokes AgentCore Runtime without a user id.** The Context section lists three lines of the workload-access-token path. Of the two on the orchestrator's side, `runtimeUserId` on `InvokeAgentRuntimeCommand` is removed. `bedrock-agentcore:InvokeAgentRuntimeForUser` stays on the orchestrator's role for now, for orchestrations that run on an earlier version of the function, which sends the parameter; a later change removes it. Nothing read the token that the two asked for. The third line, the header bridge in the agent, went on 2026-11-26, and where the agent needs a workload token it mints its own through boto3 (deviation 2 of the Phase-1 implementation notes). The invoke carries the runtime ARN, a session id and the payload, and the role holds `InvokeAgentRuntime`, `InvokeAgentRuntimeForUser` and `StopRuntimeSession` on the runtime. A session that the orchestrator starts from this change on gets no workload access token from AgentCore, on any compute backend. Where this ADR says that the SigV4 path carries the user id as a header (sub-decision 1 and the Cognito row of its table), the invoke carries none; where it describes the token as arriving in the `WorkloadAccessToken` header (the agent row of the consumer inventory, "Backend-agnostic" under "Why a seam, not a rewrite", "Substrate independence"), the agent's own mint is what is built. User-delegated tokens need the parameter and the action together: the change that builds them adds the parameter, and the action if it has been removed by then.
+
+**GitHub: a token for each task is the direction.** For the agent's GitHub credential the direction is a token for each task, minted for the task's repository. It belongs to phase P7 (GitHub behind a flag, retiring the shared PAT) and is not built. Until it is, the agent clones and pushes with the platform's token on the compute backends the stack deploys. A token secret that a repository's record names (`github_token_secret_arn`) holds the token of the platform's own calls to GitHub for that repository, such as the reads of hydration and the status comments, and not the agent's.
+
+**Linear: the Lambda resolver refreshes earlier.** Where the Context section says that the Lambda resolver refreshes a Linear token inside 60s of expiry, a function that may store the token refreshes it once less than 12 hours remain. A function that may not store it sends no refresh request and uses the stored token until it expires.
+
 ## Out of scope (this ADR)
 
 - **The descriptor and resolver implementation code**, and the RFC-249 Phase-0 spike script. This ADR records the decision; the code is follow-up work tracked on #249.
@@ -247,3 +259,7 @@ revoking a grant — it changes who stores and refreshes the token, not whether 
 - [SECURITY.md](../design/SECURITY.md) — current auth posture, the shared-PAT limitation this ADR resolves
 - GitHub issues — per-repo GitHub credentials, layered credential derivation, delegation chain propagation (priority labels `P0`, `P1`, etc.)
 - AgentCore Identity, Runtime, and Gateway — the [AWS Bedrock AgentCore developer guide](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/identity.html) and the [CreateOauth2CredentialProvider API reference](https://docs.aws.amazon.com/bedrock-agentcore-control/latest/APIReference/API_CreateOauth2CredentialProvider.html) are the public sources for the flows, the `credentialProviderVendor` enum, and pricing
+
+## Changelog
+
+- **2026-12-03 — Amendment: the invoke names no user; the agent's header bridge is gone.** The amendment of 2026-11-28 records that the orchestrator invokes AgentCore Runtime without `runtimeUserId`, that its role keeps `bedrock-agentcore:InvokeAgentRuntimeForUser` until a later change removes it, that a token for each task is the direction for the agent's GitHub credential, and when a Lambda function refreshes Linear's token. Deviation 2 of the Phase-1 implementation notes says that the header bridge in the agent and the `bedrock-agentcore` package were removed on 2026-11-26. The Context section and the decision stay as written: the amendment says where the code differs from their wording, and the direction it names belongs to phase P7.

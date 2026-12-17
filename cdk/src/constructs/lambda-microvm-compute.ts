@@ -284,8 +284,8 @@ export interface LambdaMicrovmComputeProps extends LambdaMicrovmImageInputs {
   readonly githubTokenSecret?: secretsmanager.ISecret;
 
   /**
-   * Platform Memory used for cross-task learning. Grants execution-role read/write
-   * access; omit for deployments without Memory.
+   * Platform Memory used for cross-task learning. Grants execution-role write
+   * access (no read); omit for deployments without Memory.
    */
   readonly agentMemory?: AgentMemory;
 
@@ -787,9 +787,9 @@ export class LambdaMicrovmCompute extends Construct {
       resources: bedrockResources,
     }));
 
-    // Memory is a standalone service shared by all compute backends.
+    // Memory is a standalone service shared by all compute backends. Write only.
     if (props.agentMemory) {
-      props.agentMemory.grantReadWrite(this.executionRole);
+      props.agentMemory.memory.grantWrite(this.executionRole);
     }
 
     // Fresh CDK clones can need the read-only availability-zone context lookup.
@@ -948,8 +948,8 @@ export class LambdaMicrovmCompute extends Construct {
           + 'bgagent-linear-oauth-*/'
           + 'bgagent-jira-oauth-* prefix grant (ABCA-488 — per-workspace channel OAuth tokens are '
           + 'created by the CLI at setup, so the name is unknown at synth; GetSecretValue only); '
-          + 'AgentCore Memory wildcards are CDK grantRead/grantWrite on the single platform Memory '
-          + 'resource; Bedrock InvokeModel is scoped to explicit foundation-model and '
+          + 'the AgentCore Memory grant is CDK grantWrite on the single platform Memory '
+          + 'resource (no wildcard resource); Bedrock InvokeModel is scoped to explicit foundation-model and '
           + 'inference-profile ARNs from the shared model list (no wildcard resource); '
           + 'ec2:DescribeAvailabilityZones requires Resource:* because EC2 describe actions have no '
           + 'resource-level scoping — read-only, no mutation and no data access, needed so a CDK '

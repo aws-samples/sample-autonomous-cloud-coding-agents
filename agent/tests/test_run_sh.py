@@ -47,8 +47,10 @@ fi
 """
 
 
-def _run_sh(tmp_path, aws=_AWS_CLI_V2, **env) -> subprocess.CompletedProcess[str]:
-    """Run ``run.sh owner/repo 42`` for a user who has a ``~/.aws`` and no keys exported."""
+def _run_sh(
+    tmp_path, aws=_AWS_CLI_V2, args=("owner/repo", "42"), **env
+) -> subprocess.CompletedProcess[str]:
+    """Run ``run.sh`` with ``args`` for a user who has a ``~/.aws`` and no keys exported."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name, script in (("docker", _DOCKER), ("aws", aws)):
@@ -58,7 +60,7 @@ def _run_sh(tmp_path, aws=_AWS_CLI_V2, **env) -> subprocess.CompletedProcess[str
     # run.sh reads the CLI's answer with `python3`: the interpreter of this test run.
     path = [str(bin_dir), str(Path(sys.executable).parent), os.environ["PATH"]]
     return subprocess.run(
-        ["bash", str(_AGENT / "run.sh"), "owner/repo", "42"],
+        ["bash", str(_AGENT / "run.sh"), *args],
         env={
             "PATH": os.pathsep.join(path),
             "HOME": str(tmp_path / "home"),
@@ -127,3 +129,12 @@ def test_aws_cli_v1_falls_through_to_the_mount_of_the_aws_directory(tmp_path):
     assert run.returncode == 0, run.stderr
 
     assert f"{tmp_path}/home/.aws:/home/agent/.aws:ro" in _docker(tmp_path, "run")
+
+
+def test_server_mode_publishes_port_8080_on_the_loopback_interface_only(tmp_path):
+    run = _run_sh(tmp_path, args=("--server", "owner/repo"))
+    assert run.returncode == 0, run.stderr
+
+    container = _docker(tmp_path, "run")
+    published = [container[i + 1] for i, arg in enumerate(container) if arg == "-p"]
+    assert published == ["127.0.0.1:8080:8080"]

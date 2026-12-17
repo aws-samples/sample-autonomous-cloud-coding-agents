@@ -59,82 +59,6 @@ class TestGetTask:
         assert "ProvisionedThroughputExceededException" in str(exc_info.value)
 
 
-class TestWriteSessionInfo:
-    """Rev-5 OBS-4: interactive path writes session_id + agent_runtime_arn."""
-
-    def test_writes_session_id_and_arn(self, monkeypatch):
-        calls: list[dict] = []
-
-        class _FakeTable:
-            def update_item(self, **kwargs):
-                calls.append(kwargs)
-
-        monkeypatch.setattr(task_state, "_get_table", lambda: _FakeTable())
-
-        task_state.write_session_info(
-            "t-interactive",
-            "sess-abc123",
-            "arn:aws:bedrock-agentcore:us-east-1:123:runtime/jwt-xyz",
-        )
-
-        assert len(calls) == 1
-        call = calls[0]
-        assert call["Key"] == {"task_id": "t-interactive"}
-        assert "session_id = :sid" in call["UpdateExpression"]
-        assert "agent_runtime_arn = :arn" in call["UpdateExpression"]
-        assert "compute_type = :ct" in call["UpdateExpression"]
-        assert "compute_metadata = :cm" in call["UpdateExpression"]
-        values = call["ExpressionAttributeValues"]
-        assert values[":sid"] == "sess-abc123"
-        assert values[":arn"] == "arn:aws:bedrock-agentcore:us-east-1:123:runtime/jwt-xyz"
-        assert values[":ct"] == "agentcore"
-        assert values[":cm"] == {
-            "runtimeArn": "arn:aws:bedrock-agentcore:us-east-1:123:runtime/jwt-xyz"
-        }
-
-    def test_noop_when_both_empty(self, monkeypatch):
-        calls: list[dict] = []
-
-        class _FakeTable:
-            def update_item(self, **kwargs):
-                calls.append(kwargs)
-
-        monkeypatch.setattr(task_state, "_get_table", lambda: _FakeTable())
-
-        task_state.write_session_info("t-empty", "", "")
-        assert calls == []
-
-    def test_skips_silently_when_task_already_advanced(self, monkeypatch):
-        from botocore.exceptions import ClientError
-
-        class _FakeTable:
-            def update_item(self, **kwargs):
-                raise ClientError(
-                    {"Error": {"Code": "ConditionalCheckFailedException"}},
-                    "UpdateItem",
-                )
-
-        monkeypatch.setattr(task_state, "_get_table", lambda: _FakeTable())
-
-        # Must NOT raise — the conditional failure is expected when the
-        # task has already transitioned past SUBMITTED/HYDRATING.
-        task_state.write_session_info("t-raced", "sess-x", "arn:x")
-
-    def test_writes_only_session_when_arn_missing(self, monkeypatch):
-        calls: list[dict] = []
-
-        class _FakeTable:
-            def update_item(self, **kwargs):
-                calls.append(kwargs)
-
-        monkeypatch.setattr(task_state, "_get_table", lambda: _FakeTable())
-
-        task_state.write_session_info("t-partial", "sess-only", "")
-        assert len(calls) == 1
-        assert "session_id = :sid" in calls[0]["UpdateExpression"]
-        assert "agent_runtime_arn" not in calls[0]["UpdateExpression"]
-
-
 class TestWriteRunningMaintainsStatusCreatedAt:
     """Regression guard: ``write_running`` must rewrite ``status_created_at``
     so the ``UserStatusIndex`` GSI sort key reflects the current status.
@@ -614,6 +538,55 @@ class TestWriteTerminalIterationOutcome:
         assert values[":cc"] is False
         assert values[":ans"] == "It is in src/login.py"
         assert values[":hsha"] == "a" * 40
+
+
+class TestWriteTerminalScreensErrorAndAnswer:
+    """The error text and the answer are stored as tool output is shown and log
+    lines are written: with a marker in place of what the output scanner takes
+    for a credential, and of a token the agent itself holds."""
+
+    # Made-up values. The first has no form a pattern knows: a token of the issue
+    # tracker, which the agent knows by its value. The others have the form of a
+    # GitHub token and of an AWS access key id (AWS's published example).
+    HELD = "made-up-value-0123456789"
+    GITHUB = "gh" + "p_" + "Zz9" * 12
+    AWS_KEY_ID = "AKIA" + "IOSFODNN7EXAMPLE"
+
+    @staticmethod
+    def _stored(monkeypatch, result: dict) -> dict:
+        calls: list[dict] = []
+
+        class _FakeTable:
+            def update_item(self, **kwargs):
+                calls.append(kwargs)
+
+        monkeypatch.setattr(task_state, "_get_table", lambda: _FakeTable())
+        task_state.write_terminal("t-screened", "FAILED", result)
+        return calls[0]["ExpressionAttributeValues"]
+
+    def test_markers_stand_in_place_of_credentials(self, monkeypatch):
+        monkeypatch.setenv("LINEAR_API_TOKEN", self.HELD)
+        text = f"{self.GITHUB} refused, {self.AWS_KEY_ID} expired, tracker: {self.HELD}"
+        values = self._stored(monkeypatch, {"error": text, "answer_text": text})
+        screened = "[REDACTED-GITHUB_TOKEN] refused, [REDACTED-AWS_KEY] expired, tracker: ***"
+        assert values[":err"] == screened
+        assert values[":ans"] == screened
+
+    @pytest.mark.parametrize(
+        ("field", "stored", "limit"),
+        [("error", ":err", 1000), ("answer_text", ":ans", 2000)],
+    )
+    def test_text_is_screened_before_it_is_cut(self, monkeypatch, field, stored, limit):
+        # Both screens know a value whole or not at all. Here the value begins
+        # nine characters before the place of the cut.
+        monkeypatch.setenv("LINEAR_API_TOKEN", self.HELD)
+        head = "." * (limit - 10)
+        values = self._stored(monkeypatch, {field: f"{head} {self.HELD} " + "." * limit})
+        assert values[stored] == f"{head} *** ....."
+
+    def test_error_without_a_credential_is_stored_as_it_is(self, monkeypatch):
+        error = "missing built-in hard-deny policies: /app/policies/hard_deny.cedar"
+        assert self._stored(monkeypatch, {"error": error})[":err"] == error
 
 
 class TestWriteTraceUriConditional:

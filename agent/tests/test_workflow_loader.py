@@ -129,6 +129,20 @@ class TestParseWorkflow:
         with pytest.raises(WorkflowValidationError, match="allowed_tools"):
             parse_workflow(body)
 
+    def test_empty_tool_list_rejected(self):
+        # A session has the built-in tools its list names and no other, so a
+        # list names at least one.
+        body = _valid_new_task()
+        body["agent_config"]["allowed_tools"] = []
+        with pytest.raises(WorkflowValidationError, match="agent_config/allowed_tools: "):
+            parse_workflow(body)
+
+    def test_tool_list_is_required(self):
+        body = _valid_new_task()
+        del body["agent_config"]["allowed_tools"]
+        with pytest.raises(WorkflowValidationError, match="agent_config: 'allowed_tools' is a"):
+            parse_workflow(body)
+
     def test_requires_repo_false_forbids_clone_repo_via_schema(self):
         body = _valid_new_task()
         body["requires_repo"] = False
@@ -347,6 +361,11 @@ class TestLoadWorkflow:
         assert workflow.convergence is not None
         assert workflow.convergence.mode == mode
         assert workflow.convergence.terminal_outcomes == [outcome]
+
+    def test_same_id_returns_the_same_object(self):
+        # The pipeline loads the workflow again after the agent ran, without a
+        # fallback: that load must not be able to fail once the first passed.
+        assert load_workflow("coding/new-task-v1") is load_workflow("coding/new-task-v1")
 
     def test_missing_id_raises(self):
         with pytest.raises(WorkflowValidationError, match="not found"):

@@ -211,6 +211,7 @@ describe('classifyError', () => {
       expect(result.retryable).toBe(false);
       expect(result.errorClass).toBe(ErrorClass.SERVICE);
       expect(result.remedy).toContain('bgagent github set-token');
+      expect(result.remedy).toContain("without --repo when the error detail names the platform's token");
       expect(retryGuidance(result)).not.toMatch(/temporary infrastructure/i);
       // Only the 401: a 5xx in the same message is still GitHub being down.
       expect(isTransientError(classifyError(
@@ -1157,6 +1158,17 @@ describe('classifyError', () => {
       expect(result!.category).toBe(ErrorCategory.BLOCKED);
       expect(result!.title).toBe('Blocked: policy engine fail-closed');
       expect(result!.retryable).toBe(false);
+    });
+
+    test('policy_fail_closed says that the engine could not evaluate the call, and where to look', () => {
+      // Compared whole, on purpose: an operator reads both texts in `bgagent status` and in the console.
+      const result = classifyError('BLOCKED[policy_fail_closed]: fail-closed: RuntimeError')!;
+      expect(result.description).toBe(
+        'The Cedar policy engine could not evaluate a tool call, so the call was denied fail-closed. This is a misconfiguration signal, not an intentional hard-deny.',
+      );
+      expect(result.remedy).toBe(
+        'Look for the Cedar evaluation error in the agent\'s log and check the repository\'s Cedar rules and pinned policy modules, then resubmit.',
+      );
     });
 
     test('handles a blocker reason without a resource suffix', () => {

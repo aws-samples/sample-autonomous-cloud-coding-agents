@@ -294,15 +294,6 @@ export interface TaskRecord {
   readonly compute_metadata?: Record<string, string>;
   readonly ttl?: number;
   /**
-   * Optional per-task override for the FanOutConsumer's channel filters
-   * (design §6.5). When present, the router uses these settings instead
-   * of the per-channel defaults. Chunk I introduced the type and the
-   * resolution path; Chunk K adds a submit-time API parameter and the
-   * DDB read that populates this field — until then it is always
-   * ``undefined`` at runtime and every task inherits the defaults.
-   */
-  readonly notifications?: TaskNotificationsConfig;
-  /**
    * ID of the single GitHub issue comment the fan-out plane maintains
    * for this task (design §6.4 — edit-in-place). Written by the
    * GitHub dispatcher on the first delivery; read on subsequent
@@ -461,31 +452,6 @@ export interface TaskRecord {
   readonly pr_first_review_at?: string;
   /** Reviews by such people that requested changes, counted when the final state was recorded. */
   readonly pr_changes_requested?: number;
-}
-
-/** Per-channel override for one notification channel. See
- *  ``handlers/fanout-task-events.ts::resolveChannelFilter`` for the
- *  resolution semantics — explicit ``events`` REPLACE the channel
- *  default; a ``"default"`` token inside ``events`` expands to the
- *  default set. */
-export interface ChannelConfig {
-  /** If false, the channel is opted-out and no events dispatch. */
-  readonly enabled?: boolean;
-  /** Override the subscribed event types. ``["default"]`` resolves to
-   *  the channel default; an explicit list replaces defaults entirely. */
-  readonly events?: readonly string[];
-}
-
-/** Per-task notification overrides (design §6.5). Single source of truth;
- *  imported by both ``TaskRecord`` (producer side) and
- *  ``fanout-task-events.ts`` (consumer side) so a Chunk K schema change
- *  lands in one place and both sides pick it up at compile time. */
-export interface TaskNotificationsConfig {
-  readonly slack?: ChannelConfig;
-  readonly email?: ChannelConfig;
-  readonly github?: ChannelConfig;
-  readonly linear?: ChannelConfig;
-  readonly jira?: ChannelConfig;
 }
 
 /**
@@ -1424,10 +1390,12 @@ export function toTaskSummary(record: TaskRecord): TaskSummary {
  * - `tool_group_session` — allow any tool in the matching tool group
  *                          (currently `file_write` → Write/Edit).
  * - `bash_pattern:...`   — allow Bash commands matching the pattern (fnmatch).
- * - `write_path:...`     — allow Write/Edit against paths matching the pattern.
- * - `rule:<rule_id>`     — allow soft-deny hits whose rule_id matches.
- * - `all_session`        — allow anything for the rest of the session. Gated
- *                          by blueprint `maxPreApprovalScope` (§7.5).
+ * - `write_path:...`     — allow Write, Edit and NotebookEdit against paths
+ *                          matching the pattern.
+ * - `rule:<rule_id>`     — approve the soft rule with that id; a call passes
+ *                          when every soft rule it matches is approved.
+ * - `all_session`        — allow every later gate of the task. There is no
+ *                          per-repository cap on scopes.
  *
  * Keep in sync with ``cli/src/types.ts``.
  */
@@ -1458,8 +1426,7 @@ export type ApprovalStatus =
  * Cedar HITL severity, surfaced in the CLI approval prompt and used
  * for severity-gated channel routing (§11.2: high-severity rules
  * skip Slack-button auto-approval). Shared alias so the same literal
- * union is not redefined inline in `PendingApprovalSummary`,
- * `PolicyRuleSummary`, etc.
+ * union is not redefined inline in `PendingApprovalSummary`.
  */
 export type Severity = 'low' | 'medium' | 'high';
 
@@ -1480,7 +1447,8 @@ export interface PendingApprovalSummary {
   readonly timeout_s: number;
   /** Derived: `created_at + timeout_s` in ISO 8601 UTC. */
   readonly expires_at: string;
-  /** Cedar rule ids that matched this request (design §10.1). Surfaced
+  /** Ids of the soft rules that gate this request (design §10.1): the
+   *  rules the call matched that no `rule:` scope had approved. Surfaced
    *  so `bgagent pending` can show _why_ a gate fired without the user
    *  spelunking TaskEventsTable. Empty array on pre-Cedar-HITL rows. */
   readonly matching_rule_ids: readonly string[];
@@ -1543,21 +1511,6 @@ export interface DenyResponse {
  */
 export const DENY_REASON_MAX_LENGTH = 2000;
 
-/**
- * Rule metadata returned by `GET /v1/repos/{repo}/policies` (§7.6).
- * `approval_timeout_s` and `severity` are absent for hard-deny rules.
- */
-export interface PolicyRuleSummary {
-  readonly rule_id: string;
-  readonly category?: string;
-  readonly severity?: Severity;
-  readonly approval_timeout_s?: number;
-  readonly summary: string;
-}
-
-/**
- * `GET /v1/repos/{repo_id}/policies` response body.
- */
 /** One open issue in GET /v1/repos/{repo_id}/issues. Titles and metadata only, no body. */
 export interface RepoIssueSummary {
   readonly number: number;
@@ -1571,14 +1524,6 @@ export interface RepoIssueSummary {
 export interface ListRepoIssuesResponse {
   readonly repo: string;
   readonly issues: readonly RepoIssueSummary[];
-}
-
-export interface GetPoliciesResponse {
-  readonly repo_id: string;
-  readonly policies: {
-    readonly hard: readonly PolicyRuleSummary[];
-    readonly soft: readonly PolicyRuleSummary[];
-  };
 }
 
 /**
@@ -1631,9 +1576,9 @@ export const MICROVM_SLEEP_AFTER_S_DEFAULT = sharedConstants.microvm_sleep_after
  *
  * Sourced from ``contracts/constants.json`` (S9 — see
  * ``contracts/constants.md``). The same JSON is read by
- * ``agent/src/policy.py`` at import; the drift check
- * (``scripts/check-types-sync.ts``) verifies no other site declares
- * these constants as literals.
+ * ``agent/src/policy.py`` at import; the CLI mirrors the two bounds as
+ * literals, and the drift check (``scripts/check-types-sync.ts``)
+ * compares them with these.
  */
 export const APPROVAL_GATE_CAP_MIN = sharedConstants.approval_gate_cap.min;
 export const APPROVAL_GATE_CAP_MAX = sharedConstants.approval_gate_cap.max;

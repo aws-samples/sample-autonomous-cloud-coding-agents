@@ -560,6 +560,36 @@ def test_validate_required_params_repoless_workflow_does_not_require_repo():
     assert missing == ["repo_url"]
 
 
+def test_validate_required_params_gives_no_verdict_on_an_unloadable_workflow():
+    """An id without a workflow file: ``build_config`` fails that task in the pipeline thread."""
+    missing = server._validate_required_params(
+        {"resolved_workflow": {"id": "knowledge/mystery-v1", "version": "1.0.0"}}
+    )
+    assert missing == []
+
+
+def test_validate_required_params_reads_pr_number_from_the_workflow_not_from_its_id(monkeypatch):
+    """An id outside the shipped ones, whose workflow names ``pr_number`` under ``all_of``."""
+    from workflow import load_workflow
+    from workflow.models import RequiredInputs
+
+    synthetic = load_workflow("coding/new-task-v1").model_copy(
+        update={
+            "id": "synthetic/on-a-pr-v1",
+            "required_inputs": RequiredInputs(all_of=["task_description", "pr_number"]),
+        }
+    )
+    monkeypatch.setattr("workflow.load_workflow", lambda workflow_id: synthetic)
+    missing = server._validate_required_params(
+        {
+            "resolved_workflow": {"id": "synthetic/on-a-pr-v1", "version": "1.0.0"},
+            "repo_url": "o/r",
+            "task_description": "x",
+        }
+    )
+    assert missing == ["pr_number"]
+
+
 def test_drain_threads_joins_active_threads():
     """_drain_threads joins live background threads on shutdown."""
     stop = threading.Event()
@@ -710,8 +740,16 @@ def test_warn_cw_write_blocking_reports_a_boto_error_on_stdout(monkeypatch, capf
     assert "malformed payload" not in out
 
 
-def test_warn_cw_write_blocking_uses_server_warn_stream(monkeypatch):
-    """Warn writes land in ``server_warn/<task_id>``, not the debug stream.
+# Shown red: debug lines written to server_warn/ (seeded locally on 704d9d10, 2026-12-16)
+@pytest.mark.parametrize(
+    ("write", "stream"),
+    [
+        pytest.param(server._warn_cw_write_blocking, "server_warn/t-abc", id="warn"),
+        pytest.param(server._debug_cw_write_blocking, "server_debug/t-abc", id="debug"),
+    ],
+)
+def test_cw_write_blocking_uses_the_stream_of_its_level(monkeypatch, write, stream):
+    """Warn writes land in ``server_warn/<task_id>``, debug writes in ``server_debug/<task_id>``.
 
     A separate stream lets operators alarm on warn traffic independently
     of the (much noisier) ``server_debug`` breadcrumbs.
@@ -736,13 +774,9 @@ def test_warn_cw_write_blocking_uses_server_warn_stream(monkeypatch):
 
     monkeypatch.setitem(__import__("sys").modules, "boto3", _FakeBoto3)
 
-    server._warn_cw_write_blocking(
-        log_group="/some/log-group",
-        task_id="t-abc",
-        stamped="[server/warn] hi",
-    )
+    write(log_group="/some/log-group", task_id="t-abc", stamped="hi")
 
-    assert captured_streams == ["server_warn/t-abc", "server_warn/t-abc"]
+    assert captured_streams == [stream, stream]
 
 
 # ---------------------------------------------------------------------------
@@ -1740,15 +1774,12 @@ class TestMicrovmRunHookRejections:
 class TestMicrovmRunHookHeaderPosture:
     """No AgentCore Runtime sits in front of this call.
 
-    So there is no session-id header and no workload access token — the same
-    env-var identity posture the ECS backend already has (ADR-021 sub-decision 3,
-    identity delta). Asserted so a future reader does not mistake the empty
-    values for a bug.
+    So there is no session-id header — the same env-var identity posture the ECS
+    backend already has (ADR-021 sub-decision 3, identity delta). Asserted so a
+    future reader does not mistake the empty value for a bug.
     """
 
-    def test_session_id_and_workload_token_resolve_empty(
-        self, client, monkeypatch, baked_platform_env
-    ):
+    def test_session_id_resolves_empty(self, client, monkeypatch, baked_platform_env):
         # `baked_platform_env`: this envelope carries no `platform_config`, which
         # since review N2 requires the effective env to supply the required values
         # (a legacy image that bakes its own). This class is about the
@@ -1770,14 +1801,11 @@ class TestMicrovmRunHookHeaderPosture:
             ),
         )
         assert started.wait(timeout=5.0)
-        # run_task never receives the token/session (they are consumed by
-        # _run_task_background), so assert via the extractor instead.
         fake_request: Any = _FakeRequest()
         params = server._extract_invocation_params(
             {"task_id": "t-hdr", "repo_url": "o/r", "prompt": "x"}, fake_request
         )
         assert params["session_id"] == ""
-        assert params["workload_access_token"] == ""
 
 
 class TestInvocationParamContract:

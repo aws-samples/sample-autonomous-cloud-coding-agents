@@ -205,11 +205,13 @@ class TestApplyPostHookGates:
             lint_before=True,
         )
 
-    def test_workflow_none_falls_back_to_legacy(self):
-        # Post-hook reload failed: build keeps legacy regression-only gating,
-        # lint never gates — a corrupt file cannot strand the agent's work.
+    # Shown red: undeclared verify_build not gating (seeded locally on 5d81b278, 2026-12-16)
+    def test_undeclared_verify_build_keeps_regression_only_gating(self):
+        # Neither verify step declared: build keeps legacy regression-only gating,
+        # lint never gates.
+        wf = _workflow([*_BASE_STEPS, {"kind": "ensure_pr", "strategy": "create"}])
         assert not _apply_post_hook_gates(
-            None,
+            wf,
             read_only=False,
             build_passed=False,
             lint_passed=True,
@@ -217,7 +219,7 @@ class TestApplyPostHookGates:
             lint_before=True,
         )
         assert _apply_post_hook_gates(
-            None,
+            wf,
             read_only=False,
             build_passed=False,
             lint_passed=False,

@@ -38,6 +38,7 @@ from microvm_lifecycle import ApprovalRecord, get_context
 from nudge_reader import _xml_escape
 from output_scanner import _PATTERNS, _SCAN_LIMIT_FINDING, _SCAN_LIMIT_MARKER, scan_tool_output
 from policy import (
+    _FILE_PATH_ARG,
     APPROVAL_RATE_LIMIT,
     FLOOR_TIMEOUT_S,
     Outcome,
@@ -46,8 +47,9 @@ from policy import (
 )
 from progress_writer import _generate_ulid
 from shared_constants import SHARED_CONSTANTS
-from shell import log, log_error_cw, redact_secrets
+from shell import log, log_error_cw
 from stuck_guard import StuckGuard
+from task_state import _screened
 
 if TYPE_CHECKING:
     from policy import PolicyEngine
@@ -126,12 +128,19 @@ def _truncate(text: str | None, max_len: int) -> str:
 
 
 def _tool_input_preview(tool_input: dict) -> str:
-    """Return an ANSI-stripped, truncated preview of ``tool_input`` for DDB.
+    """Return a screened, ANSI-stripped, truncated preview of ``tool_input`` for DDB.
 
     Uses ``json.dumps`` so the input renders as stable JSON rather than
     Python repr (avoids leaking ``OrderedDict(...)`` wrappers etc.).
+
+    Screened before the cut, in two steps: each string by itself, then the
+    serialised text, for what only a key and its value show together. The
+    serialised text is one line, and of a text over its limit the scanner
+    returns whole lines only: where the serialised text is over that limit,
+    the preview is the scanner's limit marker alone.
     """
-    return _truncate(_strip_ansi(json.dumps(tool_input, default=str)), TOOL_INPUT_PREVIEW_MAX)
+    text = json.dumps(_map_strings(tool_input, _screened), default=str)
+    return _truncate(_strip_ansi(scan_tool_output(text).redacted_content), TOOL_INPUT_PREVIEW_MAX)
 
 
 # ---------------------------------------------------------------------------
@@ -222,16 +231,6 @@ def reset_blocker_reason() -> None:
 # is the most relevant to the cap). Distinct from the blocker latch: this is a
 # SOFT diagnostic (advisory), not a canonical BLOCKED[…] terminal reason.
 _LAST_STUCK_SUMMARY: str | None = None
-
-
-def _screened(text: str) -> str:
-    """Return *text* as it may be quoted outside the tool call it belongs to.
-
-    What the scanner of tool output hides is replaced, and what the redaction
-    of the log lines hides. Both know most credentials only whole: screen a
-    text before cutting it.
-    """
-    return redact_secrets(scan_tool_output(text).redacted_content)
 
 
 def last_stuck_summary() -> str | None:
@@ -489,7 +488,7 @@ _MARKER_FILE_LIMIT = 5_000_000
 
 
 def _introduced_marker(tool_name: Any, tool_input: dict, cwd: Any) -> str | None:
-    """Return a redaction marker that a Write or an Edit would add to a file.
+    """Return a redaction marker that a Write, an Edit or a NotebookEdit would add to a file.
 
     The model is shown a marker where a file holds a value that the screening
     hides. Written back, the marker would take the place of that value. A marker
@@ -501,6 +500,8 @@ def _introduced_marker(tool_name: Any, tool_input: dict, cwd: Any) -> str | None
         new = tool_input.get("content")
     elif tool_name == "Edit":
         new = tool_input.get("new_string")
+    elif tool_name == "NotebookEdit":
+        new = tool_input.get("new_source")
     else:
         return None
     if not isinstance(new, str):
@@ -509,9 +510,9 @@ def _introduced_marker(tool_name: Any, tool_input: dict, cwd: Any) -> str | None
     if not markers:
         return None
     old = tool_input.get("old_string")
-    if tool_name == "Write":
+    if tool_name in ("Write", "NotebookEdit"):
         old = ""
-        path = os.path.join(str(cwd or ""), str(tool_input.get("file_path") or ""))
+        path = os.path.join(str(cwd or ""), str(tool_input.get(_FILE_PATH_ARG[tool_name]) or ""))
         # A regular file only: a pipe or a device would not return.
         if os.path.isfile(path):
             try:
@@ -523,28 +524,36 @@ def _introduced_marker(tool_name: Any, tool_input: dict, cwd: Any) -> str | None
         old = ""
     # Counted per marker text, not aligned line by line: a call that drops one
     # marker the file holds and adds one for a hidden value passes. Comparing
-    # with the screened text of the file, line by line, would close that.
+    # with the screened text of the file, line by line, would close that. A
+    # NotebookEdit gives the text of one cell and is counted against the whole
+    # notebook file: a cell written with a marker that the file holds
+    # elsewhere, in another cell or in an output, passes as well.
     return next((m for m in markers if new.count(m) > old.count(m)), None)
 
 
 def _redaction_marker_denial(
     tool_name: Any, tool_input: dict, cwd: Any, trajectory: _TrajectoryWriter | None
 ) -> dict | None:
-    """Return the DENY for a Write or an Edit that would add a redaction marker to a file."""
+    """Return the DENY for a Write, Edit or NotebookEdit that would add a redaction marker."""
     marker = _introduced_marker(tool_name, tool_input, cwd)
     if marker is None:
         return None
-    path = _truncate(str(tool_input.get("file_path") or ""), 160)
+    path = _truncate(str(tool_input.get(_FILE_PATH_ARG[tool_name]) or ""), 160)
     log("POLICY", f"DENIED {tool_name} of {path}: it would write the redaction marker {marker}")
     if trajectory:
         trajectory.write_policy_decision(tool_name, False, "redaction_marker_blocked", 0)
+    # A NotebookEdit writes a cell as a whole: it cannot leave one line of it alone.
+    advice = (
+        "Leave the cell that holds that value as it is and make the change in another cell."
+        if tool_name == "NotebookEdit"
+        else "Leave that line as it is and change the file around it, with an Edit "
+        "whose old_string and new_string do not include the line."
+    )
     return _deny_response(
         f"This {tool_name} would write the redaction marker '{marker}' into the file. "
         "The marker is not content of the file: in the output you were shown it "
         "stands for a value that is hidden from you, and the real value is still "
-        "in the file on disk. Do not write the marker and do not guess the value. "
-        "Leave that line as it is and change the file around it, with an Edit "
-        "whose old_string and new_string do not include the line."
+        f"in the file on disk. Do not write the marker and do not guess the value. {advice}"
     )
 
 
@@ -630,10 +639,10 @@ async def pre_tool_use_hook(
                 trajectory.write_policy_decision("Bash", False, "self_reclone_blocked", 0)
             return _deny_response(reason)
 
-    # A redaction marker that a Write or an Edit would add to a file takes the
-    # place of the value that the screening hid from the model, in the repository
-    # and in the pull request. Refused before the policy is asked, like the
-    # re-clone above, and under bypassPermissions as well.
+    # A redaction marker that a Write, an Edit or a NotebookEdit would add to a
+    # file takes the place of the value that the screening hid from the model, in
+    # the repository and in the pull request. Refused before the policy is asked,
+    # like the re-clone above, and under bypassPermissions as well.
     denial = _redaction_marker_denial(tool_name, tool_input, hook_input.get("cwd"), trajectory)
     if denial:
         return denial
@@ -665,7 +674,7 @@ async def pre_tool_use_hook(
                 "write_policy_decision_cached",
                 **decision.cache_hit_metadata,
             )
-        # A fail-closed deny means the Cedar engine errored or was unavailable —
+        # A fail-closed deny means the Cedar engine could not evaluate the call —
         # an ENVIRONMENTAL fault (misconfiguration), NOT an intentional hard-deny.
         # Emit a ``policy_fail_closed`` blocker event so it renders distinctly and
         # carries a remediation hint. We branch on the structured
@@ -681,10 +690,10 @@ async def pre_tool_use_hook(
                 kind="policy_fail_closed",
                 detail=decision.reason,
                 remediation_hint=(
-                    "The Cedar policy engine errored or was unavailable "
-                    "(fail-closed). Check the agent policy-engine logs and the "
-                    "policy bundle; this is a misconfiguration, not an "
-                    "intentional deny."
+                    "The Cedar policy engine could not evaluate the tool call "
+                    "(fail-closed). Look for the Cedar evaluation error in the "
+                    "agent's log and check the repository's Cedar rules and "
+                    "pinned policy modules."
                 ),
                 retryable=False,
             )

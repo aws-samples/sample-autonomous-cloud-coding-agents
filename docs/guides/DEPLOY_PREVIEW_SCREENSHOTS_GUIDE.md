@@ -1,8 +1,8 @@
 # Deploy preview screenshots setup guide
 
-Wire your repo into ABCA so that every preview deploy gets screenshotted and posted as a comment on the open GitHub PR. For Jira-origin tasks, the originating issue receives screenshot and live-preview links. Linked Linear issues also receive preview feedback when configured.
+Wire your repo into ABCA so that every preview deploy gets screenshotted and posted as a comment on the open GitHub PR. For Jira-origin tasks, the originating issue receives screenshot and live-preview links. For a pull request that a Linear task opened, that task's issue receives the preview as well.
 
-> The pipeline only needs GitHub. Linear posting is opt-in: present iff `LinearWorkspaceRegistryTable` has at least one active row (configured via [Linear setup guide](./LINEAR_SETUP_GUIDE.md)). Without Linear, the GitHub-side screenshot still works; the Linear-side just no-ops silently.
+> The pipeline only needs GitHub. Linear posting is opt-in: it needs the Linear integration ([Linear setup guide](./LINEAR_SETUP_GUIDE.md)) and covers the pull requests that Linear tasks opened. Without Linear, the GitHub-side screenshot still works; the Linear-side just no-ops silently.
 
 ## Supported preview events
 
@@ -34,7 +34,7 @@ When you (or the agent) push to a branch that triggers a preview deploy, your pr
 1. Captures a full-page screenshot of the preview URL via AgentCore Browser
 2. Uploads the PNG to a private S3 bucket served via CloudFront
 3. Posts a markdown image comment on the open GitHub PR
-4. Posts explicit screenshot/live-preview links to the originating Jira issue, or delivers the preview to Linear when configured. Iterations preserve the preview in their existing status comment.
+4. Posts explicit screenshot/live-preview links to the originating Jira issue, or delivers the preview to the Linear issue of the task that opened the pull request. Iterations preserve the preview in their existing status comment.
 
 End-to-end latency: typically 10–15 seconds after your provider reports the deploy.
 
@@ -57,7 +57,7 @@ agent push → provider preview build → deployment_status / Amplify check_run
                                               ↓
                               CloudFront-served public URL
                                               ↓
-                          GitHub PR comment (+ Jira/Linear feedback if linked)
+                          GitHub PR comment (+ the Jira or Linear issue of the PR's task)
 ```
 
 Architecture notes:
@@ -258,12 +258,10 @@ The message body is the original async-invoke event; the `RequestContext`/error 
 
 ### Screenshot lands on GitHub PR but not on Linear
 
-The GitHub-side post is the primary path; Linear is opt-in and best-effort. Skipping the Linear post is normal if you don't have Linear configured. If you do: a pull request opened by a Linear task needs no identifier, because its issue comes from the task record. For a pull request that was not opened by a Linear task, the branch name, the title and the body are searched for a Linear-style identifier (e.g. `ABCA-42`), in that order; a later one is used only when no workspace has the earlier one. If none of them names the issue, nothing is posted. Look for the processor log line `Linear identifier did not resolve to an issue`, whose field `identifiers` lists the ones that were tried — usually means:
+The GitHub-side post is the primary path; Linear is opt-in and best-effort. The preview is posted on the Linear issue of the task that opened the pull request: the task that the pull request's branch (`bgagent/<id>/...`) names, when that task came from Linear. A pull request that no Linear task opened gets nothing on Linear: its branch name, title and body are not searched for a Linear identifier. Not every preview is a Linear comment of its own: a pull request gets at most one, for its first preview; a later one is appended to ABCA's reply to the `@bgagent` comment that asked for the change; and the preview of an epic's combined pull request is shown on Linear only in the rollup comment on the epic. For a Linear task's pull request that got no comment on Linear, look in the processor log for:
 
-- No workspace has an issue under any of the identifiers that were found. Any word followed by a number in the branch name reads as one (`feature/upgrade-node-22` gives `NODE-22`), so check that the title or the body names the issue.
-- The identifier's workspace isn't OAuth-installed. Run `bgagent linear list-projects` to confirm the issue's project is in the registry.
-- The identifier exists in two workspaces (warning `Linear issue lookup: identifier exists in more than one workspace`). Nothing says which of the two is meant, so nothing is posted.
-- A workspace could not be asked (its token did not resolve, or warnings `Linear issue lookup: graphql ...`). The search ends there: an identifier further down is not taken in place of one that could not be checked.
+- `Failed to persist screenshot_url` — the task that the branch names could not be read or updated, so the preview went to no tracker. The field `error` says why; the paragraph below covers a task of another repository.
+- `Failed to post screenshot Linear comment` — the task was found and the post to Linear failed: the workspace's token did not resolve, or Linear refused the request. See [Agent doesn't post comments to Linear](./LINEAR_SETUP_GUIDE.md#agent-doesnt-post-comments-to-linear).
 
 A pull request whose branch has the form `bgagent/<id>/...` but names a task of another repository gets the screenshot comment on GitHub only. The processor logs `Failed to persist screenshot_url` with the error `The branch names no task of this repository`. A task counts as one of another repository when its blueprint is registered under another name than the one GitHub reports (letter case aside), for example the old name of a repository that was renamed: register the blueprint under the current name.
 

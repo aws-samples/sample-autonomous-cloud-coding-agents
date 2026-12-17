@@ -16,6 +16,7 @@
     ]
   },
   "context": {
-    "bedrockGeoRegion": "global"
+    "bedrockGeoRegion": "global",
+    "dnsFirewallEnforce": false
   }
 }

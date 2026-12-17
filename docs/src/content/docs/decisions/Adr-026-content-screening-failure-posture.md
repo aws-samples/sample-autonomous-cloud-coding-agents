@@ -4,6 +4,7 @@ title: "ADR-026: Content-screening failure posture for webhook enrichment"
 
 **Status:** accepted
 **Date:** 2026-11-20
+**Last-updated:** 2026-12-16
 **Issue:** [#793](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/793)
 
 Accepted under the [ADR lifecycle](/sample-autonomous-cloud-coding-agents/decisions/readme#lifecycle): the implementing pull request, [#1075](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/1075), merged on 2026-11-24.
@@ -62,4 +63,8 @@ Normative requirements (EARS, per [ADR-020](/sample-autonomous-cloud-coding-agen
 - [#619](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/619) (Jira comments), [#695](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/695) (Linear comments, project documents and sub-issue files) and [#991](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/991) (the session context), which introduced these paths
 - [SECURITY.md](/sample-autonomous-cloud-coding-agents/architecture/security#input-validation-and-guardrails), [ATTACHMENTS.md](/sample-autonomous-cloud-coding-agents/architecture/attachments), [VISION.md](/sample-autonomous-cloud-coding-agents/architecture/vision)
 - [ADR-020](/sample-autonomous-cloud-coding-agents/decisions/adr-020-ears-requirements-syntax), the EARS syntax of the normative requirements above
-- `screenCommentsOrDrop` in [`jira-webhook-processor.ts`](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/blob/main/cdk/src/handlers/jira-webhook-processor.ts); `screenCommentsOrDrop`, `screenProjectDocsOrDrop` and `hydrateChildrenOwnAttachments` in [`linear-webhook-processor.ts`](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/blob/main/cdk/src/handlers/linear-webhook-processor.ts); `screenSessionContextOrDrop` in [`linear-agent-session-handler.ts`](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/blob/main/cdk/src/handlers/shared/linear-agent-session-handler.ts)
+- `screenAdvisoryOrDrop` in [`tracker-intake.ts`](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/blob/main/cdk/src/handlers/shared/tracker-intake.ts), called by both processors for comments and by the Linear processor for project documents; `hydrateChildrenOwnAttachments` in [`linear-webhook-processor.ts`](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/blob/main/cdk/src/handlers/linear-webhook-processor.ts); `screenSessionContextOrDrop` in [`linear-agent-session-handler.ts`](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/blob/main/cdk/src/handlers/shared/linear-agent-session-handler.ts)
+
+## Changelog
+
+- 2026-12-16 — The last reference names `screenAdvisoryOrDrop` in `tracker-intake.ts`, which screens comments for both processors and project documents for the Linear processor, in place of the `screenCommentsOrDrop` and `screenProjectDocsOrDrop` that it replaced (decision unchanged).

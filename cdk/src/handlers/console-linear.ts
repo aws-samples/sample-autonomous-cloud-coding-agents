@@ -129,7 +129,8 @@ async function tokenFor(workspaceId: string | undefined): Promise<string | null>
 
 /**
  * What to do about a mapping {@link tokenFor} has no token for. A row written before
- * `onboard-project` recorded the owning workspace still triggers tasks from the webhook,
+ * `onboard-project` recorded the owning workspace still triggers tasks from the webhook
+ * while one workspace is active,
  * but leaves the console no workspace to ask. `setup` does not touch the mapping;
  * `onboard-project` rewrites the whole row, so the command names its repository and label.
  * The label is free text: it is printed in POSIX single quotes, so that a pasted command

@@ -59,6 +59,23 @@ class TestPreparedAttachment:
             )
 
 
+class TestAttachmentConfigPathComponents:
+    """The file is written to ``.attachments/<attachment_id>/<filename>``."""
+
+    @pytest.mark.parametrize("field", ["attachment_id", "filename"])
+    @pytest.mark.parametrize("value", ["../x", "a/b", "/x", "..", ".", "", "a\\b", "a\0b"])
+    def test_id_and_filename_are_each_one_path_component(self, field, value):
+        with pytest.raises(ValidationError) as refused:
+            _make_config(**{field: value})
+
+        assert [error["loc"] for error in refused.value.errors()] == [(field,)]
+
+    def test_dots_and_spaces_inside_a_name_are_accepted(self):
+        config, _ = _make_config(filename="report..final v2.pdf", attachment_id="01JD8-up_1")
+
+        assert (config.attachment_id, config.filename) == ("01JD8-up_1", "report..final v2.pdf")
+
+
 class TestDownloadAttachments:
     def test_empty_list_returns_empty(self, tmp_path):
         result = download_attachments([], str(tmp_path))

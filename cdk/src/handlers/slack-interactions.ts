@@ -106,9 +106,12 @@ async function handleCancelAction(payload: SlackInteractionPayload, actionId: st
   const mappingResult = await ddb.send(new GetCommand({
     TableName: USER_MAPPING_TABLE,
     Key: { slack_identity: `${teamId}#${userId}` },
+    ConsistentRead: true,
   }));
 
-  if (!mappingResult.Item || mappingResult.Item.status === 'pending') {
+  // A link stored without a status counts as active: older links carry none.
+  const linkStatus = mappingResult.Item?.status;
+  if (!mappingResult.Item || (linkStatus !== undefined && linkStatus !== 'active')) {
     await postToResponseUrl(payload.response_url, ':link: Your Slack account is not linked.');
     return;
   }

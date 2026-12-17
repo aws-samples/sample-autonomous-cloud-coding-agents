@@ -132,7 +132,7 @@ export function parseApprovalScope(scope: string): ParseResult {
     };
   }
   // `bash_pattern:`, `write_path:`, `rule:` — value format is free;
-  // rule existence check happens at submit time against the blueprint.
+  // nothing checks a rule id against the loaded rules.
   return { ok: true, scope: `${prefix}${value}` as ApprovalScope };
 }
 

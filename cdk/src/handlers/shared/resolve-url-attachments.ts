@@ -487,8 +487,17 @@ export async function resolveUrlAttachments(
           { cause: err },
         );
       }
+      // Not a verdict on the file: the screening call itself failed (throttled,
+      // denied). The message becomes the task's failure reason, so the SDK's
+      // text goes to the log only.
+      logger.error('Screening call failed for URL attachment', {
+        task_id: taskId,
+        attachment_id: att.attachment_id,
+        filename: att.filename,
+        error: err instanceof Error ? err.message : String(err),
+      });
       throw new AttachmentResolutionError(
-        `URL attachment '${att.filename}' could not be screened: ${err instanceof Error ? err.message : String(err)}`,
+        `URL attachment '${att.filename}' could not be screened: the content screening service is unavailable.`,
         { cause: err },
       );
     }

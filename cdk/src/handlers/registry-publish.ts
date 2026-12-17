@@ -182,6 +182,19 @@ const ALLOWED_RUNTIME_KEYS: Record<string, ReadonlySet<string>> = {
   skill: new Set(['prompt_fragment', 'tool_hints']),
 };
 
+/**
+ * The opening of a Cedar statement: `permit` or `forbid`, optional white space and an opening parenthesis, at the
+ * start of the text or after white space, a semicolon or the closing parenthesis of an annotation. A module without
+ * one is refused. Whether a text with one is Cedar is for the agent's engine to say, when a task starts.
+ */
+const CEDAR_STATEMENT_RE = /(?:^|[\s;)])(?:permit|forbid)\s*\(/;
+
+/**
+ * The largest UTF-8 size of a policy module: 64 KB. The agent's engine loads at most this much operator rule text for
+ * one task, a repository's own rules and its modules together (`POLICIES_MAX_BYTES` in agent/src/policy.py).
+ */
+const CEDAR_TEXT_MAX_BYTES = 65_536;
+
 function validateRuntime(kind: string, runtime: Record<string, unknown>): string | null {
   const allowed = ALLOWED_RUNTIME_KEYS[kind];
   if (allowed) {
@@ -216,11 +229,20 @@ function validateRuntime(kind: string, runtime: Record<string, unknown>): string
       }
       return null;
     }
-    case 'cedar_policy_module':
+    case 'cedar_policy_module': {
       if (typeof runtime.cedar_text !== 'string' || !runtime.cedar_text.trim()) {
         return 'cedar_policy_module runtime.cedar_text (non-empty string) is required.';
       }
+      if (!CEDAR_STATEMENT_RE.test(runtime.cedar_text)) {
+        return 'cedar_policy_module runtime.cedar_text holds no permit or forbid statement.';
+      }
+      const bytes = Buffer.byteLength(runtime.cedar_text, 'utf8');
+      if (bytes > CEDAR_TEXT_MAX_BYTES) {
+        return `cedar_policy_module runtime.cedar_text is ${bytes} bytes of UTF-8. The agent's policy engine loads at most ${CEDAR_TEXT_MAX_BYTES} bytes `
+          + "for one task, a repository's own rules and its policy modules together.";
+      }
       return null;
+    }
     case 'skill':
       if (typeof runtime.prompt_fragment !== 'string' || !runtime.prompt_fragment.trim()) {
         return 'skill runtime.prompt_fragment (non-empty string) is required.';

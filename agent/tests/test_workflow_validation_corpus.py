@@ -3,8 +3,7 @@
 Loads every ``contracts/workflow-validation/*.json`` fixture and asserts that
 ``workflow.validate_workflow(fixture.workflow)`` returns exactly the fixture's
 ``expected`` violation set. This is the golden contract that a Phase-4 (#246)
-second validator implementation must also reproduce — mirroring the
-cross-engine pattern in ``test_cedar_parity.py``.
+second validator implementation must also reproduce.
 
 If the validator and a fixture disagree, CI fails before the change ships:
 either the validator regressed, or the fixture must be updated as a recorded
@@ -76,7 +75,7 @@ def test_corpus_has_not_shrunk() -> None:
     assert _FIXTURE_DIR.is_dir()
     # ponytail: a floor, not the exact count. Raise it when fixtures are added: until
     # then a new fixture can be lost unnoticed.
-    assert len(_FIXTURES) >= 22
+    assert len(_FIXTURES) >= 23
 
 
 def test_corpus_covers_each_valid_and_invalid() -> None:

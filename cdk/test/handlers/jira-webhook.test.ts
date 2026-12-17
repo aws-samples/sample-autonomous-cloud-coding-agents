@@ -170,7 +170,7 @@ describe('jira-webhook handler', () => {
     expect(result.statusCode).toBe(200);
     const putCall = ddbSend.mock.calls.find(([cmd]) => cmd._type === 'Put');
     expect(putCall![0].input.Item.dedup_key)
-      .toBe('ENG-42#comment_created#comment-1');
+      .toBe('stack-wide#ENG-42#comment_created#comment-1');
     const invokeCall = lambdaSend.mock.calls[0][0];
     const decoded = JSON.parse(new TextDecoder().decode(invokeCall.input.Payload));
     expect(decoded.raw_body).toBe(body);
@@ -188,8 +188,8 @@ describe('jira-webhook handler', () => {
 
     const putCalls = ddbSend.mock.calls.filter(([cmd]) => cmd._type === 'Put');
     expect(putCalls.map(([cmd]) => cmd.input.Item.dedup_key)).toEqual([
-      'ENG-42#comment_created#comment-1',
-      'ENG-42#comment_created#comment-2',
+      'stack-wide#ENG-42#comment_created#comment-1',
+      'stack-wide#ENG-42#comment_created#comment-2',
     ]);
   });
 
@@ -223,7 +223,7 @@ describe('jira-webhook handler', () => {
     expect(result.statusCode).toBe(200);
     const putCall = ddbSend.mock.calls.find(([cmd]) => cmd._type === 'Put');
     expect(putCall).toBeTruthy();
-    expect(putCall![0].input.Item.dedup_key).toBe(`ENG-42#jira:issue_created#${FRESH_TS}`);
+    expect(putCall![0].input.Item.dedup_key).toBe(`stack-wide#ENG-42#jira:issue_created#${FRESH_TS}`);
     expect(putCall![0].input.ConditionExpression).toContain('attribute_not_exists');
 
     // 8h dedup window — comfortably over Atlassian's retry horizon.
@@ -255,8 +255,8 @@ describe('jira-webhook handler', () => {
 
     const putCalls = ddbSend.mock.calls.filter(([cmd]) => cmd._type === 'Put');
     expect(putCalls).toHaveLength(2);
-    expect(putCalls[0][0].input.Item.dedup_key).toBe(`ENG-42#jira:issue_created#${FRESH_TS}`);
-    expect(putCalls[1][0].input.Item.dedup_key).toBe(`ENG-42#jira:issue_created#${FRESH_TS_2}`);
+    expect(putCalls[0][0].input.Item.dedup_key).toBe(`stack-wide#ENG-42#jira:issue_created#${FRESH_TS}`);
+    expect(putCalls[1][0].input.Item.dedup_key).toBe(`stack-wide#ENG-42#jira:issue_created#${FRESH_TS_2}`);
     expect(lambdaSend).toHaveBeenCalledTimes(2);
   });
 
@@ -286,7 +286,7 @@ describe('jira-webhook handler', () => {
 
     expect(result.statusCode).toBe(200);
     const putCall = ddbSend.mock.calls.find(([cmd]) => cmd._type === 'Put');
-    expect(putCall![0].input.Item.dedup_key).toBe('ENG-42#jira:issue_created#unknown');
+    expect(putCall![0].input.Item.dedup_key).toBe('stack-wide#ENG-42#jira:issue_created#unknown');
     expect(lambdaSend).toHaveBeenCalledTimes(1);
   });
 
@@ -334,7 +334,7 @@ describe('jira-webhook handler', () => {
     const deleteCalls = ddbSend.mock.calls.filter((c) => c[0]._type === 'Delete');
     expect(deleteCalls).toHaveLength(1);
     expect(deleteCalls[0][0].input.TableName).toBe('JiraDedup');
-    expect(deleteCalls[0][0].input.Key.dedup_key).toBe(`ENG-42#jira:issue_created#${FRESH_TS}`);
+    expect(deleteCalls[0][0].input.Key.dedup_key).toBe(`stack-wide#ENG-42#jira:issue_created#${FRESH_TS}`);
   });
 
   test('returns 500 even if dedup rollback also fails (does not mask invoke error)', async () => {

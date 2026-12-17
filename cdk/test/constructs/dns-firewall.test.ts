@@ -17,13 +17,15 @@
  *  SOFTWARE.
  */
 
+import { readFileSync } from 'node:fs';
+import * as path from 'node:path';
 import { App, Stack } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
-import { DnsFirewall } from '../../src/constructs/dns-firewall';
+import { DnsFirewall, trackerEgressDomains } from '../../src/constructs/dns-firewall';
 
-function createStack(props?: Partial<ConstructorParameters<typeof DnsFirewall>[2]>): Template {
-  const app = new App();
+function createStack(props?: Partial<ConstructorParameters<typeof DnsFirewall>[2]>, context?: Record<string, unknown>): Template {
+  const app = new App({ context });
   const stack = new Stack(app, 'TestStack', {
     env: { account: '123456789012', region: 'us-east-1' },
   });
@@ -222,6 +224,86 @@ describe('DnsFirewall', () => {
       },
     });
     expect(Object.keys(logGroups).length).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('DnsFirewall context key dnsFirewallEnforce', () => {
+  function expectCatchAll(template: Template, action: 'ALERT' | 'BLOCK'): void {
+    template.hasResourceProperties('AWS::Route53Resolver::FirewallRuleGroup', {
+      FirewallRules: Match.arrayWith([
+        Match.objectLike({ Action: action, Priority: 300, BlockResponse: action === 'BLOCK' ? 'NODATA' : Match.absent() }),
+      ]),
+    });
+  }
+
+  test.each([true, 'true'])('%p and no prop: a name off the allowlist is blocked with NODATA', value => {
+    expectCatchAll(createStack({}, { dnsFirewallEnforce: value }), 'BLOCK');
+  });
+
+  test.each([false, 'false'])('%p and no prop: a name off the allowlist is logged', value => {
+    expectCatchAll(createStack({}, { dnsFirewallEnforce: value }), 'ALERT');
+  });
+
+  test.each(['yes', 'TRUE', '', 1, null])('%p fails synthesis with a message that names the key', value => {
+    expect(() => createStack({}, { dnsFirewallEnforce: value }))
+      .toThrow(`Context 'dnsFirewallEnforce' must be true or false; got ${JSON.stringify(value)}.`);
+  });
+
+  test.each([[true, 'ALERT'], [false, 'BLOCK']] as const)('the prop observationMode=%p wins over the opposite key: %s', (observationMode, action) => {
+    expectCatchAll(createStack({ observationMode }, { dnsFirewallEnforce: observationMode }), action);
+  });
+
+  // Pinned deliberately: the file holds the mode of every deploy that passes no `-c dnsFirewallEnforce=...`.
+  test('the shipped cdk.json holds the key as false', () => {
+    const shipped = JSON.parse(readFileSync(path.resolve(__dirname, '../../cdk.json'), 'utf8')) as { context?: Record<string, unknown> };
+    // A checkout that sets `true` in the file, to block on every deploy, changes this expectation as well.
+    expect(shipped.context?.dnsFirewallEnforce).toBe(false);
+  });
+});
+
+describe('DnsFirewall stack output DnsFirewallMode', () => {
+  test.each([
+    ['without the key', 'ALERT', {}],
+    ['with false', 'ALERT', { dnsFirewallEnforce: false }],
+    ['with "false"', 'ALERT', { dnsFirewallEnforce: 'false' }],
+    ['with true', 'BLOCK', { dnsFirewallEnforce: true }],
+    ['with "true"', 'BLOCK', { dnsFirewallEnforce: 'true' }],
+  ])('%s it is %s', (_case, mode, context) => {
+    createStack({}, context).hasOutput('DnsFirewallMode', { Value: mode });
+  });
+
+  test.each([[true, 'ALERT'], [false, 'BLOCK']] as const)('it follows the rule when the prop observationMode=%p decides over the opposite key: %s', (observationMode, mode) => {
+    createStack({ observationMode }, { dnsFirewallEnforce: observationMode }).hasOutput('DnsFirewallMode', { Value: mode });
+  });
+
+  test('it is the only output of the stack, under a key without a hash, and its description names the context key', () => {
+    expect(createStack().toJSON().Outputs).toEqual({
+      DnsFirewallMode: { Value: 'ALERT', Description: expect.stringContaining('`dnsFirewallEnforce`') },
+    });
+  });
+});
+
+describe('trackerEgressDomains', () => {
+  test.each([
+    [{ linear: false, jira: false }, []],
+    [{ linear: true, jira: false }, ['api.linear.app']],
+    [{ linear: false, jira: true }, ['api.atlassian.com', '*.webtrigger.atlassian.app']],
+    [{ linear: true, jira: true }, ['api.linear.app', 'api.atlassian.com', '*.webtrigger.atlassian.app']],
+  ])('%j gives %j', (features, hosts) => {
+    expect(trackerEgressDomains(features)).toEqual(hosts);
+  });
+
+  // The agent names these hosts in its own source. With `dnsFirewallEnforce=true` the lookup of a host that is off the list is answered with no data.
+  // Shown red: the constant's host changed in the agent's file (seeded locally on 5d81b278, 2026-12-16)
+  test.each([
+    ['linear', 'linear_reactions.py', 'LINEAR_GRAPHQL_URL'],
+    ['jira', 'jira_reactions.py', 'JIRA_API_BASE'],
+  ] as const)('with %s deployed the list names the host of the API the agent calls (%s, %s)', (tracker, file, constant) => {
+    const source = readFileSync(path.resolve(__dirname, '../../../agent/src', file), 'utf8');
+    const url = new RegExp(`^${constant} = "(https://[^"]+)"$`, 'm').exec(source)?.[1];
+    // A constant that moved or changed its form fails here, not as a host that is missing.
+    expect(url).toBeDefined();
+    expect(trackerEgressDomains({ linear: tracker === 'linear', jira: tracker === 'jira' })).toContain(new URL(url!).host);
   });
 });
 

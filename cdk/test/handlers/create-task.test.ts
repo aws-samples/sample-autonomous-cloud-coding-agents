@@ -240,6 +240,32 @@ describe('create-task handler', () => {
     expect(mockLambdaSend).not.toHaveBeenCalled();
   });
 
+  test('returns 409 when the Idempotency-Key belongs to another user', async () => {
+    mockSend
+      .mockResolvedValueOnce({ Items: [{ task_id: 'existing-task' }] })
+      .mockResolvedValueOnce({
+        Item: {
+          task_id: 'existing-task',
+          user_id: 'other-user',
+          status: 'SUBMITTED',
+          repo: 'org/repo',
+          resolved_workflow: { id: 'coding/new-task-v1', version: '1.0.0' },
+          branch_name: 'bgagent/existing-task/slug',
+          channel_source: 'api',
+          status_created_at: 'SUBMITTED#2020-01-01T00:00:00.000Z',
+          created_at: '2020-01-01T00:00:00.000Z',
+          updated_at: '2020-01-01T00:00:00.000Z',
+        },
+      });
+
+    const result = await handler(makeEvent({ headers: { 'Idempotency-Key': 'my-key-123' } }));
+
+    expect(result.statusCode).toBe(409);
+    expect(JSON.parse(result.body).error.code).toBe('DUPLICATE_TASK');
+    expect(mockSend).toHaveBeenCalledTimes(2);
+    expect(mockLambdaSend).not.toHaveBeenCalled();
+  });
+
   test('returns 400 for invalid idempotency key format', async () => {
     const event = makeEvent({ headers: { 'Idempotency-Key': 'invalid key with spaces!' } });
     const result = await handler(event);

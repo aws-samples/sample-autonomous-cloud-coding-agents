@@ -55,6 +55,7 @@ export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayPr
       channelSource: 'api',
       channelMetadata: buildChannelMetadata(event),
       idempotencyKey: idempotencyKey ?? undefined,
+      idempotencyKeyFromClient: true,
     }, requestId);
   } catch (err) {
     logger.error('Failed to create task', { error: String(err), request_id: requestId });

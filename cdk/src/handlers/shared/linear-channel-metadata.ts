@@ -43,8 +43,10 @@ export function vaultMetadata(resolved: { providerName?: string; vaultUserId?: s
 
 /**
  * Resolve a Linear user to the linked ABCA platform user. ``null`` when the
- * user has no mapping or the link is still pending — the caller must refuse to
- * act, since an unlinked Linear actor cannot be attributed or billed.
+ * user has no mapping or the mapping carries a status other than ``active``
+ * (still pending, or ended) — the caller must refuse to act, since an unlinked
+ * Linear actor cannot be attributed or billed. Read consistently, so a status
+ * written a moment ago already counts.
  */
 export async function lookupLinearPlatformUser(
   ddb: DynamoDBDocumentClient,
@@ -55,8 +57,10 @@ export async function lookupLinearPlatformUser(
   const result = await ddb.send(new GetCommand({
     TableName: userMappingTableName,
     Key: { linear_identity: `${workspaceId}#${userId}` },
+    ConsistentRead: true,
   }));
-  if (!result.Item || result.Item.status === 'pending') return null;
+  const status = result.Item?.status;
+  if (!result.Item || (status !== undefined && status !== 'active')) return null;
   return (result.Item.platform_user_id as string) ?? null;
 }
 
@@ -66,9 +70,10 @@ export async function lookupLinearPlatformUser(
  * agent session) so they admit exactly the same issues.
  *
  *  - ``mapped`` — an active mapping. ``ownerVerified`` is ``false`` for a row
- *    written before the owning workspace was recorded: allowed for now (rejecting
- *    it would break working installs on deploy; ``bgagent linear onboard-project``
- *    records the owner and ``bgagent platform doctor`` reports what is left).
+ *    written before the owning workspace was recorded: the callers serve it while
+ *    one workspace is active and refuse it when more are (``bgagent linear
+ *    onboard-project`` records the owner and ``bgagent platform doctor`` reports
+ *    what is left).
  *  - ``foreign`` — the mapping belongs to ANOTHER workspace. The mapping table is
  *    keyed on the project id alone and that id arrives in the request body, so
  *    without this check naming another workspace's project would steer a task at

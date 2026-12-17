@@ -643,8 +643,8 @@ describe('generateInviteCode', () => {
 });
 
 describe('queryLinearTeamKeys', () => {
-  // Returned keys are persisted on the registry row at install time and
-  // drive prefix-routing inside the screenshot processor — see #96. The
+  // Returned keys are persisted on the registry row at install time, where
+  // they help an operator tell apart two rows that share a slug. The
   // helper never throws (a transient Linear outage during `setup` must not
   // abort the OAuth dance), but it distinguishes success-with-keys from a
   // network/auth/GraphQL failure via a discriminated result (#756 Cat 2) so
@@ -728,8 +728,7 @@ describe('queryLinearTeamKeys', () => {
   // with an `errors` array and no `data`. A token minted without `read` team
   // scope hits exactly this. Reading `data.teams.nodes ?? []` off that body was
   // the masking #792 named for this site — "no teams" and "auth failed" became
-  // the same `keys: []`, the caller printed no warning, and every later issue
-  // lookup silently degraded to scanning every workspace.
+  // the same `keys: []`, and the caller printed no warning.
   test('fails (ok: false) on HTTP 200 with a GraphQL errors array — an unscoped token', async () => {
     const errors = [{ message: 'Authentication required' }];
     global.fetch = jest.fn().mockResolvedValue({

@@ -30,7 +30,7 @@ import { Command } from 'commander';
 import { ApiClient } from '../api-client';
 import { cognitoSubFromSession } from '../auth';
 import { loadConfig } from '../config';
-import { CliError } from '../errors';
+import { CliError, unknownOptionByName } from '../errors';
 import { requireDeployedFeature } from '../feature-guard';
 import { formatJson } from '../format';
 import { generateInviteCode } from '../invite-code';
@@ -64,7 +64,7 @@ import {
 } from '../linear-vault';
 import { awaitOauthCallback, CALLBACK_URL, openBrowser, randomState } from '../oauth-callback-server';
 import { promptLine, promptSecret } from '../prompt-secret';
-import { findStackOutput } from '../stack-outputs';
+import { findStackOutput, requireStackOutputs } from '../stack-outputs';
 import type { CliConfig } from '../types';
 import { makeClient, makeDocClient } from '../ua';
 
@@ -1022,12 +1022,7 @@ export function makeLinearCommand(): Command {
       .option('--region <region>', 'AWS region (defaults to configured region)')
       .option('--stack-name <name>', 'CloudFormation stack name', 'backgroundagent-dev')
       .option('--client-id <id>', 'Linear OAuth app Client ID (else prompted)')
-      .option('--client-secret <secret>', 'Linear OAuth app Client Secret (else prompted; prefer interactive)')
-      .option(
-        '--webhook-secret <secret>',
-        'Webhook signing secret from the app\'s Webhooks section (else prompted; prefer interactive). '
-        + 'Pass an empty value to keep the secret already stored for this workspace.',
-      )
+      .configureOutput(unknownOptionByName)
       .option('--no-browser', 'Print the authorization URL instead of opening a browser (for SSH/headless)')
       .option('--no-actor-app', 'Drop actor=app from the OAuth flow (diagnostic: isolates whether agent-install is blocking)')
       .option('--no-force-consent', 'Omit prompt=consent (diagnostic: restores the pre-fix behaviour that dead-ends on an already-installed app)')
@@ -1036,7 +1031,7 @@ export function makeLinearCommand(): Command {
         'Finish a hosted consent: the authorization code shown on the consent page. Uses the PKCE '
         + 'verifier saved by the first run, so it must be the same machine and the same workspace.',
       )
-      // eslint-disable-next-line complexity -- predates the ceiling (96, down from 115 when it landed); must not grow
+      // eslint-disable-next-line complexity -- predates the ceiling (87, down from 115 when it landed); must not grow
       .action(async (slug: string, opts) => {
         assertWorkspaceSlug(slug);
         const config = loadConfig();
@@ -1044,26 +1039,15 @@ export function makeLinearCommand(): Command {
         const stackName = opts.stackName;
 
         // ─── Stack outputs ─────────────────────────────────────────────
-        const [
-          workspaceRegistryTable,
-          userMappingTable,
-          webhookSecretArn,
-        ] = await Promise.all([
-          findStackOutput(region, stackName, 'LinearWorkspaceRegistryTableName'),
-          findStackOutput(region, stackName, 'LinearUserMappingTableName'),
-          findStackOutput(region, stackName, 'LinearWebhookSecretArn'),
-        ]);
-
-        const missing: string[] = [];
-        if (!workspaceRegistryTable) missing.push('LinearWorkspaceRegistryTableName');
-        if (!userMappingTable) missing.push('LinearUserMappingTableName');
-        if (!webhookSecretArn) missing.push('LinearWebhookSecretArn');
-        if (missing.length > 0) {
-          throw new CliError(
-            `Stack '${stackName}' is missing outputs ${missing.join(', ')}. `
-            + 'Re-deploy with the 2.0b CDK changes (mise //cdk:deploy).',
-          );
-        }
+        const {
+          LinearWorkspaceRegistryTableName: workspaceRegistryTable,
+          LinearUserMappingTableName: userMappingTable,
+          LinearWebhookSecretArn: webhookSecretArn,
+        } = await requireStackOutputs(region, stackName, [
+          'LinearWorkspaceRegistryTableName',
+          'LinearUserMappingTableName',
+          'LinearWebhookSecretArn',
+        ], 'Re-deploy with the 2.0b CDK changes (mise //cdk:deploy).');
 
         // ─── Resolve caller identity ──────────────────────────────────
         const cognitoSub = cognitoSubFromSession();
@@ -1081,7 +1065,7 @@ export function makeLinearCommand(): Command {
         if (!clientId) {
           throw new CliError('Client ID is required.');
         }
-        const clientSecret = (opts.clientSecret ?? await promptSecret('Linear Client Secret: ')).trim();
+        const clientSecret = (await promptSecret('Linear Client Secret: ')).trim();
         if (!clientSecret) {
           throw new CliError('Client Secret is required.');
         }
@@ -1132,9 +1116,7 @@ export function makeLinearCommand(): Command {
         const webhookSecretPrompt = holdsOwnWebhookSecret
           ? 'Webhook signing secret (Enter to keep the one already stored): '
           : 'Webhook signing secret (lin_wh_…, from the app\'s Webhooks section): ';
-        const suppliedWebhookSecret = (
-          (opts.webhookSecret as string | undefined) ?? await promptSecret(webhookSecretPrompt)
-        ).trim();
+        const suppliedWebhookSecret = (await promptSecret(webhookSecretPrompt)).trim();
         if (!suppliedWebhookSecret && !holdsOwnWebhookSecret) {
           // Nothing entered and nothing legitimate stored. Skipping here is what left
           // a workspace holding the stack-wide secret and 401ing on every delivery,
@@ -1162,9 +1144,7 @@ export function makeLinearCommand(): Command {
         // is on the vault, and which workspace the slug is registered to. No `.catch`:
         // a read that failed is not "no row". Read before `--code` uses up the saved
         // consent below, so that a failed read does not cost the operator that consent.
-        const priorRow = workspaceRegistryTable
-          ? await findWorkspaceRowBySlug(makeDocClient({ region }), workspaceRegistryTable, slug)
-          : undefined;
+        const priorRow = await findWorkspaceRowBySlug(makeDocClient({ region }), workspaceRegistryTable, slug);
 
         // HOSTED FINISH. `--code` resumes the consent an earlier run started: the
         // PKCE verifier and `state` come from the saved pending entry (the code alone
@@ -1639,18 +1619,7 @@ export function makeLinearCommand(): Command {
         // ─── Step 5: Persist registry + user-mapping rows ─────────────
         const ddb = makeDocClient({ region });
 
-        // Best-effort: fetch team keys so the screenshot processor can
-        // prefix-route Linear issue lookups (e.g. ENG-42 → the workspace
-        // owning the ENG team) instead of scanning every active workspace.
-        const teamKeysResult = await queryLinearTeamKeys(`Bearer ${linearAccessToken}`);
-        if (!teamKeysResult.ok) {
-          console.log(
-            '  ⚠ Could not read this workspace\'s Linear team keys — recording the workspace '
-            + 'without them. Issue lookups will fall back to scanning every workspace; re-run '
-            + 'setup later to record team keys for faster prefix-routing.',
-          );
-        }
-        const teamKeys = teamKeysResult.ok ? teamKeysResult.keys : [];
+        const teamKeys = await teamKeysForRegistryRow(linearAccessToken);
 
         // Provenance of the signing secret, recorded so verification can tell a
         // workspace's OWN secret from a copy of another workspace's. Derived from where
@@ -1765,23 +1734,13 @@ export function makeLinearCommand(): Command {
         // NOT required here: add-workspace assumes the initial setup wizard
         // already installed it (one signing secret covers all workspaces
         // sharing the same Linear OAuth app + webhook receiver URL).
-        const [
-          workspaceRegistryTable,
-          userMappingTable,
-        ] = await Promise.all([
-          findStackOutput(region, stackName, 'LinearWorkspaceRegistryTableName'),
-          findStackOutput(region, stackName, 'LinearUserMappingTableName'),
-        ]);
-
-        const missing: string[] = [];
-        if (!workspaceRegistryTable) missing.push('LinearWorkspaceRegistryTableName');
-        if (!userMappingTable) missing.push('LinearUserMappingTableName');
-        if (missing.length > 0) {
-          throw new CliError(
-            `Stack '${stackName}' is missing outputs ${missing.join(', ')}. `
-            + 'Re-deploy with the 2.0b CDK changes (mise //cdk:deploy).',
-          );
-        }
+        const {
+          LinearWorkspaceRegistryTableName: workspaceRegistryTable,
+          LinearUserMappingTableName: userMappingTable,
+        } = await requireStackOutputs(region, stackName, [
+          'LinearWorkspaceRegistryTableName',
+          'LinearUserMappingTableName',
+        ], 'Re-deploy with the 2.0b CDK changes (mise //cdk:deploy).');
 
         // ─── Resolve caller identity ──────────────────────────────────
         const cognitoSub = cognitoSubFromSession();
@@ -1996,16 +1955,7 @@ export function makeLinearCommand(): Command {
         console.log(` ✓ (${secretName})`);
 
         // ─── Persist registry + user-mapping rows ──────────────────────
-        // Fetch team keys for prefix-routing (see same call in `setup`).
-        const teamKeysResult = await queryLinearTeamKeys(`Bearer ${tokenResponse.access_token}`);
-        if (!teamKeysResult.ok) {
-          console.log(
-            '  ⚠ Could not read this workspace\'s Linear team keys — recording the workspace '
-            + 'without them. Issue lookups will fall back to scanning every workspace; re-run '
-            + `\`bgagent linear setup ${slug}\` later to record team keys for faster prefix-routing.`,
-          );
-        }
-        const teamKeys = teamKeysResult.ok ? teamKeysResult.keys : [];
+        const teamKeys = await teamKeysForRegistryRow(tokenResponse.access_token);
         await ddb.send(new PutCommand({
           TableName: workspaceRegistryTable!,
           Item: {
@@ -2326,19 +2276,13 @@ export function makeLinearCommand(): Command {
         const region = opts.region || config.region;
         const stackName = opts.stackName;
 
-        const [workspaceRegistryTable, userMappingTable] = await Promise.all([
-          findStackOutput(region, stackName, 'LinearWorkspaceRegistryTableName'),
-          findStackOutput(region, stackName, 'LinearUserMappingTableName'),
-        ]);
-        const missing: string[] = [];
-        if (!workspaceRegistryTable) missing.push('LinearWorkspaceRegistryTableName');
-        if (!userMappingTable) missing.push('LinearUserMappingTableName');
-        if (missing.length > 0) {
-          throw new CliError(
-            `Stack '${stackName}' is missing outputs ${missing.join(', ')}. `
-            + 'Re-deploy with the 2.0b CDK changes (mise //cdk:deploy).',
-          );
-        }
+        const {
+          LinearWorkspaceRegistryTableName: workspaceRegistryTable,
+          LinearUserMappingTableName: userMappingTable,
+        } = await requireStackOutputs(region, stackName, [
+          'LinearWorkspaceRegistryTableName',
+          'LinearUserMappingTableName',
+        ], 'Re-deploy with the 2.0b CDK changes (mise //cdk:deploy).');
 
         const callerCognitoSub = cognitoSubFromSession();
 
@@ -2419,6 +2363,8 @@ export function makeLinearCommand(): Command {
         const ttl = Math.floor(Date.now() / 1000) + 24 * 60 * 60;
         await ddb.send(new PutCommand({
           TableName: userMappingTable!,
+          // An invite already stored under the code that was drawn is kept as it is.
+          ConditionExpression: 'attribute_not_exists(linear_identity)',
           Item: {
             linear_identity: `pending#${code}`,
             status: 'pending',
@@ -2431,7 +2377,12 @@ export function makeLinearCommand(): Command {
             invited_by_platform_user_id: callerCognitoSub,
             ttl,
           },
-        }));
+        })).catch((err: unknown) => {
+          if ((err as { name?: string }).name === 'ConditionalCheckFailedException') {
+            throw new CliError('No invite was created: the code that was drawn is already held by another invite. Run the command again to draw a new code.');
+          }
+          throw err;
+        });
         console.log();
         console.log('✅ Invite created.');
         console.log();
@@ -2859,8 +2810,8 @@ interface LinearWorkspaceMember {
  * legitimate success (a workspace with no teams), so the only distinction the
  * two states carry is success-vs-failure — a network/auth/GraphQL break that
  * used to collapse into the same empty array as "no teams" (#756 Cat 2). The
- * caller warns on `ok: false` so prefix-routing degrading to a full-workspace
- * scan is visible instead of silent.
+ * caller warns on `ok: false`, so a row written without its team keys is
+ * visible instead of silent.
  *
  * This is the CLI-local twin of the handlers' `LookupResult<T>`
  * (`cdk/src/handlers/shared/lookup-result.ts`) — same intent, but with no
@@ -2874,11 +2825,10 @@ export type TeamKeysResult =
 
 /**
  * Query the workspace's team keys (e.g. `["ABCA", "PLAT"]`). Persisted on
- * the registry row so the screenshot processor can prefix-route Linear
- * issue lookups to the owning workspace instead of scanning every
- * workspace's tokens. On failure the caller persists the row without
- * `team_keys` and the lookup falls back to scanning — but the failure is
- * surfaced (see {@link TeamKeysResult}) rather than swallowed as "no teams".
+ * the registry row, where they help an operator tell apart two rows that
+ * share a slug; no code reads them. On failure the caller persists the row
+ * without `team_keys`, and the failure is surfaced (see {@link TeamKeysResult})
+ * rather than swallowed as "no teams".
  *
  * Every error layer is a failure, not an empty list. In particular Linear's
  * GraphQL API answers auth/scope/validation problems with **HTTP 200 and an
@@ -2928,6 +2878,17 @@ export async function queryLinearTeamKeys(authorizationHeader: string): Promise<
   } catch (err) {
     return { ok: false, error: err };
   }
+}
+
+/** The team keys for a workspace's registry row: those {@link queryLinearTeamKeys} reads, or none and a warning when the query fails. */
+async function teamKeysForRegistryRow(accessToken: string): Promise<string[]> {
+  const result = await queryLinearTeamKeys(`Bearer ${accessToken}`);
+  if (result.ok) return result.keys;
+  console.log(
+    '  ⚠ Could not read this workspace\'s Linear team keys; the registry row is written '
+    + 'without them (they only help tell apart two rows that share a slug).',
+  );
+  return [];
 }
 
 /** A project as `list-projects` reads it from Linear. */

@@ -1,20 +1,12 @@
-"""Unit tests for pure functions in entrypoint.py."""
+"""Unit tests for entrypoint.py and for pure functions of the modules behind it."""
 
 import os
 import tempfile
 
 import pytest
 
-from entrypoint import (
-    _build_system_prompt,
-    _discover_project_config,
-    assemble_prompt,
-    build_config,
-    format_bytes,
-    redact_secrets,
-    slugify,
-    truncate,
-)
+from config import build_config
+from context import assemble_prompt
 from models import (
     GitHubIssue,
     HydratedContext,
@@ -23,6 +15,23 @@ from models import (
     RepoSetup,
     TaskConfig,
 )
+from prompt_builder import build_system_prompt as _build_system_prompt
+from prompt_builder import discover_project_config as _discover_project_config
+from telemetry import format_bytes
+
+# ---------------------------------------------------------------------------
+# entrypoint
+# ---------------------------------------------------------------------------
+
+
+class TestEntrypoint:
+    def test_exposes_main_and_run_task_from_payload(self):
+        """Batch mode runs ``main``; the ECS boot command imports ``run_task_from_payload``."""
+        from entrypoint import main, run_task_from_payload
+
+        assert callable(main)
+        assert callable(run_task_from_payload)
+
 
 # ---------------------------------------------------------------------------
 # AGENT_WORKSPACE
@@ -30,74 +39,17 @@ from models import (
 
 
 class TestAgentWorkspace:
-    def test_defaults_to_workspace(self, monkeypatch):
-        monkeypatch.delenv("AGENT_WORKSPACE", raising=False)
-        # Re-import to pick up the env change
-        import importlib
-
-        import entrypoint
-
-        importlib.reload(entrypoint)
-        assert entrypoint.AGENT_WORKSPACE == "/workspace"
-
     def test_reads_env_var(self, monkeypatch):
-        monkeypatch.setenv("AGENT_WORKSPACE", "/mnt/workspace")
         import importlib
 
-        import entrypoint
+        import config
 
-        importlib.reload(entrypoint)
-        assert entrypoint.AGENT_WORKSPACE == "/mnt/workspace"
-
-
-# ---------------------------------------------------------------------------
-# slugify
-# ---------------------------------------------------------------------------
-
-
-class TestSlugify:
-    def test_basic(self):
-        assert slugify("Fix the login bug") == "fix-the-login-bug"
-
-    def test_special_chars(self):
-        assert slugify("Add feature: OAuth2.0!") == "add-feature-oauth20"
-
-    def test_max_len(self):
-        result = slugify("a very long task description indeed", max_len=10)
-        assert len(result) <= 10
-        assert not result.endswith("-")
-
-    def test_empty(self):
-        assert slugify("") == "task"
-
-    def test_only_special_chars(self):
-        assert slugify("!!!") == "task"
-
-    def test_whitespace_and_dashes(self):
-        assert slugify("  a--b  c  ") == "a-b-c"
-
-
-# ---------------------------------------------------------------------------
-# redact_secrets
-# ---------------------------------------------------------------------------
-
-
-class TestRedactSecrets:
-    def test_ghp_token(self):
-        assert "***" in redact_secrets("ghp_abc123XYZ")
-        assert "abc123XYZ" not in redact_secrets("ghp_abc123XYZ")
-
-    def test_github_pat_token(self):
-        result = redact_secrets("github_pat_abcDEF123")
-        assert "abcDEF123" not in result
-
-    def test_x_access_token(self):
-        result = redact_secrets("https://x-access-token:mysecret@github.com/foo/bar")
-        assert "mysecret" not in result
-
-    def test_no_secrets(self):
-        text = "nothing secret here"
-        assert redact_secrets(text) == text
+        with monkeypatch.context() as env:
+            env.setenv("AGENT_WORKSPACE", "/mnt/workspace")
+            importlib.reload(config)
+            workspace = config.AGENT_WORKSPACE
+        importlib.reload(config)  # the tests that follow get the module as the environment has it
+        assert workspace == "/mnt/workspace"
 
 
 # ---------------------------------------------------------------------------
@@ -120,28 +72,6 @@ class TestFormatBytes:
 
     def test_terabytes(self):
         assert "TB" in format_bytes(2 * 1024**4)
-
-
-# ---------------------------------------------------------------------------
-# truncate
-# ---------------------------------------------------------------------------
-
-
-class TestTruncate:
-    def test_short_text(self):
-        assert truncate("hello") == "hello"
-
-    def test_long_text(self):
-        long = "a" * 300
-        result = truncate(long, max_len=100)
-        assert len(result) == 103  # 100 + "..."
-        assert result.endswith("...")
-
-    def test_empty(self):
-        assert truncate("") == ""
-
-    def test_newlines_replaced(self):
-        assert truncate("line1\nline2") == "line1 line2"
 
 
 # ---------------------------------------------------------------------------
@@ -187,16 +117,6 @@ class TestBuildConfig:
                 github_token="ghp_test",
                 aws_region="us-east-1",
             )
-
-    def test_auto_generated_task_id(self):
-        config = build_config(
-            repo_url="owner/repo",
-            task_description="do something",
-            github_token="ghp_test",
-            aws_region="us-east-1",
-        )
-        assert config.task_id  # non-empty
-        assert len(config.task_id) == 12
 
     def test_env_fallback(self, monkeypatch):
         monkeypatch.setenv("AWS_REGION", "eu-west-1")

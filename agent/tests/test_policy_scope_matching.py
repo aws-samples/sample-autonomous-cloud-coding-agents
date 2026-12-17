@@ -5,8 +5,8 @@ segment. A ``bash_pattern:`` scope covers one command that its glob names. Any
 other call is judged by the soft rules, like a call without a scope.
 
 The calls go through ``PolicyEngine.evaluate_tool_use`` with the rules shipped
-in ``agent/policies/``: without cedarpy the engine denies them and every test
-here fails.
+in ``agent/policies/``: without cedarpy ``policy`` does not import and every
+test here fails.
 """
 
 import pytest
@@ -19,10 +19,12 @@ _PUSH = "git push --force origin main"
 
 def _decide(scope: str, tool: str, target: str) -> PolicyDecision:
     engine = PolicyEngine(task_type="new_task", repo="owner/repo", initial_approvals=[scope])
-    key = "command" if tool == "Bash" else "file_path"
+    key = {"Bash": "command", "NotebookEdit": "notebook_path"}.get(tool, "file_path")
     return engine.evaluate_tool_use(tool, {key: target})
 
 
+# Shown red: `..` rule skipped for NotebookEdit (seeded locally on fb945deb + dd187fed, 2026-12-16)
+@pytest.mark.parametrize("tool", ["Write", "Edit", "NotebookEdit"])
 @pytest.mark.parametrize(
     ("path", "rule_id"),
     [
@@ -31,9 +33,9 @@ def _decide(scope: str, tool: str, target: str) -> PolicyDecision:
     ],
 )
 def test_write_path_scope_leaves_a_path_with_a_parent_segment_to_the_rules(
-    path: str, rule_id: str
+    tool: str, path: str, rule_id: str
 ) -> None:
-    decision = _decide("write_path:docs/*", "Write", path)
+    decision = _decide("write_path:docs/*", tool, path)
     assert decision.outcome == Outcome.REQUIRE_APPROVAL, decision
     assert rule_id in decision.matching_rule_ids
 

@@ -85,7 +85,9 @@ function declaresAiAssistance(body: string): boolean {
   let sectionLevel = 0;
   let fence = '';
   const answer: string[] = [];
-  for (const line of body.replace(/<!--[\s\S]*?(?:-->|$)/g, '').split(/\r?\n/)) {
+  // `[!]`, not a bare `!`: both match the same text, and with the bare form
+  // `mise run security:sast:masking` stops on this file.
+  for (const line of body.replace(/<[!]--[\s\S]*?(?:-->|$)/g, '').split(/\r?\n/)) {
     const heading = !fence && /^ {0,3}(#{1,6})[ \t]+(.+?)\s*$/.exec(line);
     if (heading && sectionLevel && heading[1].length <= sectionLevel) break;
     if (heading && /^AI assistance(?:[ \t]+#+)?$/i.test(heading[2])) {

@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from config import AGENT_WORKSPACE
 from context import _UNTRUSTED_BEGIN, _UNTRUSTED_END
 from models import HydratedContext, MemoryContext, RepoSetup, TaskConfig
 from prompt_builder import (
@@ -238,17 +239,19 @@ class TestGetSystemPrompt:
         # #248 Phase 3: the repo-less workflow's prompt must not carry git/branch/
         # PR placeholders — there is no repo for build_repoless_system_prompt to
         # substitute, so a leftover {repo_url}/{branch_name} would render literally.
+        # What the prompt says about a repository is filled per task
+        # (TestRepositoryOfARepoOptionalWorkflow).
         prompt = get_system_prompt("default/agent-v1")
         assert prompt is not get_system_prompt("coding/new-task-v1")
         for placeholder in ("{repo_url}", "{branch_name}", "{default_branch}", "{pr_number}"):
             assert placeholder not in prompt, f"repo-less prompt should not contain {placeholder}"
-        assert "repo-less" in prompt.lower()
 
     def test_web_research_has_its_own_registered_prompt(self):
         # PR review #296 finding #8: knowledge/web-research-v1 now has a
         # research-specialized prompt rather than silently degrading to the
         # generic default-agent prompt. It must be distinct from default/agent-v1,
-        # be research-flavored, and carry no repo placeholders (it is repo-less).
+        # be research-flavored, and carry no repo placeholders (a task of it may
+        # have no repository).
         prompt = get_system_prompt("knowledge/web-research-v1", repo_less=True)
         assert prompt != get_system_prompt("default/agent-v1")
         assert "research" in prompt.lower()
@@ -266,6 +269,69 @@ class TestGetSystemPrompt:
         assert get_system_prompt("knowledge/not-registered-yet-v1") == get_system_prompt(
             "coding/new-task-v1"
         )
+
+
+# The whole paragraph on the repository in the prompt of a task that has none.
+# The template holds its later sentences and prompt_builder its first: pinned
+# whole, so that an edit of either leaves what such a task is told as it is.
+_WITHOUT_A_REPOSITORY = {
+    "default/agent-v1": (
+        "\n\nThis task is **repo-less**: there is no GitHub repository, branch, or pull\n"
+        "request. Work from the task description (and any attachments provided) and\n"
+        "produce the requested output. Do not attempt to clone a repository, create a\n"
+        "branch, or open a pull request.\n\n"
+    ),
+    "knowledge/web-research-v1": (
+        "\n\nThis task is **repo-less**: there is no GitHub repository, branch, or pull\n"
+        "request. Your job is to research the question in the task description (and any\n"
+        "attachments provided) and produce a clear, well-sourced written result. Do not\n"
+        "attempt to clone a repository, create a branch, or open a pull request.\n\n"
+    ),
+}
+
+
+class TestRepositoryOfARepoOptionalWorkflow:
+    """default/agent-v1 and knowledge/web-research-v1 leave the repository optional,
+    and one template serves both tasks: what it says about a repository, and which
+    directory it calls the working directory, is filled in for the task."""
+
+    @pytest.mark.parametrize("workflow_id", sorted(_WITHOUT_A_REPOSITORY))
+    def test_task_without_a_repository_is_told_that_there_is_none(self, workflow_id):
+        config = _config(
+            repo_url="",
+            requires_repo=False,
+            task_id="t1",
+            resolved_workflow={"id": workflow_id, "version": "1.0.0"},
+        )
+
+        prompt = build_repoless_system_prompt(config, None, "")
+
+        assert _WITHOUT_A_REPOSITORY[workflow_id] in prompt
+        assert f"\nWorking directory: {AGENT_WORKSPACE}\n" in prompt
+        assert "coding/new-task-v1" not in prompt
+
+    @pytest.mark.parametrize("workflow_id", sorted(_WITHOUT_A_REPOSITORY))
+    def test_task_with_a_repository_is_told_to_read_its_clone(self, workflow_id):
+        config = _config(task_id="t1", resolved_workflow={"id": workflow_id, "version": "1.0.0"})
+        setup = RepoSetup(repo_dir="/workspace/t1", branch="b", default_branch="main")
+
+        prompt = build_system_prompt(config, setup, None, "")
+
+        # The clone, where the agent is started, not the workspace above it.
+        assert "\nWorking directory: /workspace/t1\n" in prompt
+        said = " ".join(prompt.split())
+        assert (
+            "The GitHub repository `owner/repo` is cloned at the working directory for you to read."
+            in said
+        )
+        assert "This workflow changes nothing in it and opens no pull request" in said
+        # A request for a change is answered with the workflow that makes one.
+        assert (
+            "begin your answer by saying that a pull request needs the workflow "
+            "`coding/new-task-v1`, and then describe the change." in said
+        )
+        assert "repo-less" not in prompt.lower()
+        assert "there is no GitHub repository" not in prompt
 
 
 class TestMemoryContextRendering:

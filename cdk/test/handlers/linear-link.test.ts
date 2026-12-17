@@ -27,6 +27,11 @@ jest.mock('@aws-sdk/lib-dynamodb', () => ({
   PutCommand: jest.fn((input: unknown) => ({ _type: 'Put', input })),
   DeleteCommand: jest.fn((input: unknown) => ({ _type: 'Delete', input })),
 }));
+// The pool holds every caller as an enabled user. What the handler answers another caller is in the suite of shared/account-link.
+jest.mock('@aws-sdk/client-cognito-identity-provider', () => ({
+  CognitoIdentityProviderClient: jest.fn(() => ({ send: jest.fn(async () => ({ Enabled: true })) })),
+  AdminGetUserCommand: jest.fn((input: unknown) => ({ input })),
+}));
 
 jest.mock('ulid', () => ({ ulid: jest.fn(() => 'REQ-ULID') }));
 
@@ -119,6 +124,7 @@ describe('linear-link handler', () => {
     expect(ddbSend).toHaveBeenCalledTimes(1);
   });
 
+  // Shown red: 'linear_user_id' left out of `responseAttrs`, the table name read from another variable, `link_method: 'slash_command'`, each alone in linear-link.ts (seeded locally on 5d81b278, 2026-12-16)
   test('writes confirmed mapping and deletes pending record on success', async () => {
     ddbSend
       .mockResolvedValueOnce({
@@ -130,8 +136,8 @@ describe('linear-link handler', () => {
           linear_user_id: 'user-uuid-1',
         },
       })
-      .mockResolvedValueOnce({}) // Put (confirmed mapping)
-      .mockResolvedValueOnce({}); // Delete (pending)
+      .mockResolvedValueOnce({ Attributes: { linear_workspace_id: 'workspace-uuid-1', linear_user_id: 'user-uuid-1' } }) // Delete (pending): returns the row
+      .mockResolvedValueOnce({}); // Put (confirmed mapping)
 
     const result = await handler(makeEvent({ code: 'link-3f8b4a2c' }, 'cognito-user-1'));
     expect(result.statusCode).toBe(200);
@@ -144,6 +150,19 @@ describe('linear-link handler', () => {
     const deleteCall = ddbSend.mock.calls.find(([cmd]) => cmd._type === 'Delete');
     expect(deleteCall).toBeTruthy();
     expect(deleteCall![0].input.Key.linear_identity).toBe('pending#link-3f8b4a2c');
+
+    expect(ddbSend.mock.calls.map(([cmd]) => cmd.input.TableName)).toEqual(['LinearMap', 'LinearMap', 'LinearMap']);
+    expect(putCall![0].input.Item.link_method).toBe('cli');
+    // What `bgagent linear link --output json` prints. The row above has no slug, name or e-mail address, so they are ''.
+    expect(JSON.parse(result.body).data).toEqual({
+      message: 'Linear account linked successfully.',
+      linear_workspace_id: 'workspace-uuid-1',
+      linear_workspace_slug: '',
+      linear_user_id: 'user-uuid-1',
+      linear_user_name: '',
+      linear_user_email: '',
+      linked_at: putCall![0].input.Item.linked_at,
+    });
   });
 
   test('dry_run returns the linked identity without writing or deleting', async () => {
@@ -210,7 +229,7 @@ describe('linear-link handler', () => {
           linear_user_id: 'u',
         },
       })
-      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ Attributes: { linear_workspace_id: 'w', linear_user_id: 'u' } })
       .mockResolvedValueOnce({});
 
     await handler(makeEvent({ code: '  link-3f8b4a2c  ' }, 'cognito-user-1'));

@@ -39,7 +39,7 @@ The orchestrator uses Lambda Durable Functions to manage the lifecycle durably -
 | `CANCELLED` | Task was cancelled by the user |
 | `TIMED_OUT` | Task exceeded the maximum allowed duration (~8 hours, the AgentCore max session duration; the orchestrator safety-net timer is slightly longer) |
 
-A task that is expected to open a new pull request ends as `FAILED`, not `COMPLETED`, when its agent reports success but leaves no commit on the task's branch, no pull request and no question. The platform expects a new pull request from every `coding/new-task-v1` task, and from a `default/agent-v1` or `knowledge/web-research-v1` task whose request names a repository. The agent of the last two is told to answer in its final message, so such a task ends this way each time the agent changes no file.
+A task that is expected to open a new pull request ends as `FAILED`, not `COMPLETED`, when its agent reports success but leaves no commit on the task's branch, no pull request and no question. The platform expects a new pull request from every `coding/new-task-v1` task.
 
 The error is "No change was delivered" (`deliverable=lost` in the `error_message`). Either the agent made no change, for example because the repository already had what you asked for, or its changes were lost before they reached the branch. The platform cannot tell which. Check the repository before you retry. If it has what you asked for, a retry ends the same way. [#751](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/751) tracks a way for the agent to report that no change was needed.
 
@@ -91,6 +91,8 @@ If a task fails with a `preflight_failed` event, the platform rejected the run b
 - `PR_NOT_FOUND_OR_CLOSED` - The specified PR does not exist or is already closed.
 - `PR_FROM_FORK` - The specified PR comes from a fork. The agent works on branches of the onboarded repository, and the branch of this PR is in the fork. Push the branch to the repository itself, open the PR from there, and submit the task for that PR.
 
+On the compute backends the stack deploys, pre-flight checks access to the repository with the platform's token, with which the agent clones and pushes. For a repository whose record names a token secret of its own, `REPO_NOT_FOUND_OR_NO_ACCESS` and `INSUFFICIENT_GITHUB_REPO_PERMISSIONS` are therefore about the platform's token: the `detail` then starts with `The platform's GitHub token, which the agent uses, cannot reach or push to <repo>:`, and the secret to update is the platform's (`bgagent github set-token` without `--repo`).
+
 To fix permission issues, update the GitHub PAT in AWS Secrets Manager and submit a new task. See [Developer guide - Repository preparation](/sample-autonomous-cloud-coding-agents/developer-guide/repository-preparation) for the full permissions table.
 
 ### Viewing logs
@@ -113,7 +115,7 @@ The status comment shows the task ID, the repository, the status, the last event
 
 ### Preview-deploy screenshots (optional)
 
-If your repo is wired to a deploy provider that publishes GitHub `deployment_status` events (Vercel, Amplify Hosting, Netlify, GitHub Actions custom CD, etc.), ABCA can capture a full-page screenshot of each preview URL and post it as an image comment on the open PR — and on the linked Linear issue if Linear is configured.
+If your repo is wired to a deploy provider that publishes GitHub `deployment_status` events (Vercel, Amplify Hosting, Netlify, GitHub Actions custom CD, etc.), ABCA can capture a full-page screenshot of each preview URL and post it as an image comment on the open PR — and, when a task started from Linear opened the PR, on that task's Linear issue.
 
 This runs independently of the agent: there's no LLM involved, just a Lambda that drives a headless browser via AgentCore Browser. End-to-end latency is typically 10–15 seconds after the deploy provider reports success.
 

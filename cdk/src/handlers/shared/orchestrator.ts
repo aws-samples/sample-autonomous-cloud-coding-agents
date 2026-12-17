@@ -24,7 +24,7 @@ import { TaskStatus, TERMINAL_STATUSES, VALID_TRANSITIONS, type TaskStatusType }
 import { evaluateAgentHeartbeat } from './agent-heartbeat';
 import { resolveRepositoryBackend } from './compute-backend';
 import type { SessionControlOptions, SessionHandle } from './compute-strategy';
-import { AttachmentBudgetExceededError, AttachmentConfigurationError, AttachmentResolutionError, hydrateContext, resolveGitHubToken } from './context-hydration';
+import { AttachmentBudgetExceededError, AttachmentConfigurationError, AttachmentResolutionError, MissingSecretError, SecretUnreadableError, hydrateContext, resolveGitHubToken } from './context-hydration';
 import { logger, type Logger } from './logger';
 import { writeMinimalEpisode } from './memory';
 import { readMicrovmImageMetadata } from './microvm/image-capability';
@@ -38,7 +38,7 @@ import { loadRepoConfig, type BlueprintConfig, type ComputeType } from './repo-c
 import { resolveUrlAttachments } from './resolve-url-attachments';
 import { APPROVAL_GATE_CAP_MAX, APPROVAL_GATE_CAP_MIN, type AgentAttachmentPayload, type AttachmentRecord, type TaskRecord } from './types';
 import { makeClient, makeDocClient } from './ua';
-import { computeTtlEpoch, DEFAULT_MAX_TURNS } from './validation';
+import { boundRepoLimit, computeTtlEpoch, DEFAULT_MAX_TURNS } from './validation';
 
 const ddb = makeDocClient();
 
@@ -420,8 +420,8 @@ export async function loadBlueprintConfig(task: TaskRecord): Promise<BlueprintCo
     compute_type: resolveRepositoryBackend(repoConfig?.compute_type, process.env.DEPLOYED_COMPUTE_TYPE),
     runtime_arn: repoConfig?.runtime_arn ?? RUNTIME_ARN,
     model_id: repoConfig?.model_id,
-    max_turns: repoConfig?.max_turns,
-    max_budget_usd: repoConfig?.max_budget_usd,
+    max_turns: boundRepoLimit('max_turns', repoConfig?.max_turns, log),
+    max_budget_usd: boundRepoLimit('max_budget_usd', repoConfig?.max_budget_usd, log),
     memory_token_budget: repoConfig?.memory_token_budget,
     system_prompt_overrides: repoConfig?.system_prompt_overrides,
     github_token_secret_arn: repoConfig?.github_token_secret_arn ?? process.env.GITHUB_TOKEN_SECRET_ARN,
@@ -549,6 +549,27 @@ async function storeAttachmentRecords(taskId: string, attachments: AttachmentRec
 }
 
 /**
+ * The failure of the GitHub-token read that a task's URL attachments on GitHub
+ * need. Its message names the secret and quotes a blocker reason: that is the
+ * platform's own text, and the failure is classified by it. The text of any other
+ * error, and of the error behind a blocker, goes to the log only.
+ */
+function githubTokenReadFailure(secretArn: string, err: unknown, log: Logger): AttachmentResolutionError {
+  log.error('Failed to resolve GitHub token for URL attachment fetch', {
+    error: err instanceof Error ? err.message : String(err),
+    cause: err instanceof Error && err.cause !== undefined ? String(err.cause) : undefined,
+  });
+  const blockerReason = err instanceof MissingSecretError || err instanceof SecretUnreadableError
+    ? ` Underlying error: ${err.message}`
+    : '';
+  return new AttachmentResolutionError(
+    'Failed to retrieve GitHub credentials needed to fetch URL attachment(s). ' +
+    `Ensure the GitHub token secret (${secretArn}) is accessible.${blockerReason}`,
+    { cause: err },
+  );
+}
+
+/**
  * Structural guard on the TaskRecord's persisted ``approval_gate_cap`` (the
  * human-in-the-loop approval limit) before we thread it into the agent payload.
  * The submit path bounds-checks the blueprint value before writing it
@@ -573,7 +594,7 @@ function isValidApprovalGateCap(value: unknown): value is number {
  * @param blueprintConfig - optional per-repo blueprint config.
  * @returns the assembled payload for the agent runtime.
  */
-// eslint-disable-next-line complexity -- predates the ceiling (81 when it landed); must not grow
+// eslint-disable-next-line complexity -- predates the ceiling (80, down from 81 when it landed); must not grow
 export async function hydrateAndTransition(task: TaskRecord, blueprintConfig?: BlueprintConfig): Promise<Record<string, unknown>> {
   const { log, correlation } = envelopeFor(task);
   await transitionTask(task.task_id, TaskStatus.SUBMITTED, TaskStatus.HYDRATING);
@@ -725,12 +746,7 @@ export async function hydrateAndTransition(task: TaskRecord, blueprintConfig?: B
         });
 
         if (hasGitHubUrl) {
-          throw new AttachmentResolutionError(
-            'Failed to retrieve GitHub credentials needed to fetch URL attachment(s). ' +
-            `Ensure the GitHub token secret (${githubTokenSecretArn}) is accessible. ` +
-            `Underlying error: ${err instanceof Error ? err.message : String(err)}`,
-            { cause: err },
-          );
+          throw githubTokenReadFailure(githubTokenSecretArn, err, log);
         }
 
         log.warn('Failed to resolve GitHub token for URL attachment fetch (no GitHub URLs in batch — proceeding)', {
@@ -801,8 +817,8 @@ export async function hydrateAndTransition(task: TaskRecord, blueprintConfig?: B
 
   // Registry cedar_policy_module assets (#246, PR 3) reach the agent through the
   // SAME cedar_policies payload field as inline blueprint policies, so they are
-  // byte-identical from the PolicyEngine's view (the cedar-parity contract holds
-  // by construction). Inline blueprint policies come first, then resolved modules.
+  // byte-identical from the PolicyEngine's view. Inline blueprint policies come
+  // first, then resolved modules.
   //
   // Fail-closed: a pinned module whose cedar_text is empty/whitespace must fail
   // the task, not be silently dropped — a dropped policy is usually a *deny* rule,

@@ -20,6 +20,7 @@
 import {
   AdminCreateUserCommand,
   AdminDeleteUserCommand,
+  AdminDisableUserCommand,
   AdminSetUserPasswordCommand,
   CognitoIdentityProviderClient,
   ListUsersCommand,
@@ -142,6 +143,16 @@ export async function adminInviteUser(
   }
 }
 
+/** Disable a user: Cognito then refuses its sign-in and issues it no new token. */
+export async function adminDisableUser(
+  ctx: CognitoAdminContext,
+  emailOrUsername: string,
+): Promise<void> {
+  const client = cognitoClient(ctx.region);
+  const username = await resolveCognitoUsername(client, ctx.userPoolId, emailOrUsername);
+  await client.send(new AdminDisableUserCommand({ UserPoolId: ctx.userPoolId, Username: username }));
+}
+
 export async function adminDeleteUser(
   ctx: CognitoAdminContext,
   emailOrUsername: string,
@@ -247,6 +258,27 @@ export function resolveUserEmailForDisplay(
   return emailByUsername.get(userId) ?? '-';
 }
 
+/** The user of the pool with this email, if any. */
+async function findUserByEmail(
+  client: CognitoIdentityProviderClient,
+  userPoolId: string,
+  email: string,
+): Promise<UserType | undefined> {
+  // Guard the ListUsers Filter interpolation: double-quote and backslash are
+  // filter metacharacters (and never valid in an email). Not every caller checks
+  // the email first (`admin revoke-links`, `budget --user`), so defend it here.
+  if (email.includes('"') || email.includes('\\')) {
+    throw new CliError(`Invalid email '${email}': contains a quote or backslash character.`);
+  }
+
+  const result = await client.send(new ListUsersCommand({
+    UserPoolId: userPoolId,
+    Filter: `email = "${email}"`,
+    Limit: 1,
+  }));
+  return result.Users?.[0];
+}
+
 /**
  * Resolve the Cognito `Username` for admin API calls.
  * Email-alias pools store a UUID in `Username` while the email lives in attributes.
@@ -260,25 +292,26 @@ export async function resolveCognitoUsername(
     return emailOrUsername;
   }
 
-  // Guard the ListUsers Filter interpolation: double-quote and backslash are
-  // filter metacharacters (and never valid in an email). Command-level callers
-  // run assertLikelyEmail, but this is exported, so defend it independently.
-  if (emailOrUsername.includes('"') || emailOrUsername.includes('\\')) {
-    throw new CliError(
-      `Invalid email '${emailOrUsername}': contains a quote or backslash character.`,
-    );
-  }
-
-  const result = await client.send(new ListUsersCommand({
-    UserPoolId: userPoolId,
-    Filter: `email = "${emailOrUsername}"`,
-    Limit: 1,
-  }));
-
-  const username = result.Users?.[0]?.Username;
+  const username = (await findUserByEmail(client, userPoolId, emailOrUsername))?.Username;
   if (!username) {
     throw new CliError(`User ${emailOrUsername} was not found in pool ${userPoolId}.`);
   }
 
   return username;
+}
+
+/**
+ * The `sub` attribute of the user with this email: the platform user id that tasks and
+ * account links are recorded under. The Cognito `Username` is not always that value.
+ */
+export async function resolveCognitoSub(ctx: CognitoAdminContext, email: string): Promise<string> {
+  const user = await findUserByEmail(cognitoClient(ctx.region), ctx.userPoolId, email);
+  if (!user) {
+    throw new CliError(`User ${email} was not found in pool ${ctx.userPoolId}.`);
+  }
+  const sub = user.Attributes?.find((a) => a.Name === 'sub')?.Value;
+  if (!sub) {
+    throw new CliError(`User ${email} has no sub attribute in pool ${ctx.userPoolId}.`);
+  }
+  return sub;
 }

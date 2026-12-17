@@ -27,6 +27,11 @@ jest.mock('@aws-sdk/lib-dynamodb', () => ({
   PutCommand: jest.fn((input: unknown) => ({ _type: 'Put', input })),
   DeleteCommand: jest.fn((input: unknown) => ({ _type: 'Delete', input })),
 }));
+// The pool holds every caller as an enabled user. What the handler answers another caller is in the suite of shared/account-link.
+jest.mock('@aws-sdk/client-cognito-identity-provider', () => ({
+  CognitoIdentityProviderClient: jest.fn(() => ({ send: jest.fn(async () => ({ Enabled: true })) })),
+  AdminGetUserCommand: jest.fn((input: unknown) => ({ input })),
+}));
 
 jest.mock('ulid', () => ({ ulid: jest.fn(() => 'REQ-ULID') }));
 
@@ -119,6 +124,7 @@ describe('jira-link handler', () => {
     expect(ddbSend).toHaveBeenCalledTimes(1);
   });
 
+  // Shown red: 'jira_account_id' left out of `responseAttrs`, the table name read from another variable, `link_method: 'slash_command'`, each alone in jira-link.ts (seeded locally on 5d81b278, 2026-12-16)
   test('writes confirmed mapping and deletes pending record on success', async () => {
     ddbSend
       .mockResolvedValueOnce({
@@ -130,8 +136,8 @@ describe('jira-link handler', () => {
           jira_account_id: 'acc-1',
         },
       })
-      .mockResolvedValueOnce({}) // Put (confirmed mapping)
-      .mockResolvedValueOnce({}); // Delete (pending)
+      .mockResolvedValueOnce({ Attributes: { jira_cloud_id: 'cloud-1', jira_account_id: 'acc-1' } }) // Delete (pending): returns the row
+      .mockResolvedValueOnce({}); // Put (confirmed mapping)
 
     const result = await handler(makeEvent({ code: 'link-3f8b4a2c' }, 'cognito-user-1'));
     expect(result.statusCode).toBe(200);
@@ -146,6 +152,19 @@ describe('jira-link handler', () => {
     const deleteCall = ddbSend.mock.calls.find(([cmd]) => cmd._type === 'Delete');
     expect(deleteCall).toBeTruthy();
     expect(deleteCall![0].input.Key.jira_identity).toBe('pending#link-3f8b4a2c');
+
+    expect(ddbSend.mock.calls.map(([cmd]) => cmd.input.TableName)).toEqual(['JiraMap', 'JiraMap', 'JiraMap']);
+    expect(putCall![0].input.Item.link_method).toBe('cli');
+    // What `bgagent jira link --output json` prints. The row above has no site URL, name or e-mail address, so they are ''.
+    expect(JSON.parse(result.body).data).toEqual({
+      message: 'Jira account linked successfully.',
+      jira_cloud_id: 'cloud-1',
+      jira_site_url: '',
+      jira_account_id: 'acc-1',
+      jira_user_name: '',
+      jira_user_email: '',
+      linked_at: putCall![0].input.Item.linked_at,
+    });
   });
 
   test('dry_run returns the linked identity without writing or deleting', async () => {
@@ -201,7 +220,7 @@ describe('jira-link handler', () => {
           jira_account_id: 'a',
         },
       })
-      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ Attributes: { jira_cloud_id: 'c', jira_account_id: 'a' } })
       .mockResolvedValueOnce({});
 
     await handler(makeEvent({ code: '  link-3f8b4a2c  ' }, 'cognito-user-1'));

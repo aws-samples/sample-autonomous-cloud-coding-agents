@@ -108,7 +108,7 @@ Add that URI to the app, re-run the same command, and it proceeds to consent. Th
 
 The signing secret is **required** the first time a workspace is onboarded — there is nothing to fall back to, and a workspace without its own secret fails every signature check while looking perfectly installed. On later runs the prompt offers to keep the stored one, so re-running (say, to re-authorize after a revocation) doesn't send you back to the Linear app page.
 
-All three values can also be passed as flags (`--client-id`, `--client-secret`, `--webhook-secret`) for non-interactive use; interactive is preferred so secrets stay out of shell history.
+`--client-id` passes the Client ID as an option. The two secrets are typed at the masked prompts; when standard input is piped, each prompt of the run reads its next line, in the order asked. On a later run an empty line at the signing-secret prompt keeps the stored secret.
 
 Finally it offers a picker so you can map your own Linear identity to your ABCA account — pick yourself. ([Why a picker is needed.](#why-the-two-step-handshake))
 
@@ -134,7 +134,7 @@ Pass `--label <name>` to use a trigger label other than `bgagent`. Also availabl
 
 `onboard-project` asks Linear which workspace owns the project and records it on the mapping, so a later webhook naming that project can be checked against the workspace whose signature it arrived with. Narrow the search with `--slug <slug>` when you know the workspace. If the Linear API is unreachable, `--workspace-id <uuid>` records an owner without verifying it — a wrong value routes the project's tasks nowhere.
 
-Mappings created before this was recorded have no owning workspace. `bgagent platform doctor` reports them. That is harmless while a stack has one workspace, since there is no other tenant a project could be steered at — but re-run `onboard-project` for each of them before onboarding a second workspace, with the same `--repo` and the same `--label`: the command rewrites the whole mapping, and without `--label` the trigger label goes back to `bgagent`.
+Mappings created before this was recorded have no owning workspace. `bgagent platform doctor` reports them. While a stack has one active workspace such a mapping works. On a stack with more than one, its project starts no new task until `onboard-project` is run again: an issue that gets the trigger label is answered with a comment that asks for the project to be onboarded again, and an agent session answers that the project isn't mapped. So re-run `onboard-project` for each of them before onboarding a second workspace, with the same `--repo` and the same `--label`: the command rewrites the whole mapping, and without `--label` the trigger label goes back to `bgagent`.
 
 ### Signing secrets in a multi-workspace install
 
@@ -310,7 +310,7 @@ Linear generates a fresh signing secret per webhook subscription. ABCA stores ea
 
 Linear's rate limits per installed app, per workspace: **5,000 requests/hour** and **3,000,000 complexity points/hour**. A typical task makes ~10 calls.
 
-Linear access tokens expire in 24h. On the Secrets Manager path ABCA refreshes via the stored `refresh_token` and writes the rotated token back; if Linear returns `invalid_grant` because a concurrent caller already refreshed, the resolver re-reads the secret and uses the fresh token. On the vault path AgentCore owns refresh entirely.
+Linear access tokens expire in 24h. On the Secrets Manager path a function that can store a workspace's token renews it via the stored `refresh_token` when it needs the token and less than 12 of its 24 hours remain, and writes the rotated token back. Those functions are the Linear webhook processor, the orchestrator, the fan-out consumer, the screenshot processor and the console's Linear function. If Linear returns `invalid_grant` because a concurrent caller already refreshed, the resolver re-reads the secret and uses the fresh token. A renewal ahead of expiry that fails leaves the stored token in use and logs `Linear OAuth token was not refreshed ahead of its expiry; using the stored token`, unless Linear rejected the refresh token (`Linear token refresh permanently rejected — workspace requires re-onboarding`). The orchestration reconciler, the stranded-orchestration sweep and the iteration heartbeat never renew a token: they use the stored one until it expires. On the vault path AgentCore owns refresh entirely.
 
 ## Troubleshooting
 
@@ -371,7 +371,8 @@ A `WARN … Ignoring Linear agent-mode webhook …` line names the offending wor
 - Does the registry row's `oauth_secret_arn` match it, with `status='active'`?
 - Check the webhook-processor logs, not the agent container — token resolution and attachment screening happen there, before the task is dispatched.
 - `WARN linear_reactions: HTTP 401 from Linear` — the refresh token was revoked Linear-side. Re-run `bgagent linear setup <slug>`.
-- `resolve_linear_api_token: stored token is expiring and the agent does not refresh` (agent log) — the agent read the stored token in its last minute or after it expired. The agent never renews the token itself; the next Lambda that needs one does. Until then that task posts no reactions and does not move the issue's state.
+- `resolve_linear_api_token: stored token is expiring and the agent does not refresh` (agent log) — the agent read the stored token in its last minute or after it expired. The agent never renews the token itself; a function that can store a renewed token does, the next time it needs the workspace's token (see [Limits and quotas](#limits-and-quotas)). Until then that task posts no reactions and does not move the issue's state.
+- `Stored Linear OAuth token has expired and this function does not refresh it` (log of the orchestration reconciler, the stranded-orchestration sweep or the iteration heartbeat) — that function does not renew a token and skips its Linear update; a function that can store the token renews it the next time it needs one. An epic's final rollup and its parent's state are tried again for about a day. The closing reply to an `@bgagent` iteration comment on an epic or one of its sub-issues is not posted later, and the comment's reaction and the sub-issue's state stay as they were: the pull request and `bgagent status <task-id>` show the result.
 - On the vault path, a "consent required" outcome means the grant is gone; re-run setup.
 
 ## Removing a workspace

@@ -24,16 +24,8 @@ from .deliverers import DELIVER_OUTCOMES as _DELIVER_OUTCOMES
 from .deliverers import DELIVERERS as _DELIVERERS
 from .deliverers import produced_outcomes as _deliverer_produces
 from .loader import WorkflowValidationError, validate_shape
-from .runner import STEP_HANDLERS
 
 # --- rule support data -------------------------------------------------------
-
-# Steps the runner has a handler for (rule 8). Derived from the runner's
-# STEP_HANDLERS registry — the single source of truth for "kind has a registered
-# handler" — rather than a hand-maintained copy that could silently drift from
-# the registry it is supposed to mirror. (Importing runner here is cycle-free:
-# runner imports only shell/models, never the validator.)
-_HANDLER_KINDS = frozenset(STEP_HANDLERS)
 
 # Steps that produce an external side effect — may not be marked on_failure:
 # continue (rule 12), and used by the repo-less shape check (rule 3).
@@ -51,7 +43,7 @@ _REPO_ONLY_KINDS = frozenset(
 # both the legacy 2-segment illustrative form (``registry://prompt/name``, still
 # used by the workflow-validation corpus) and the strict #246 3-segment form
 # (``registry://mcp_server/ns/name@^1.4.1``). The authoritative #246 grammar is
-# ``registry.ref.parse_ref`` (mirrored in registry/ref.ts); resolution enforces
+# ``parseRef`` in ``cdk/src/handlers/shared/registry/ref.ts``; resolution enforces
 # the strict form. The kind segment gains ``_`` (snake_case kinds) and an optional
 # ``@<constraint>`` suffix so a valid strict ref never fails this check.
 _BUILTIN_REF = re.compile(r"^builtin/[a-z][a-z0-9_]*$")
@@ -63,9 +55,9 @@ _REGISTRY_REF = re.compile(
 # read_only:true (rule 4, shape half is in the schema).
 _MUTATING_TOOLS = frozenset({"Write", "Edit"})
 
-# Reach that requires the elevated tier (rule 6). Maps to SECURITY.md's
-# "Extended (opt-in per repo)" scope: MCP servers and plugins. Declaring any of
-# these on a `standard` workflow exceeds the tier ceiling.
+# Reach that requires the elevated tier (rule 6): MCP servers, plugins and
+# skills. Declaring any of these on a `standard` workflow exceeds the tier
+# ceiling.
 _ELEVATED_ONLY_FIELDS = ("mcp_servers", "plugins", "skills")
 
 # Maps a required-input name (rule 9) to the hydration source that must supply
@@ -243,18 +235,14 @@ def _rule_7_repo_config_gating(data: dict[str, Any]) -> list[str]:
 
 
 def _rule_8_refs_resolve(data: dict[str, Any]) -> list[str]:
-    """Every step kind has a handler; every asset ref is syntactically resolvable.
+    """Every asset ref is syntactically resolvable.
 
     Includes ``deliver_artifact.target`` (an open string since the ADR-014
     addendum): it must name a registered deliverer in ``DELIVERERS``, so a typo
     is caught universally here rather than only when it collides with the
     primary terminal outcome (rule 11).
     """
-    msgs = [
-        f"step kind {kind!r} has no registered handler"
-        for kind in _step_kinds(data)
-        if kind not in _HANDLER_KINDS
-    ]
+    msgs = []
     for step in data.get("steps", []):
         if isinstance(step, dict) and step.get("kind") == "deliver_artifact":
             target = step.get("target")

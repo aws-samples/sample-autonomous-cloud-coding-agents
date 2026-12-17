@@ -17,6 +17,8 @@
  *  SOFTWARE.
  */
 
+import * as fs from 'fs';
+import * as path from 'path';
 import { ConflictException, ValidationException } from '@aws-sdk/client-agent-registry-control';
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import { handler } from '../../src/handlers/registry-publish';
@@ -160,6 +162,72 @@ describe('registry-publish handler: an mcp_server the agent could not load is re
     mockPublish.mockResolvedValue(publishedRecord);
     const res = await publish({ ...validBody, runtime });
     expect(res.statusCode).toBe(201);
+    expect(mockPublish).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('registry-publish handler: a cedar_policy_module without a statement, or larger than the agent loads, is refused', () => {
+  // The agent parses a pinned module when a task starts and fails the task on a text it cannot load.
+  // Publishing parses nothing: it looks for the opening of a statement and measures the text.
+  const FORBID = 'forbid (principal, action, resource);';
+  const publishModule = (cedarText: string): Promise<APIGatewayProxyResult> =>
+    publish({ ...validBody, kind: 'cedar_policy_module', name: 'guard', runtime: { cedar_text: cedarText } });
+
+  test.each([
+    ['prose', 'This module forbids a push to the main branch and permits everything else.'],
+    ['a policy in the JSON form of Cedar', JSON.stringify({ effect: 'forbid', principal: { op: 'All' }, action: { op: 'All' }, resource: { op: 'All' }, conditions: [] })],
+    ['a JSON document that holds the statement in a string', JSON.stringify({ cedar_text: FORBID })],
+    ['a keyword in upper case', 'FORBID (principal, action, resource);'],
+  ])('400 when cedar_text is %s, and nothing is published', async (_label, cedarText) => {
+    mockPublish.mockResolvedValue(publishedRecord);
+    const res = await publishModule(cedarText);
+    expect(res.statusCode).toBe(400);
+    const { error } = JSON.parse(res.body);
+    expect(error.code).toBe('VALIDATION_ERROR');
+    expect(error.message).toBe('cedar_policy_module runtime.cedar_text holds no permit or forbid statement.');
+    expect(mockPublish).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['a forbid statement with a space before the parenthesis', FORBID],
+    ['a permit statement without the space', 'permit(principal, action, resource);'],
+    ['annotations on the lines in front of the statement', `@tier("hard")\n@rule_id("no_push")\n${FORBID}`],
+    ['annotations directly in front of the statement', `@tier("hard")@rule_id("no_push")${FORBID}`],
+    ['a statement after a comment line', `// a push to main needs a person\n${FORBID}`],
+    ['an indented statement with a line break before the parenthesis', '\tforbid\n\t(principal, action, resource);'],
+    // The first statement is not seen, because a comment stands between the word and the parenthesis: the second decides.
+    // The agent refuses this text (two statements without annotations): the row holds the pattern only.
+    ['a statement directly after the semicolon of the one before it', `permit // everything else\n(principal, action, resource);${FORBID}`],
+  ])('201 with %s', async (_label, cedarText) => {
+    mockPublish.mockResolvedValue(publishedRecord);
+    const res = await publishModule(cedarText);
+    expect(res.statusCode).toBe(201);
+    expect(mockPublish).toHaveBeenCalledTimes(1);
+  });
+
+  test('201 at the size the agent loads for one task, 400 with both sizes one byte above it', async () => {
+    // The agent refuses more operator rules than this for one task, so the handler's copy of the number has to follow it.
+    const policy = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'agent', 'src', 'policy.py'), 'utf-8');
+    const [, kib, bytesPerKib] = /^POLICIES_MAX_BYTES: int = (\d+) \* (\d+)\b/m.exec(policy) ?? [];
+    const limit = Number(kib) * Number(bytesPerKib);
+    expect(limit).toBeGreaterThan(0);
+    // A statement that its comment pads, two bytes per character: a count of characters would publish both texts.
+    const head = `${FORBID} //`;
+    const atLimit = head + 'é'.repeat((limit - Buffer.byteLength(head)) / 2);
+    expect(Buffer.byteLength(atLimit)).toBe(limit);
+    mockPublish.mockResolvedValue(publishedRecord);
+
+    expect((await publishModule(atLimit)).statusCode).toBe(201);
+
+    // The byte above is a final newline: the agent measures the text as it is stored, white space at its ends included.
+    const res = await publishModule(`${atLimit}\n`);
+    expect(res.statusCode).toBe(400);
+    const { error } = JSON.parse(res.body);
+    expect(error.code).toBe('VALIDATION_ERROR');
+    expect(error.message).toBe(
+      `cedar_policy_module runtime.cedar_text is ${limit + 1} bytes of UTF-8. The agent's policy engine loads at most ${limit} bytes for one task, `
+      + "a repository's own rules and its policy modules together.",
+    );
     expect(mockPublish).toHaveBeenCalledTimes(1);
   });
 });

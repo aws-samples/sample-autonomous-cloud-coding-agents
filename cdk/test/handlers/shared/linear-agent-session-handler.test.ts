@@ -26,6 +26,7 @@ jest.mock('@aws-sdk/lib-dynamodb', () => ({
   DynamoDBDocumentClient: { from: jest.fn(() => ({ send: ddbSend })) },
   GetCommand: jest.fn((input: unknown) => ({ _type: 'Get', input })),
   PutCommand: jest.fn((input: unknown) => ({ _type: 'Put', input })),
+  ScanCommand: jest.fn((input: unknown) => ({ _type: 'Scan', input })),
   UpdateCommand: jest.fn((input: unknown) => ({ _type: 'Update', input })),
 }));
 
@@ -97,6 +98,7 @@ process.env.LINEAR_WEBHOOK_DEDUP_TABLE_NAME = 'LinearDedup';
 import { SESSION_STOP_CANCELLED_VIA } from '../../../src/handlers/shared/linear-agent-session-event';
 import { handleAgentSessionEvent } from '../../../src/handlers/shared/linear-agent-session-handler';
 import { resetSessionWorkspaceCacheForTests } from '../../../src/handlers/shared/linear-channel-metadata';
+import { logger } from '../../../src/handlers/shared/logger';
 
 const RESOLVED = {
   accessToken: 'lin_tok',
@@ -143,8 +145,11 @@ function prompted(activity: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
-/** DDB Get router: user mapping (linked unless overridden) + project mapping. */
-function ddbWith(opts: { linked?: boolean; mapping?: Record<string, unknown> | null } = {}): void {
+/**
+ * DDB router: user mapping (linked unless overridden), project mapping, and the
+ * registry scan, which finds `activeWorkspaces` active rows (one unless overridden).
+ */
+function ddbWith(opts: { linked?: boolean; mapping?: Record<string, unknown> | null; activeWorkspaces?: number } = {}): void {
   const linked = opts.linked ?? true;
   const mapping = opts.mapping === undefined
     ? { linear_project_id: 'project-1', repo: 'acme/web', status: 'active', linear_workspace_id: 'org-1' }
@@ -154,6 +159,9 @@ function ddbWith(opts: { linked?: boolean; mapping?: Record<string, unknown> | n
       return linked ? { Item: { platform_user_id: 'platform-user-1', status: 'active' } } : {};
     }
     if (cmd.input.TableName === 'LinearProjects') return mapping ? { Item: mapping } : {};
+    if (cmd.input.TableName === 'LinearWorkspaceRegistry' && (cmd as unknown as { _type: string })._type === 'Scan') {
+      return { Items: Array.from({ length: opts.activeWorkspaces ?? 1 }, (_, i) => ({ linear_workspace_id: `org-${i + 1}`, status: 'active' })) };
+    }
     if (cmd.input.TableName === 'Tasks') {
       const key = (cmd.input as unknown as { Key: { task_id: string } }).Key.task_id;
       return { Item: taskRecords.get(key) };
@@ -339,11 +347,50 @@ describe('handleAgentSessionEvent — created', () => {
     });
   });
 
-  test('a project mapping that predates the owning-workspace field is accepted, like the label path', async () => {
+  test('a project mapping that predates the owning-workspace field is accepted while one workspace is active, like the label path', async () => {
     ddbWith({ mapping: { linear_project_id: 'project-1', repo: 'acme/web', status: 'active' } });
     await handleAgentSessionEvent(created());
     expect(createTaskCoreMock).toHaveBeenCalledTimes(1);
     expect(createTaskCoreMock.mock.calls[0][0].repo).toBe('acme/web');
+    // The count is a consistent read of the registry.
+    expect(sent('LinearWorkspaceRegistry', 'Scan').map((c) => c.input.ConsistentRead)).toEqual([true]);
+  });
+
+  test('a project mapping that predates the owning-workspace field gets the not-mapped answer and creates no task when a second workspace is active', async () => {
+    const warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    try {
+      ddbWith({ mapping: { linear_project_id: 'project-1', repo: 'acme/web', status: 'active' }, activeWorkspaces: 2 });
+      await handleAgentSessionEvent(created());
+      expect(createTaskCoreMock).not.toHaveBeenCalled();
+      expect(activities().at(-1)).toEqual(expect.objectContaining({ type: 'error' }));
+      expect(String(activities().at(-1)!.body)).toContain('bgagent linear onboard-project');
+      expect(String(activities().at(-1)!.body)).not.toContain('acme/web');
+      // The refusal has a log line of its own, as on the label path.
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('more than one workspace is active'),
+        { issue_id: 'issue-1', linear_project_id: 'project-1', event_workspace_id: 'org-1' },
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  test('a mapping that names its workspace is not held up by a second workspace, and costs no registry scan', async () => {
+    ddbWith({ activeWorkspaces: 2 });
+    await handleAgentSessionEvent(created());
+    expect(createTaskCoreMock).toHaveBeenCalledTimes(1);
+    expect(sent('LinearWorkspaceRegistry', 'Scan')).toEqual([]);
+  });
+
+  test('a registry that cannot be counted throws so the async invoke retries, and creates no task', async () => {
+    ddbWith({ mapping: { linear_project_id: 'project-1', repo: 'acme/web', status: 'active' } });
+    const route = ddbSend.getMockImplementation()!;
+    ddbSend.mockImplementation(async (cmd: { _type: string; input: { TableName: string } }) => {
+      if (cmd._type === 'Scan') throw new Error('ProvisionedThroughputExceededException');
+      return route(cmd);
+    });
+    await expect(handleAgentSessionEvent(created())).rejects.toThrow('ProvisionedThroughputExceededException');
+    expect(createTaskCoreMock).not.toHaveBeenCalled();
   });
 
   test('points the issue at the new task only once it exists', async () => {
@@ -411,7 +458,7 @@ describe('handleAgentSessionEvent — created', () => {
     ddbWith({ mapping: null });
     await handleAgentSessionEvent(created());
     expect(createTaskCoreMock).not.toHaveBeenCalled();
-    expect(String(activities().at(-1)!.body)).toContain('bgagent linear map');
+    expect(String(activities().at(-1)!.body)).toContain('bgagent linear onboard-project');
   });
 
   test('a project mapping owned by another workspace is refused', async () => {

@@ -211,7 +211,17 @@ describe('jira-feedback: postIssueComment', () => {
       .fn()
       .mockRejectedValue(new Error('network down')) as unknown as typeof fetch;
 
-    await expect(reportIssueFailure(CTX, 'ENG-42', '❌ nope')).resolves.toBeUndefined();
+    await expect(reportIssueFailure(CTX, 'ENG-42', '❌ nope')).resolves.toBe(false);
+  });
+
+  test.each([
+    { jira: 'creates the comment', status: 201, body: '{"id":"10001"}', posted: true },
+    { jira: 'creates the comment and returns no id', status: 201, body: '{}', posted: true },
+    { jira: 'refuses the comment', status: 404, body: '{}', posted: false },
+  ])('reportIssueFailure resolves $posted when Jira $jira', async ({ status, body, posted }) => {
+    global.fetch = jest.fn().mockResolvedValue(mockResponse(status, body)) as unknown as typeof fetch;
+
+    await expect(reportIssueFailure(CTX, 'ENG-42', '❌ nope')).resolves.toBe(posted);
   });
 });
 

@@ -74,7 +74,7 @@ A high-volume team with ~500 preview deploys per month would add ~$5/month to th
 | Cost budget | Hard stop at budget | `max_budget_usd` cap (configurable $0.01–$100). Agent stops when budget is reached regardless of remaining turns. |
 | Task duration | Sub-linear (compute is cheap; tokens dominate) | AgentCore: 8-hour service limit; orchestrator: 9-hour `executionTimeout`. |
 | Prompt caching | 50–90% token cost reduction | Enable by default; cache system prompts and repo context. |
-| Concurrency | Linear with parallel tasks | Per-user and system-wide concurrency limits. |
+| Concurrency | Linear with parallel tasks | Per-user concurrency limit. |
 
 ## Cost at scale
 
@@ -108,7 +108,6 @@ For **AWS-native** chargeback of Bedrock spend (Cost Explorer / CUR 2.0 by `user
 | Monthly user/team hard stop | Admission check at 100% | Disabled per scope unless `--hard-stop` is set |
 | Session timeout | Orchestrator timeout | 9 hours |
 | Concurrency limit | Per-user atomic counter | 10 concurrent tasks |
-| System concurrency | System-wide counter | Account-level AgentCore quota |
 
 Monthly budgets use UTC calendar months and the same estimated `cost_usd` stored on terminal tasks. The TaskTable stream consumer transactionally increments the user and captured Cognito-team rollups and writes a task marker so duplicate stream delivery cannot double count. Admission checks every configured applicable scope; any scope at 100% with hard stop enabled rejects a new task. In-flight tasks continue and can overshoot because their final cost is unknown until termination.
 

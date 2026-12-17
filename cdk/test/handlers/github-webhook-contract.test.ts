@@ -58,15 +58,6 @@ jest.mock('../../src/handlers/shared/linear-feedback', () => ({
   postIssueComment: (...args: unknown[]) => postIssueCommentMock(...args),
 }));
 
-const findLinearIssueMock = jest.fn();
-const extractLinearIdentifierMock = jest.fn();
-const extractFromBranchMock = jest.fn();
-jest.mock('../../src/handlers/shared/linear-issue-lookup', () => ({
-  findLinearIssueByIdentifier: (...args: unknown[]) => findLinearIssueMock(...args),
-  extractLinearIdentifier: (...args: unknown[]) => extractLinearIdentifierMock(...args),
-  extractLinearIdentifierFromBranch: (...args: unknown[]) => extractFromBranchMock(...args),
-}));
-
 const deliverJiraMock = jest.fn();
 jest.mock('../../src/handlers/shared/jira-deployment-preview', () => ({
   deliverJiraDeploymentPreview: (...args: unknown[]) => deliverJiraMock(...args),

@@ -31,6 +31,25 @@ def log(prefix: str, text: str):
         pass
 
 
+def put_log_event(log_group: str, stream: str, message: str) -> None:
+    """Put one event, stamped now, on ``stream`` of ``log_group``; create the stream if needed.
+
+    The message is written as given. Raises on failure: what a lost event is worth is the
+    caller's decision.
+    """
+    from aws_session import platform_client
+
+    region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
+    client = platform_client("logs", region_name=region)
+    with contextlib.suppress(client.exceptions.ResourceAlreadyExistsException):
+        client.create_log_stream(logGroupName=log_group, logStreamName=stream)
+    client.put_log_events(
+        logGroupName=log_group,
+        logStreamName=stream,
+        logEvents=[{"timestamp": int(time.time() * 1000), "message": message}],
+    )
+
+
 def log_error_cw(message: str, *, task_id: str | None = None) -> None:
     """Emit an ERROR line to stdout AND the APPLICATION_LOGS CloudWatch group.
 
@@ -77,20 +96,7 @@ def _log_error_cw_blocking(log_group: str, task_id: str | None, stamped: str) ->
     warnings. Failures are swallowed (any surfaceable alarm should
     fire on the absence of the expected stream, not on this helper).
     """
-    try:
-        from aws_session import platform_client
-
-        region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
-        client = platform_client("logs", region_name=region)
-        stream = f"agent_error/{task_id or 'unknown'}"
-        with contextlib.suppress(client.exceptions.ResourceAlreadyExistsException):
-            client.create_log_stream(logGroupName=log_group, logStreamName=stream)
-        client.put_log_events(
-            logGroupName=log_group,
-            logStreamName=stream,
-            logEvents=[{"timestamp": int(time.time() * 1000), "message": stamped}],
-        )
-    except Exception:  # noqa: S110 - best-effort telemetry; stdout path already logged
+    with contextlib.suppress(Exception):
         # Intentionally silent. The caller (``log_error_cw``) has
         # already written the same message to stdout via the regular
         # ``log("ERROR", ...)`` path, so a CloudWatch delivery failure
@@ -98,7 +104,7 @@ def _log_error_cw_blocking(log_group: str, task_id: str | None, stamped: str) ->
         # degrades it to the runtime-DEFAULT log group. Raising here
         # would unwind the daemon thread mid-shutdown and emit a
         # confusing secondary traceback during a primary failure.
-        pass
+        put_log_event(log_group, f"agent_error/{task_id or 'unknown'}", stamped)
 
 
 def truncate(text: str, max_len: int = 200) -> str:
@@ -124,10 +130,12 @@ def slugify(text: str, max_len: int = 40) -> str:
     return text or "task"
 
 
-# The credentials the agent puts into its own environment. Every repository
-# command inherits them (see ``_clean_env``), so a build that prints its
-# environment, or the agent running ``printenv``, writes them into the log. The
-# patterns below know GitHub token shapes only; these are redacted by value.
+# The credentials that can be in the agent's environment: the GitHub token, which
+# the agent puts there, and those of an issue tracker when a local run exports
+# them. Every repository command inherits them (see ``_clean_env``), so a build
+# that prints its environment, or the agent running ``printenv``, writes them
+# into the log. The patterns below know GitHub token shapes only; these are
+# redacted by value.
 _SECRET_ENV_VARS = (
     "GITHUB_TOKEN",
     "GH_TOKEN",
@@ -140,11 +148,39 @@ _SECRET_ENV_VARS = (
 # mangle unrelated text that happens to contain it.
 _MIN_REDACTABLE_SECRET_LEN = 12
 
+# The credentials of the task's issue tracker. They are kept here and not in the
+# environment, which every command the agent starts inherits.
+_held_secrets: dict[str, str] = {}
+
+
+def hold_secret(name: str, value: str) -> None:
+    """Keep ``value`` in this process under ``name``, outside the environment.
+
+    A value that is not a string raises ``TypeError``, as it does in
+    ``os.environ``: the values come from a secret's JSON, and ``redact_secrets``
+    reads every held value for each line that is logged.
+    """
+    if not isinstance(value, str):
+        raise TypeError(f"{name}: str expected, not {type(value).__name__}")
+    _held_secrets[name] = value
+
+
+def held_secret(name: str) -> str:
+    """The value held under ``name``. Without one, the environment variable of
+    that name (a local run that exports it), else ``""``."""
+    return _held_secrets.get(name) or os.environ.get(name, "")
+
+
+def drop_held_secrets(*names: str) -> None:
+    """Forget what is held under ``names``; without a name, everything held."""
+    for name in names or tuple(_held_secrets):
+        _held_secrets.pop(name, None)
+
 
 def redact_secrets(text: str) -> str:
     """Redact tokens and secrets from log output."""
-    for name in _SECRET_ENV_VARS:
-        secret = os.environ.get(name, "")
+    secrets = [os.environ.get(name, "") for name in _SECRET_ENV_VARS]
+    for secret in secrets + list(_held_secrets.values()):
         if len(secret) >= _MIN_REDACTABLE_SECRET_LEN:
             text = text.replace(secret, "***")
     # GitHub and generic token-like values.
