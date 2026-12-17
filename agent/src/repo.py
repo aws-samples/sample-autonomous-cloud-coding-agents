@@ -472,7 +472,8 @@ def _task_pushes(config: TaskConfig) -> bool:
     """Whether the task's post-hooks will push, by the rules they apply.
 
     Read-only workflows never push. A workflow whose primary outcome is an
-    artifact clones for context and delivers a document instead of a PR
+    artifact, or that leaves the repository optional, clones for context and
+    delivers a document or a comment instead of a PR
     (``Workflow.delivers_repo_artifact``). A workflow whose ``ensure_pr`` step
     uses the ``resolve`` strategy only looks up the existing PR
     (``Workflow.ensure_pr_strategy``). Both are the rules the pipeline's post-hooks

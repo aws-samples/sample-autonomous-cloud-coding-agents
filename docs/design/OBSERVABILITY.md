@@ -47,7 +47,7 @@ flowchart TB
 | `task.context_hydration` | GitHub issue fetch + prompt assembly |
 | `task.repo_setup` | Clone, branch, mise install, initial build (clone and branch only for a workflow that leaves the repository optional) |
 | `task.agent_execution` | Claude Agent SDK invocation |
-| `task.post_hooks` | Safety-net commit, build/lint verification, PR creation; for a task with a repository that delivers an artifact, the delivery of the answer instead |
+| `task.post_hooks` | Safety-net commit, build/lint verification, PR creation; for a task with a repository whose workflow delivers an artifact or leaves the repository optional, the delivery of the answer instead |
 
 Root span attributes (`task.id`, `repo.url`, `agent.model`, `agent.cost_usd`, `build.passed`, `pr.url`, etc.) enable CloudWatch querying and filtering.
 

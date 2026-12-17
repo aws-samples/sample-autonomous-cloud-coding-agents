@@ -277,11 +277,13 @@ def _deliver_plan_artifact(
     prompt: str,
     agent_result,
 ) -> str | None:
-    """Deliver the result of an artifact workflow's task that has a repository.
+    """Deliver the result of a task that has a repository and opens no pull request.
 
-    Such a workflow is one whose primary terminal outcome is an ARTIFACT — a
-    document — rather than a PR. It clones the repo for context but produces no code
-    change, so the build/PR post-hooks do not apply. This delivers the agent's final
+    Its workflow is one whose primary terminal outcome is an ARTIFACT — a document —
+    rather than a PR, or one that leaves the repository optional and delivers a
+    comment (``Workflow.delivers_repo_artifact``). The task clones the repo for
+    context but produces no code change, so the build/PR post-hooks do not apply.
+    This delivers the agent's final
     result text through each ``deliver_artifact`` step of the workflow, in order:
     to the target the step names (``s3`` when it names none), between the step's
     ``start`` and ``succeeded`` or ``failed`` milestones, as the workflow runner does
@@ -1594,7 +1596,9 @@ def run_task(  # noqa: C901 -- 44, down from 53 when the ceiling of 15 was set; 
             # knowledge/web-research-v1, for a task whose request names a
             # repository (without one they take the repo-less path above). A
             # workflow that requires a repository takes it by the same contract
-            # (terminal_outcomes.primary), not by a workflow id. The rule is
+            # (terminal_outcomes.primary), not by a workflow id; one that leaves the
+            # repository optional takes it whatever its outcome, and delivers a
+            # comment where that is its outcome. The rule is
             # Workflow.delivers_repo_artifact, which the push preflight in
             # repo.setup_repo applies too, so a task it skips never pushes.
             artifact_workflow = _workflow.delivers_repo_artifact
