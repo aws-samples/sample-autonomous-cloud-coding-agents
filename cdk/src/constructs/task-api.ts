@@ -31,7 +31,7 @@ import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as wafv2 from 'aws-cdk-lib/aws-wafv2';
 import { NagSuppressions } from 'cdk-nag';
 import { Construct } from 'constructs';
-import { ATTACHMENT_OBJECT_KEY_PREFIX } from '../handlers/shared/storage-names';
+import { grantAttachmentStorage, grantTaskCreation, taskCreationEnvironment, type TaskCreationInputs } from './task-creation';
 
 /** Default task-record retention used for TTL computation (days). */
 const DEFAULT_TASK_RETENTION_DAYS = 90;
@@ -374,15 +374,6 @@ function signedWebhookXssAlarm(scope: Construct, webAcl: wafv2.CfnWebACL, paths:
   });
 }
 
-/** Inline attachments: store the screened file, remove it when task creation fails after the upload. */
-function grantInlineAttachmentStorage(fn: lambda.NodejsFunction, bucket?: s3.IBucket): void {
-  if (!bucket) return;
-  fn.addToRolePolicy(new iam.PolicyStatement({
-    actions: ['s3:PutObject', 's3:DeleteObject'],
-    resources: [bucket.arnForObjects(`${ATTACHMENT_OBJECT_KEY_PREFIX}*`)],
-  }));
-}
-
 /**
  * CDK construct that creates the Task API — an API Gateway REST API backed by
  * Cognito User Pool authentication and Lambda handler integrations.
@@ -664,18 +655,9 @@ export class TaskApi extends Construct {
     };
 
     // --- Lambda handlers ---
-    const createTaskEnv: Record<string, string> = { ...commonEnv };
-    createTaskEnv.REPO_TABLE_NAME = props.repoTable.tableName;
-    if (props.orchestratorFunctionArn) {
-      createTaskEnv.ORCHESTRATOR_FUNCTION_ARN = props.orchestratorFunctionArn;
-    }
-    createTaskEnv.GUARDRAIL_ID = props.guardrailId;
-    createTaskEnv.GUARDRAIL_VERSION = props.guardrailVersion;
-    if (props.attachmentsBucket) {
-      createTaskEnv.ATTACHMENTS_BUCKET_NAME = props.attachmentsBucket.bucketName;
-    }
-    createTaskEnv.BUDGET_TABLE_NAME = props.budgetTable.tableName;
-    createTaskEnv.USER_POOL_ID = this.userPool.userPoolId;
+    const taskCreationInputs: TaskCreationInputs = { ...props, userPool: this.userPool };
+    // commonEnv first: the template keeps the order in which the variables are set.
+    const createTaskEnv: Record<string, string> = { ...commonEnv, ...taskCreationEnvironment(taskCreationInputs) };
 
     const createTaskFn = new lambda.NodejsFunction(this, 'CreateTaskFn', {
       entry: path.join(handlersDir, 'create-task.ts'),
@@ -862,7 +844,7 @@ export class TaskApi extends Construct {
       ],
     }));
 
-    grantInlineAttachmentStorage(createTaskFn, props.attachmentsBucket);
+    grantAttachmentStorage(createTaskFn, props.attachmentsBucket);
 
     // --- Confirm-uploads Lambda (presigned upload flow) ---
     let confirmUploadsFn: lambda.NodejsFunction | undefined;
@@ -1341,35 +1323,7 @@ export class TaskApi extends Construct {
       props.webhookTable.grantReadWriteData(deleteWebhookFn);
       props.webhookTable.grantReadData(webhookAuthorizerFn);
 
-      // Webhook task creation needs same grants as createTask
-      props.taskTable.grantReadWriteData(webhookCreateTaskFn);
-      props.taskEventsTable.grantReadWriteData(webhookCreateTaskFn);
-      props.repoTable.grantReadData(webhookCreateTaskFn);
-      props.budgetTable.grantReadData(webhookCreateTaskFn);
-      webhookCreateTaskFn.addToRolePolicy(new iam.PolicyStatement({
-        actions: ['cognito-idp:AdminListGroupsForUser'],
-        resources: [this.userPool.userPoolArn],
-      }));
-
-      if (props.orchestratorFunctionArn) {
-        webhookCreateTaskFn.addToRolePolicy(new iam.PolicyStatement({
-          actions: ['lambda:InvokeFunction'],
-          resources: [props.orchestratorFunctionArn],
-        }));
-      }
-
-      webhookCreateTaskFn.addToRolePolicy(new iam.PolicyStatement({
-        actions: ['bedrock:ApplyGuardrail'],
-        resources: [
-          Stack.of(this).formatArn({
-            service: 'bedrock',
-            resource: 'guardrail',
-            resourceName: props.guardrailId,
-          }),
-        ],
-      }));
-
-      grantInlineAttachmentStorage(webhookCreateTaskFn, props.attachmentsBucket);
+      grantTaskCreation(webhookCreateTaskFn, taskCreationInputs);
 
       // Secrets Manager grants — prefix-scoped
       const secretArnPrefix = Stack.of(this).formatArn({

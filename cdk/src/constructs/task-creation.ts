@@ -64,6 +64,15 @@ export function taskCreationEnvironment(inputs: TaskCreationInputs): Record<stri
   return environment;
 }
 
+/** Attachment storage: store the screened file, remove it when task creation fails after the upload. Without a bucket, no statement. */
+export function grantAttachmentStorage(fn: lambda.Function, bucket?: s3.IBucket): void {
+  if (!bucket) return;
+  fn.addToRolePolicy(new iam.PolicyStatement({
+    actions: ['s3:PutObject', 's3:DeleteObject'],
+    resources: [bucket.arnForObjects(`${ATTACHMENT_OBJECT_KEY_PREFIX}*`)],
+  }));
+}
+
 /**
  * Gives `fn` the access that task creation needs, for the inputs that are given. The statements
  * enter the policy of the role in the order of these grants: another order rewrites that policy
@@ -94,10 +103,5 @@ export function grantTaskCreation(fn: lambda.Function, inputs: TaskCreationInput
       }),
     ],
   }));
-  if (inputs.attachmentsBucket) {
-    fn.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['s3:PutObject', 's3:DeleteObject'],
-      resources: [inputs.attachmentsBucket.arnForObjects(`${ATTACHMENT_OBJECT_KEY_PREFIX}*`)],
-    }));
-  }
+  grantAttachmentStorage(fn, inputs.attachmentsBucket);
 }
