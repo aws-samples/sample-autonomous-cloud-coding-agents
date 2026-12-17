@@ -230,17 +230,6 @@ export const CHANNEL_DEFAULTS: Record<NotificationChannel, ReadonlySet<string>> 
  *  does not require a matching edit here. */
 const CHANNELS = Object.keys(CHANNEL_DEFAULTS) as readonly NotificationChannel[];
 
-/** Union of every channel's currently-subscribed events. Used as the
- *  outer guard: events no channel cares about short-circuit before we
- *  spin up dispatchers, keeping the stream-processor narrow. */
-function unionSubscribedTypes(): ReadonlySet<string> {
-  const u = new Set<string>();
-  for (const ch of CHANNELS) {
-    for (const t of CHANNEL_DEFAULTS[ch]) u.add(t);
-  }
-  return u;
-}
-
 /** Tight-loop suppression to bound spam per task for chatty agents. The
  *  hard cap is per Lambda invocation (not global) so a pathological
  *  agent can at worst emit `MAX_EVENTS_PER_TASK_PER_INVOCATION` events
@@ -342,7 +331,8 @@ export function effectiveEventType(event: FanOutEvent): string {
  *  dispatchers. Matches on the unwrapped effective event type so
  *  ``agent_milestone`` carriers route by their milestone name. */
 export function shouldFanOut(event: FanOutEvent): boolean {
-  return unionSubscribedTypes().has(effectiveEventType(event));
+  const effective = effectiveEventType(event);
+  return CHANNELS.some((ch) => CHANNEL_DEFAULTS[ch].has(effective));
 }
 
 /**
