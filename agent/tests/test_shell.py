@@ -48,6 +48,9 @@ class TestSlugify:
     def test_only_special_chars(self):
         assert slugify("!!!") == "task"
 
+    def test_whitespace_and_dashes(self):
+        assert slugify("  a--b  c  ") == "a-b-c"
+
 
 class TestRedactSecrets:
     def test_ghp_token(self):

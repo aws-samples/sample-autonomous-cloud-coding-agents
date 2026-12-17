@@ -653,6 +653,7 @@ class TestTaskOfARepositoryOptionalWorkflowThatNamesARepository:
         assert _holding_the_token(run.getenv) == _GITHUB_TOKEN_VARIABLES
         assert run.config.github_token == _TASK_ENVIRON["GITHUB_TOKEN"]
 
+    # Shown red: repository-optional task never cloned (seeded locally on 5d81b278, 2026-12-16)
     @pytest.mark.parametrize("workflow_id", _OPTIONAL)
     def test_answer_is_delivered_and_nothing_is_built_or_opened_as_a_pull_request(
         self, workflow_id
@@ -661,6 +662,7 @@ class TestTaskOfARepositoryOptionalWorkflowThatNamesARepository:
             _agent_succeeded(result_text=_ANSWER), resolved_workflow=_workflow(workflow_id)
         )
 
+        run.setup_repo.assert_called_once()
         for post_hook in (
             run.reconcile_agent_branch,
             run.ensure_committed,
