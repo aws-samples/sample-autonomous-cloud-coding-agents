@@ -99,7 +99,7 @@ A workflow file has the following top-level fields. (Full machine-readable schem
 | `hydration` | object | ✓ | Which context sources to assemble: any of `issue`, `pull_request`, `memory`, `attachments`, `urls`, `task_description`. Repo-less workflows omit `issue`/`pull_request`. |
 | `agent_config` | object | ✓ | Everything that shapes the SDK session: `{ tier, model?, allowed_tools, mcp_servers, cedar_policy_modules, skills, plugins, subagents, prompt_fragments }`. Asset kinds mirror the [#246](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/246) registry vocabulary. See [Agent configuration: the three planes](#agent-configuration-the-three-planes). `tier`+`allowed_tools` required; the rest optional. `skills`/`plugins`/`subagents`/`prompt_fragments` are **registry-resolved (Phase 4)** — declared now, ignored by the runner until #246. |
 | `agent_config.model` | object | – | Optional preferred Bedrock model `{ id, allow_task_override? }` — see [Model selection](#model-selection). A *suggestion*, bounded by the repo Blueprint / platform allow-list and per-task budget; omit to inherit the default. |
-| `repo_config` | object | – | How this workflow relates to a **source-control repository**: `{ provider (default github), discover (default true), ignore: [claude_md\|rules\|subagents\|settings\|mcp] }`. `provider` is a VCS abstraction (see [VCS provider abstraction](#vcs-provider-abstraction)); `discover`/`ignore` gate config discovered from the cloned repo (`CLAUDE.md`, `.claude/`, `.mcp.json`). Must be `discover:false` (and `provider` is N/A) when `requires_repo:false`. |
+| `repo_config` | object | – | How this workflow relates to a **source-control repository**: `{ provider (optional), discover (default true), ignore: [claude_md\|rules\|subagents\|settings\|mcp] }`. `provider` is normally omitted: the repo key decides it (see [VCS provider abstraction](#vcs-provider-abstraction)); a set value constrains the workflow to repos of that provider; `discover`/`ignore` gate config discovered from the cloned repo (`CLAUDE.md`, `.claude/`, `.mcp.json`). Must be `discover:false` (and `provider` is N/A) when `requires_repo:false`. |
 | `steps` | Step[] | ✓ | Ordered pipeline phases (see [Step kinds](#step-kinds)). |
 | `required_inputs` | object | – | Validation contract, e.g. `{ one_of: [issue_number, task_description] }` or `{ all_of: [pr_number] }`. Replaces the scattered required-input checks. |
 | `terminal_outcomes` | object | ✓ | What "done" *produces* — `pr_url` \| `review_posted` \| `artifact` \| `comment`. Records the expected artifact; it does **not** override success inference (see [Success inference](#success-inference-terminal-outcomes-and-convergence)). |
@@ -163,7 +163,7 @@ agent_config:
   allowed_tools: [Bash, Read, Write, Edit, Glob, Grep, WebFetch]
   cedar_policy_modules: [builtin/hard_deny, builtin/soft_deny]
 repo_config:
-  provider: github          # the only implemented provider today; named explicitly so multi-provider is non-breaking later
+  # no provider: the repo key decides it (ADR-030), so one file serves every provider
   discover: true            # load the repo's CLAUDE.md / .claude/rules / .mcp.json and layer agent_config on top
 required_inputs:
   one_of: [issue_number, task_description]
@@ -311,7 +311,7 @@ The mapping from intent → provider implementation lives behind a **`VcsProvide
 | repo permission pre-flight | GitHub GraphQL `viewerPermission` | provider equivalent |
 | token | `github_token_secret_arn` (Blueprint) | provider token secret |
 
-Scope discipline for #248: **`github` is the only implemented provider** — adding others is explicitly out of scope and is its own issue. What #248 buys is the *naming*: the schema field exists, `ensure_pr`/`post_review`/`pr_url` are understood as the GitHub realization of generic "change proposal" / "review" / "proposal URL" concepts, and the agent-side handlers dispatch through a `VcsProvider` seam rather than calling `gh` inline. The validator rejects any `provider` other than `github` for now (a clear "not yet implemented" error, not a silent fallback). This is a low-cost forward-compatibility investment: name the abstraction now, implement one backend, avoid a schema/contract break when a second provider is funded.
+Scope discipline for #248: **`github` is the only implemented provider** — adding others is explicitly out of scope and is its own issue. What #248 buys is the *naming*: the schema field exists, `ensure_pr`/`post_review`/`pr_url` are understood as the GitHub realization of generic "change proposal" / "review" / "proposal URL" concepts, and the agent-side handlers dispatch through a `VcsProvider` seam rather than calling `gh` inline. Under ADR-030 ([#1032](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/pull/1032)) the provider is derived from the repo key (a bare `owner/repo` is github.com; other hosts use `<provider>:<host>/<path>`), so the bundled workflows omit `repo_config.provider` and an omitted value means "the repo's provider". The validator accepts any provider in the vocabulary; whether it is implemented is checked when a task is admitted, and a workflow that sets a provider is rejected at blueprint load (and again before clone) when the repo key names a different one. This is a low-cost forward-compatibility investment: name the abstraction now, implement one backend, avoid a schema/contract break when a second provider is funded.
 
 ### Replacing the Cedar principal
 
@@ -442,7 +442,7 @@ Enforced at author time (CDK synth / CI lint over `agent/workflows/**`) and at r
 11. `terminal_outcomes.primary` is consistent with the steps (e.g. `pr_url` requires an `ensure_pr` step; `artifact` requires a `deliver_artifact` step).
 12. A side-effecting step (`ensure_pr`, `post_review`, `deliver_artifact`) may not declare `on_failure: continue` (see [Step execution semantics](#step-execution-semantics)).
 13. **Model allow-list:** `agent_config.model.id`, if set, is on the platform/Blueprint allow-list (checked at the create-task boundary; unpermitted ⇒ admission failure, not silent downgrade).
-14. **VCS provider:** `repo_config.provider` must be `github` until other backends are implemented; any other value is a clear "provider not yet supported" error.
+14. **VCS provider:** `repo_config.provider`, when set, must be in the `VcsProvider` vocabulary (`contracts/constants.json` `git_providers.vocabulary`). Implemented-ness and the match with the repo key's provider are checked at task admission, not here (ADR-030 §1).
 
 > The `id`/`version` consistency (`-vN` ↔ semver major) in rule 1 and the cross-field rules above are checked by the **loader/validator**, not by JSON Schema alone (Schema validates each field's shape; the conditional `allOf` blocks cover rules 3–4 and 7).
 

@@ -54,7 +54,8 @@ export interface AgentMemoryProps {
  *   duration, self-feedback) for pattern recognition
  *
  * Namespace design:
- *   Events are written with `actorId = "owner/repo"` and `sessionId = taskId`.
+ *   Events are written with `actorId = memoryActorId(repo)` (the repo key itself
+ *   when it matches the actorId pattern, ADR-030 §6) and `sessionId = taskId`.
  *   The extraction strategies use namespace templates to place extracted records
  *   into hierarchical paths keyed by repository:
  *

@@ -27,12 +27,14 @@ import {
   WORKFLOW_MODEL_ALLOWLIST,
   disallowedWorkflowModel,
   getWorkflowDescriptor,
+  providerMismatch,
   isValidWorkflowRef,
   resolveWorkflowRef,
   resolveWorkflowRefError,
   workflowIsReadOnly,
   workflowRequiresRepo,
   workflowUsesPr,
+  workflowProviderMismatch,
 } from '../../../src/handlers/shared/workflows';
 
 describe('isValidWorkflowRef', () => {
@@ -198,6 +200,11 @@ describe('CDK descriptors stay in sync with agent/workflows/**', () => {
       const yamlModelId = model?.id as string | undefined;
       expect(descriptor!.modelId).toBe(yamlModelId);
 
+      // ADR-030 §1 mirror: the descriptor's provider matches the YAML's
+      // repo_config.provider (undefined when the workflow leaves it to the key).
+      const repoConfig = (doc.repo_config ?? {}) as Record<string, unknown>;
+      expect(descriptor!.provider).toBe(repoConfig.provider as string | undefined);
+
       // And any declared model must itself be on the platform allow-list —
       // otherwise the workflow ships un-submittable (every task 400s at rule 13).
       if (yamlModelId !== undefined) {
@@ -351,5 +358,29 @@ describe('disallowedWorkflowModel (WORKFLOWS.md rule 13)', () => {
     }
     const ungranted = WORKFLOW_MODEL_ALLOWLIST.filter((id) => !grantedForms.has(id));
     expect(ungranted).toEqual([]);
+  });
+});
+
+describe('workflowProviderMismatch (ADR-030 §9)', () => {
+  test('a workflow that omits the provider runs on any repo key', () => {
+    expect(workflowProviderMismatch('coding/new-task-v1', 'acme/web')).toBeUndefined();
+    expect(workflowProviderMismatch('coding/new-task-v1', 'gitlab:gitlab.com/group/project')).toBeUndefined();
+  });
+
+  test('every shipped coding workflow leaves the provider to the key', () => {
+    for (const id of ['coding/new-task-v1', 'coding/pr-iteration-v1', 'coding/pr-review-v1', 'coding/restack-v1']) {
+      expect(getWorkflowDescriptor(id)?.provider).toBeUndefined();
+    }
+  });
+
+  test('a set provider must match the key', () => {
+    expect(providerMismatch('x/v1', 'github', 'acme/web')).toBeUndefined();
+    expect(providerMismatch('x/v1', 'github', 'gitlab:gitlab.com/group/project'))
+      .toBe("workflow 'x/v1' requires provider 'github', but repo 'gitlab:gitlab.com/group/project' is on 'gitlab'");
+    expect(providerMismatch('x/v1', 'gitlab', 'acme/web')).toContain("is on 'github'");
+  });
+
+  test('an unknown workflow id is not a provider mismatch', () => {
+    expect(workflowProviderMismatch('nope/missing-v1', 'acme/web')).toBeUndefined();
   });
 });

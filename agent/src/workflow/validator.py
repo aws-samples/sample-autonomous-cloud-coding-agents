@@ -20,6 +20,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from repo_key import GIT_PROVIDER_VOCABULARY
+
 from .deliverers import DELIVER_OUTCOMES as _DELIVER_OUTCOMES
 from .deliverers import DELIVERERS as _DELIVERERS
 from .deliverers import produced_outcomes as _deliverer_produces
@@ -357,11 +359,18 @@ def _rule_12_side_effect_no_continue(data: dict[str, Any]) -> list[str]:
     return msgs
 
 
-def _rule_14_provider_github(data: dict[str, Any]) -> list[str]:
+def _rule_14_provider_in_vocabulary(data: dict[str, Any]) -> list[str]:
+    """``repo_config.provider``, when set, names a provider in the vocabulary (ADR-030 §1).
+
+    Whether that provider is implemented is checked when a task is admitted, not
+    here: a workflow file is valid for a provider before the platform runs it.
+    An omitted provider means "use the repo's provider".
+    """
     rc = data.get("repo_config") or {}
     provider = rc.get("provider")
-    if provider is not None and provider != "github":
-        return [f"VCS provider {provider!r} is not yet supported (only 'github')"]
+    if provider is not None and provider not in GIT_PROVIDER_VOCABULARY:
+        known = ", ".join(GIT_PROVIDER_VOCABULARY)
+        return [f"VCS provider {provider!r} is not a known provider ({known})"]
     return []
 
 
@@ -382,7 +391,7 @@ _CROSS_FIELD_RULES = [
     ("rule-9", _rule_9_required_inputs_satisfiable),
     ("rule-11", _rule_11_outcome_step_consistency),
     ("rule-12", _rule_12_side_effect_no_continue),
-    ("rule-14", _rule_14_provider_github),
+    ("rule-14", _rule_14_provider_in_vocabulary),
 ]
 
 

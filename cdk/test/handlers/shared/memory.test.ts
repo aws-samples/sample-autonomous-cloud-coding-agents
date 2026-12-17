@@ -35,7 +35,7 @@ jest.mock('../../../src/handlers/shared/logger', () => ({
   },
 }));
 
-import { hashContent, loadMemoryContext, writeMinimalEpisode } from '../../../src/handlers/shared/memory';
+import { hashContent, loadMemoryContext, toMemoryActorId, writeMinimalEpisode } from '../../../src/handlers/shared/memory';
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -468,5 +468,17 @@ describe('cross-language hash parity', () => {
 
   test.each<{ input: string; sha256: string; note: string }>(vectors)('SHA-256 matches fixture: $note', ({ input, sha256 }) => {
     expect(hashContent(input)).toBe(sha256);
+  });
+});
+
+describe('toMemoryActorId (ADR-030 §6)', () => {
+  test('a key that matches the actorId pattern maps to itself', () => {
+    expect(toMemoryActorId('acme/web')).toBe('acme/web');
+  });
+  test('a key with a period is hashed, matching the agent', () => {
+    expect(toMemoryActorId('acme/site.js')).toBe('github_5687ba87ec2a616192bfb8436d198ee4');
+  });
+  test('a user namespace passes through', () => {
+    expect(toMemoryActorId('user:cog-sub-123')).toBe('user:cog-sub-123');
   });
 });
