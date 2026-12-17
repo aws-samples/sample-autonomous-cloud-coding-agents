@@ -84,8 +84,8 @@ export interface FanOutConsumerProps {
    * other "guarded by prop" grants (taskTable, repoTable,
    * githubTokenSecret): a deployment without Slack onboarding gets no
    * dangling IAM permission to ``bgagent/slack/*``. Typically passed
-   * as ``Stack.of(this).formatArn({ ..., resourceName:
-   * 'bgagent/slack/*' })``. Found in PR #79 review (#2 CRITICAL).
+   * as ``secretArnPattern(this, 'bgagent/slack/*')``
+   * (integration-parts.ts). Found in PR #79 review (#2 CRITICAL).
    */
   readonly slackSecretArnPattern?: string;
 

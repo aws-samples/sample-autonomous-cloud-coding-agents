@@ -408,8 +408,8 @@ class TestResolveAllowedTools:
         assert _resolve_allowed_tools(config) == ["Bash", "Read", "Write", "Edit"]
 
     def test_empty_list_falls_back_to_full_surface(self):
-        # Legacy/batch callers that never resolved a workflow get the built-in
-        # full surface (preserves pre-#248 behavior). A copy, not the shared list.
+        # A config built without a workflow (only tests build one) gets the
+        # built-in full surface. A copy, not the shared list.
         config = _config(allowed_tools=[], read_only=False)
         resolved = _resolve_allowed_tools(config)
         assert resolved == _FULL_TOOL_SURFACE

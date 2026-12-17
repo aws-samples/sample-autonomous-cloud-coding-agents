@@ -265,8 +265,8 @@ async function findUserByEmail(
   email: string,
 ): Promise<UserType | undefined> {
   // Guard the ListUsers Filter interpolation: double-quote and backslash are
-  // filter metacharacters (and never valid in an email). Command-level callers
-  // run assertLikelyEmail, but the two resolvers below are exported, so defend it here.
+  // filter metacharacters (and never valid in an email). Not every caller checks
+  // the email first (`admin revoke-links`, `budget --user`), so defend it here.
   if (email.includes('"') || email.includes('\\')) {
     throw new CliError(`Invalid email '${email}': contains a quote or backslash character.`);
   }
