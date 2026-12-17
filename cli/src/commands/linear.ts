@@ -1031,7 +1031,7 @@ export function makeLinearCommand(): Command {
         'Finish a hosted consent: the authorization code shown on the consent page. Uses the PKCE '
         + 'verifier saved by the first run, so it must be the same machine and the same workspace.',
       )
-      // eslint-disable-next-line complexity -- predates the ceiling (90, down from 115 when it landed); must not grow
+      // eslint-disable-next-line complexity -- predates the ceiling (87, down from 115 when it landed); must not grow
       .action(async (slug: string, opts) => {
         assertWorkspaceSlug(slug);
         const config = loadConfig();
@@ -1144,9 +1144,7 @@ export function makeLinearCommand(): Command {
         // is on the vault, and which workspace the slug is registered to. No `.catch`:
         // a read that failed is not "no row". Read before `--code` uses up the saved
         // consent below, so that a failed read does not cost the operator that consent.
-        const priorRow = workspaceRegistryTable
-          ? await findWorkspaceRowBySlug(makeDocClient({ region }), workspaceRegistryTable, slug)
-          : undefined;
+        const priorRow = await findWorkspaceRowBySlug(makeDocClient({ region }), workspaceRegistryTable, slug);
 
         // HOSTED FINISH. `--code` resumes the consent an earlier run started: the
         // PKCE verifier and `state` come from the saved pending entry (the code alone
@@ -1621,16 +1619,7 @@ export function makeLinearCommand(): Command {
         // ─── Step 5: Persist registry + user-mapping rows ─────────────
         const ddb = makeDocClient({ region });
 
-        // Best-effort: the team keys (the ENG of ENG-42) go on the registry row, where they
-        // help an operator tell apart two rows that share a slug. No code reads them.
-        const teamKeysResult = await queryLinearTeamKeys(`Bearer ${linearAccessToken}`);
-        if (!teamKeysResult.ok) {
-          console.log(
-            '  ⚠ Could not read this workspace\'s Linear team keys; the registry row is written '
-            + 'without them (they only help tell apart two rows that share a slug).',
-          );
-        }
-        const teamKeys = teamKeysResult.ok ? teamKeysResult.keys : [];
+        const teamKeys = await teamKeysForRegistryRow(linearAccessToken);
 
         // Provenance of the signing secret, recorded so verification can tell a
         // workspace's OWN secret from a copy of another workspace's. Derived from where
@@ -1966,15 +1955,7 @@ export function makeLinearCommand(): Command {
         console.log(` ✓ (${secretName})`);
 
         // ─── Persist registry + user-mapping rows ──────────────────────
-        // Team keys for the registry row (see the same call in `setup`).
-        const teamKeysResult = await queryLinearTeamKeys(`Bearer ${tokenResponse.access_token}`);
-        if (!teamKeysResult.ok) {
-          console.log(
-            '  ⚠ Could not read this workspace\'s Linear team keys; the registry row is written '
-            + 'without them (they only help tell apart two rows that share a slug).',
-          );
-        }
-        const teamKeys = teamKeysResult.ok ? teamKeysResult.keys : [];
+        const teamKeys = await teamKeysForRegistryRow(tokenResponse.access_token);
         await ddb.send(new PutCommand({
           TableName: workspaceRegistryTable!,
           Item: {
@@ -2897,6 +2878,17 @@ export async function queryLinearTeamKeys(authorizationHeader: string): Promise<
   } catch (err) {
     return { ok: false, error: err };
   }
+}
+
+/** The team keys for a workspace's registry row: those {@link queryLinearTeamKeys} reads, or none and a warning when the query fails. */
+async function teamKeysForRegistryRow(accessToken: string): Promise<string[]> {
+  const result = await queryLinearTeamKeys(`Bearer ${accessToken}`);
+  if (result.ok) return result.keys;
+  console.log(
+    '  ⚠ Could not read this workspace\'s Linear team keys; the registry row is written '
+    + 'without them (they only help tell apart two rows that share a slug).',
+  );
+  return [];
 }
 
 /** A project as `list-projects` reads it from Linear. */
