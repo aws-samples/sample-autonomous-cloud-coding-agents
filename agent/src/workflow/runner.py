@@ -285,15 +285,15 @@ def _handle_run_agent(step: Step, ctx: StepContext) -> StepOutcome:
     from runner import run_agent
 
     # Fail loud rather than run an unguided agent: an empty system prompt means
-    # no handler/caller built it. The repo-bound path builds it in
-    # hydrate_context (from the RepoSetup); the repo-less path builds it in
+    # the caller did not build it. The repo-bound path builds it in
+    # pipeline.run_task (build_system_prompt); the repo-less path builds it in
     # _run_repoless_task (via build_repoless_system_prompt) before run_workflow.
     # An empty prompt here is a wiring bug — better an attributable failed step
     # than a silently context-free SDK loop.
     if not ctx.system_prompt:
         raise ValueError(
-            "run_agent reached with an empty system prompt — no clone_repo/"
-            "hydrate_context step (or caller) built ctx.system_prompt."
+            "run_agent reached with an empty system prompt — the caller did not "
+            "build ctx.system_prompt."
         )
 
     cwd = ctx.setup.repo_dir if ctx.setup else AGENT_WORKSPACE

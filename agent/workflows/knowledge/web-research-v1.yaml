@@ -13,8 +13,9 @@ id: knowledge/web-research-v1
 version: 1.0.0
 domain: knowledge
 description: >-
-  Research a topic and deliver a cited artifact. No repo: works from the task
-  description, attachments, and fetched URLs; the result is uploaded to S3.
+  Research a topic and deliver a cited artifact. No repo required: works from
+  the task description, attachments, and fetched URLs; the result is uploaded
+  to S3.
 guidance: >-
   Select for open-ended research / summarisation requests that have no codebase
   — e.g. "summarise these papers", "research approaches to X and cite sources".

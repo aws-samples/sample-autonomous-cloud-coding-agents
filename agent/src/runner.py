@@ -38,11 +38,12 @@ from clarification_tool import (
 )
 from config import AGENT_WORKSPACE
 from gateway_tools import GATEWAY_SERVER_NAME, build_gateway_server
-from hooks import _map_strings, _screened
+from hooks import _map_strings
 from models import AgentResult, TaskConfig, TokenUsage
 from output_scanner import scan_tool_output
 from progress_writer import _ProgressWriter
 from shell import _clean_env, log, log_error_cw, truncate
+from task_state import _screened
 from telemetry import _TrajectoryWriter
 
 
@@ -330,7 +331,8 @@ def _initialize_policy_engine_and_hooks(
 
 
 # The built-in full tool surface, used when a config carries no workflow tool
-# list (legacy/batch callers that never resolved a workflow).
+# list: a TaskConfig built without build_config (tests). The list of a workflow
+# file has at least one entry.
 _FULL_TOOL_SURFACE = ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "WebFetch"]
 # Tools that mutate the working tree — dropped from the SDK surface for any
 # read-only workflow.
@@ -560,7 +562,7 @@ def _register_gateway_server(mcp_servers: dict[str, Any], task_repo: str) -> Non
         log("AGENT", "AgentCore Gateway tool bridge registered (mcp__abca_gateway__*)")
 
 
-async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 was set); must not grow
+async def run_agent(  # noqa: C901 -- 39, down from 40 since #904 (37 when the ceiling of 15 was set); must not grow
     prompt: str,
     system_prompt: str,
     config: TaskConfig,
@@ -764,8 +766,6 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
                         elif block.name == "Bash":
                             cmd = tool_input.get("command", "")
                             log("TOOL", f"Bash: {truncate(_screened(cmd), 300)}")
-                        elif block.name in ("Read", "Glob", "Grep"):
-                            log("TOOL", f"{block.name}: {truncate(str(screened_input))}")
                         elif block.name in ("Write", "Edit"):
                             path = tool_input.get("file_path", "")
                             log("TOOL", f"{block.name}: {_screened(str(path))}")

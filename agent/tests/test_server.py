@@ -1770,15 +1770,12 @@ class TestMicrovmRunHookRejections:
 class TestMicrovmRunHookHeaderPosture:
     """No AgentCore Runtime sits in front of this call.
 
-    So there is no session-id header and no workload access token — the same
-    env-var identity posture the ECS backend already has (ADR-021 sub-decision 3,
-    identity delta). Asserted so a future reader does not mistake the empty
-    values for a bug.
+    So there is no session-id header — the same env-var identity posture the ECS
+    backend already has (ADR-021 sub-decision 3, identity delta). Asserted so a
+    future reader does not mistake the empty value for a bug.
     """
 
-    def test_session_id_and_workload_token_resolve_empty(
-        self, client, monkeypatch, baked_platform_env
-    ):
+    def test_session_id_resolves_empty(self, client, monkeypatch, baked_platform_env):
         # `baked_platform_env`: this envelope carries no `platform_config`, which
         # since review N2 requires the effective env to supply the required values
         # (a legacy image that bakes its own). This class is about the

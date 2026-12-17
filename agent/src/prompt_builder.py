@@ -101,14 +101,13 @@ def build_repoless_system_prompt(
     The repo-bound :func:`build_system_prompt` requires a ``RepoSetup`` (branch,
     default_branch, setup notes); a repo-less task has none. This builds the
     repo-less template (no git/branch/PR placeholders), substituting only
-    task_id/workspace/max_turns, the working directory (the workspace), the
+    task_id/max_turns, the working directory (the workspace), the
     sentence that there is no repository and the rendered memory context, then
     appends the same Blueprint overrides + channel guidance as the repo-bound path.
     """
     workflow_id = (config.resolved_workflow or {}).get("id", REPO_LESS_DEFAULT_WORKFLOW_ID)
     system_prompt = get_system_prompt(workflow_id, repo_less=True)
     system_prompt = system_prompt.replace("{task_id}", config.task_id)
-    system_prompt = system_prompt.replace("{workspace}", AGENT_WORKSPACE)
     system_prompt = system_prompt.replace("{working_directory}", AGENT_WORKSPACE)
     system_prompt = system_prompt.replace("{repository}", _NO_REPOSITORY)
     system_prompt = system_prompt.replace("{max_turns}", str(config.max_turns))

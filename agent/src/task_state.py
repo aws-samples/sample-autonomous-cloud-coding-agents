@@ -138,7 +138,8 @@ def write_running(task_id: str) -> None:
 
 
 def _screened(text: str) -> str:
-    """Return *text* as the task record may hold it.
+    """Return *text* as the task record, a delivered artifact, an event or a log
+    line may hold it.
 
     What the scanner of tool output hides is replaced, and what the redaction
     of the log lines hides. Both know most credentials only whole: screen a

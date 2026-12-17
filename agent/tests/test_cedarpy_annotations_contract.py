@@ -20,9 +20,9 @@ from pathlib import Path
 # cedarpy. Without cedarpy it must fail the run, not drop out of it.
 import cedarpy
 
-# A cedarpy bump is made by hand, in a change of its own: run this module,
-# test_policy_builtin_rules.py and test_policy_three_outcome.py against the new
-# version, then change the version here and in pyproject.toml.
+# A cedarpy bump is made by hand, in a change of its own: run the suites that
+# agent/AGENTS.md names for it ("Built-in Cedar rules") against the new version,
+# then change the version here and in pyproject.toml.
 _PINNED_CEDARPY = "4.12.2"
 
 _ANNOTATED_POLICY = (
