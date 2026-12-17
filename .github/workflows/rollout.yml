@@ -1,0 +1,75 @@
+# Publishing a release rolls it out to every customer deployment of the Bilanc factory: the factory API
+# (bilanc-factory-backend, POST /admin/rollout) deploys the latest release to each deployment at another one,
+# through its usual preflight and CodeBuild deploy. New deployments build the latest release as well.
+#
+# Runs in the "customer-rollout" environment, which holds the variable FACTORY_API_URL (the factory API's base
+# URL) and the secret FACTORY_OPERATOR_TOKEN (the API's FACTORY_OPERATOR_TOKEN). Add required reviewers to it to
+# approve each rollout before it starts. Does nothing while the variable is unset.
+name: Roll out release
+on:
+  release:
+    # Published, or a pre-release made a release. Drafts and pre-releases are not rolled out.
+    types: [released]
+  workflow_dispatch: {}
+permissions: {}
+concurrency:
+  group: rollout
+  cancel-in-progress: false
+jobs:
+  rollout:
+    name: Deploy the release to customer deployments
+    runs-on: ubuntu-latest
+    environment: customer-rollout
+    timeout-minutes: 75
+    steps:
+      - name: Call the factory API
+        env:
+          API_URL: ${{ vars.FACTORY_API_URL }}
+          OPERATOR_TOKEN: ${{ secrets.FACTORY_OPERATOR_TOKEN }}
+          # Empty when run by hand: the API then rolls out the latest release.
+          RELEASE: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          # Checked here, not in the job's `if`: an environment's variables are not known before the job starts.
+          if [ -z "$API_URL" ]; then echo "::notice::FACTORY_API_URL is not set; nothing rolled out"; exit 0; fi
+          if [ -z "$OPERATOR_TOKEN" ]; then echo "::error::FACTORY_OPERATOR_TOKEN is not set"; exit 1; fi
+          body="$(jq -n --arg release "$RELEASE" 'if $release == "" then {} else {release: $release} end')"
+          rollout() {
+            # Safe to retry: the API leaves a deployment that is already deploying or at the release alone.
+            # curl retries 5xx and 429 answers and network errors; other answers are handled below.
+            status="$(curl -sS --retry 5 --retry-all-errors --retry-delay 20 --max-time 600 \
+              -X POST "${API_URL%/}/admin/rollout" \
+              -H "Authorization: Bearer $OPERATOR_TOKEN" -H "Content-Type: application/json" \
+              -d "$body" -o rollout.json -w '%{http_code}')"
+            if [ "$status" = 409 ]; then
+              # The release asked for is no longer the latest. A newer release's own run rolls that one out
+              # (runs queue in the `rollout` concurrency group), so this run stops rather than deploy it.
+              jq -r '.detail' rollout.json || cat rollout.json
+              echo "::notice::A newer release is the latest now; its own run rolls it out"
+              exit 0
+            fi
+            if [ "$status" != 200 ]; then
+              cat rollout.json
+              echo "::error::The factory API answered $status"
+              exit 1
+            fi
+            jq . rollout.json
+          }
+          rollout
+          # From here on, ask for the release this run started with, even when run by hand without a tag: the
+          # API would otherwise resolve the latest release on every call, and could switch to a newer one.
+          body="$(jq -c '{release: .abca_ref}' rollout.json)"
+          # A deployment still building an older release is listed under `waiting`: it can only be deployed
+          # once that build ends, and each call records the builds that ended. So call again until none waits.
+          deadline=$(( $(date +%s) + 3600 ))
+          while [ "$(jq '.waiting | length' rollout.json)" -gt 0 ]; do
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::Deployments still building an older release after an hour; see .waiting above"
+              exit 1
+            fi
+            echo "$(jq '.waiting | length' rollout.json) deployment(s) still building an older release; checking again in a minute"
+            sleep 60
+            rollout
+          done
+          jq -e '.failed | length == 0' rollout.json > /dev/null || {
+            echo "::error::Some deployments could not be deployed; see .failed above"; exit 1; }
