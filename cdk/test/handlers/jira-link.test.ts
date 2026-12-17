@@ -124,6 +124,7 @@ describe('jira-link handler', () => {
     expect(ddbSend).toHaveBeenCalledTimes(1);
   });
 
+  // Shown red: 'jira_account_id' left out of `responseAttrs`, the table name read from another variable, `link_method: 'slash_command'`, each alone in jira-link.ts (seeded locally on 5d81b278, 2026-12-16)
   test('writes confirmed mapping and deletes pending record on success', async () => {
     ddbSend
       .mockResolvedValueOnce({
@@ -151,6 +152,19 @@ describe('jira-link handler', () => {
     const deleteCall = ddbSend.mock.calls.find(([cmd]) => cmd._type === 'Delete');
     expect(deleteCall).toBeTruthy();
     expect(deleteCall![0].input.Key.jira_identity).toBe('pending#link-3f8b4a2c');
+
+    expect(ddbSend.mock.calls.map(([cmd]) => cmd.input.TableName)).toEqual(['JiraMap', 'JiraMap', 'JiraMap']);
+    expect(putCall![0].input.Item.link_method).toBe('cli');
+    // What `bgagent jira link --output json` prints. The row above has no site URL, name or e-mail address, so they are ''.
+    expect(JSON.parse(result.body).data).toEqual({
+      message: 'Jira account linked successfully.',
+      jira_cloud_id: 'cloud-1',
+      jira_site_url: '',
+      jira_account_id: 'acc-1',
+      jira_user_name: '',
+      jira_user_email: '',
+      linked_at: putCall![0].input.Item.linked_at,
+    });
   });
 
   test('dry_run returns the linked identity without writing or deleting', async () => {

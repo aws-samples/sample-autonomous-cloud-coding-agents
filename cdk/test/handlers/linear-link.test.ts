@@ -124,6 +124,7 @@ describe('linear-link handler', () => {
     expect(ddbSend).toHaveBeenCalledTimes(1);
   });
 
+  // Shown red: 'linear_user_id' left out of `responseAttrs`, the table name read from another variable, `link_method: 'slash_command'`, each alone in linear-link.ts (seeded locally on 5d81b278, 2026-12-16)
   test('writes confirmed mapping and deletes pending record on success', async () => {
     ddbSend
       .mockResolvedValueOnce({
@@ -149,6 +150,19 @@ describe('linear-link handler', () => {
     const deleteCall = ddbSend.mock.calls.find(([cmd]) => cmd._type === 'Delete');
     expect(deleteCall).toBeTruthy();
     expect(deleteCall![0].input.Key.linear_identity).toBe('pending#link-3f8b4a2c');
+
+    expect(ddbSend.mock.calls.map(([cmd]) => cmd.input.TableName)).toEqual(['LinearMap', 'LinearMap', 'LinearMap']);
+    expect(putCall![0].input.Item.link_method).toBe('cli');
+    // What `bgagent linear link --output json` prints. The row above has no slug, name or e-mail address, so they are ''.
+    expect(JSON.parse(result.body).data).toEqual({
+      message: 'Linear account linked successfully.',
+      linear_workspace_id: 'workspace-uuid-1',
+      linear_workspace_slug: '',
+      linear_user_id: 'user-uuid-1',
+      linear_user_name: '',
+      linear_user_email: '',
+      linked_at: putCall![0].input.Item.linked_at,
+    });
   });
 
   test('dry_run returns the linked identity without writing or deleting', async () => {

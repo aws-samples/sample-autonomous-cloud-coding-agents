@@ -118,6 +118,7 @@ describe('slack-link handler', () => {
     expect(ddbSend).toHaveBeenCalledTimes(1);
   });
 
+  // Shown red: `responseAttrs: []`, the table name read from another variable, `link_method: 'cli'`, each alone in slack-link.ts (seeded locally on 5d81b278, 2026-12-16)
   test('writes confirmed mapping and deletes pending record on success', async () => {
     ddbSend
       .mockResolvedValueOnce({
@@ -143,6 +144,32 @@ describe('slack-link handler', () => {
     const deleteCall = ddbSend.mock.calls.find(([cmd]) => cmd._type === 'Delete');
     expect(deleteCall).toBeTruthy();
     expect(deleteCall![0].input.Key.slack_identity).toBe('pending#ABC123');
+
+    expect(ddbSend.mock.calls.map(([cmd]) => cmd.input.TableName)).toEqual(['SlackMap', 'SlackMap', 'SlackMap']);
+    expect(putCall![0].input.Item.link_method).toBe('slash_command');
+    // What `bgagent slack link` prints.
+    expect(JSON.parse(result.body).data).toEqual({
+      message: 'Slack account linked successfully.',
+      slack_team_id: 'T1',
+      slack_user_id: 'U_slack',
+      linked_at: putCall![0].input.Item.linked_at,
+    });
+  });
+
+  // Shown red: `dryRun: true` in slack-link.ts (seeded locally on 5d81b278, 2026-12-16)
+  test('links when the body asks for a dry run: the Slack route has none', async () => {
+    ddbSend
+      .mockResolvedValueOnce({
+        Item: { slack_identity: 'pending#ABC123', status: 'pending', ttl: FUTURE_TTL, slack_team_id: 'T1', slack_user_id: 'U1' },
+      })
+      .mockResolvedValueOnce({ Attributes: { slack_team_id: 'T1', slack_user_id: 'U1' } })
+      .mockResolvedValueOnce({});
+
+    const result = await handler(makeEvent({ code: 'ABC123', dry_run: true }, 'cognito-user-1'));
+
+    expect(result.statusCode).toBe(200);
+    expect(JSON.parse(result.body).data.dry_run).toBeUndefined();
+    expect(ddbSend.mock.calls.map(([cmd]) => cmd._type)).toEqual(['Get', 'Delete', 'Put']);
   });
 
   test('normalizes the code (uppercase, trimmed)', async () => {
