@@ -237,6 +237,21 @@ describe('AgentStack', () => {
     }
   });
 
+  // Inside a Lambda function the repository lookup throws without the table, and the guardrail screen
+  // without the guardrail: the orchestrator would fail every task that names a repository, and every
+  // task whose issue or pull request it screens.
+  // Shown red: no repoTable on the TaskOrchestrator of AgentStack (seeded locally on 5d81b278, 2026-12-16)
+  test('the orchestrator carries the repo table and the guardrail that its lookups need', () => {
+    const [, orchestrator] = Object.entries(template.findResources('AWS::Lambda::Function'))
+      .find(([id]) => id.includes('TaskOrchestratorOrchestratorFn'))!;
+
+    expect(orchestrator.Properties.Environment.Variables).toMatchObject({
+      REPO_TABLE_NAME: { Ref: expect.stringMatching(/^RepoTable/) },
+      GUARDRAIL_ID: { 'Fn::GetAtt': [expect.stringMatching(/^InputGuardrail/), 'GuardrailId'] },
+      GUARDRAIL_VERSION: { 'Fn::GetAtt': [expect.stringMatching(/^InputGuardrailVersion/), 'Version'] },
+    });
+  });
+
   test('outputs ComputeSubstrate=agentcore on the default (no-gate) deploy', () => {
     // The CLI reads this to refuse onboarding a repo as compute_type=ecs on a
     // stack that never provisioned the ECS substrate.
