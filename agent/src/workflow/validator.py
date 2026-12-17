@@ -55,9 +55,9 @@ _REGISTRY_REF = re.compile(
 # read_only:true (rule 4, shape half is in the schema).
 _MUTATING_TOOLS = frozenset({"Write", "Edit"})
 
-# Reach that requires the elevated tier (rule 6). Maps to SECURITY.md's
-# "Extended (opt-in per repo)" scope: MCP servers and plugins. Declaring any of
-# these on a `standard` workflow exceeds the tier ceiling.
+# Reach that requires the elevated tier (rule 6): MCP servers, plugins and
+# skills. Declaring any of these on a `standard` workflow exceeds the tier
+# ceiling.
 _ELEVATED_ONLY_FIELDS = ("mcp_servers", "plugins", "skills")
 
 # Maps a required-input name (rule 9) to the hydration source that must supply

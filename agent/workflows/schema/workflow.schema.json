@@ -78,7 +78,7 @@
       "properties": {
         "tier": {
           "type": "string",
-          "description": "Maps to the SECURITY.md tool tier. Governs how permissive the rest of agent_config may be.",
+          "description": "Governs how permissive the rest of agent_config may be: its declared reach may not exceed the tier (WORKFLOWS.md, validation rule 6).",
           "enum": ["standard", "elevated", "read-only"]
         },
         "model": {

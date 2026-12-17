@@ -89,7 +89,7 @@ Put what matters most first. With the refused call the agent sees only about the
 
 For the next 60 seconds, any other call of the same tool that the same rule gates is refused at once, without a new approval request. `bgagent watch` shows each such refusal as a `policy_decision` milestone. After that window a new attempt opens a new request. A gate that times out does less. The agent then gets no such instruction, and only the identical call is refused for 60 seconds.
 
-If you want the action to go through this time and be asked again the next time, approve it with the default scope `this_call` instead of denying. To stop being asked about a rule for the rest of the task, approve with `--scope rule:<rule_id>`. A call that several soft rules gate passes only when each of them is approved: when a request names two rules and is approved with the scope of one, the next such call raises a request that names the other.
+If you want the action to go through this time and be asked again the next time, approve it with the default scope `this_call` instead of denying. To stop being asked about a rule for the rest of the task, approve with `--scope rule:<rule_id>`.
 
 ### Rule ids
 
