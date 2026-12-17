@@ -1,4 +1,32 @@
 {
+    "permissions": {
+      "deny": [
+        "Bash(git commit *--no-verify*)",
+        "Bash(git commit -n *)",
+        "Bash(git commit * -n)",
+        "Bash(git commit * -n *)",
+        "Bash(git push *--no-verify*)",
+        "Bash(npx knip *--fix*)",
+        "Bash(yarn knip *--fix*)",
+        "Bash(*/.bin/knip *--fix*)",
+        "Bash(cdk deploy*)",
+        "Bash(cdk destroy*)",
+        "Bash(npx cdk deploy*)",
+        "Bash(npx cdk destroy*)",
+        "Bash(*/.bin/cdk deploy*)",
+        "Bash(*/.bin/cdk destroy*)"
+      ],
+      "ask": [
+        "Bash(mise *cdk:deploy*)",
+        "Bash(mise *cdk:destroy*)",
+        "Bash(mise *cdk:bootstrap)",
+        "Bash(mise *cdk:bootstrap *)",
+        "Bash(mise run deploy*)",
+        "Bash(mise run destroy*)",
+        "Bash(mise run bootstrap)",
+        "Bash(mise run bootstrap *)"
+      ]
+    },
     "enabledPlugins": {
       "pyright-lsp@claude-plugins-official": true,
       "code-review@claude-plugins-official": true,

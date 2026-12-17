@@ -161,7 +161,8 @@ def create_blocks(blocker_id, blocked_id):
 
 def add_label(issue_id, lbl_id):
     gql(
-        'mutation($id:String!,$l:[String!]){ issueUpdate(id:$id, input:{addedLabelIds:$l}){ success } }',
+        'mutation($id:String!,$l:[String!])'
+        '{ issueUpdate(id:$id, input:{addedLabelIds:$l}){ success } }',
         {"id": issue_id, "l": [lbl_id]},
     )
 
@@ -169,7 +170,8 @@ def add_label(issue_id, lbl_id):
 def cmd_create_epic(args):
     team_id = require_team(args)
     project_id = optional_project(args)
-    spec = json.load(open(args.spec))
+    with open(args.spec) as f:
+        spec = json.load(f)
     parent_id, parent_ident = create_issue(
         spec["title"], spec.get("description", "Orchestration stress-test epic."),
         team_id, project_id,
@@ -215,17 +217,20 @@ def cmd_inspect(args):
     )
     i = d["issue"]
     print(f"PARENT {i['identifier']}  [{i['state']['name']}]  {i['title']}")
-    print(f"  labels: {[l['name'] for l in i['labels']['nodes']]}")
+    print(f"  labels: {[n['name'] for n in i['labels']['nodes']]}")
     for c in i["children"]["nodes"]:
         deps = [r["issue"]["identifier"] for r in c["inverseRelations"]["nodes"]
                 if r["type"] == "blocks"]
-        print(f"  {c['identifier']:10} [{c['state']['name']:11}] blocked_by={deps}  {c['title'][:46]}")
+        print(
+            f"  {c['identifier']:10} [{c['state']['name']:11}] blocked_by={deps}  {c['title'][:46]}"
+        )
 
 
 def cmd_teardown(args):
     iid = resolve_issue_id(args.issue)
     d = gql(
-        'query($id:String!){ issue(id:$id){ identifier children(first:50){ nodes{ id identifier } } } }',
+        'query($id:String!)'
+        '{ issue(id:$id){ identifier children(first:50){ nodes{ id identifier } } } }',
         {"id": iid},
     )
     i = d["issue"]
@@ -247,10 +252,17 @@ def main():
     p = sub.add_parser("trigger")
     p.add_argument("--issue", required=True)
     p.add_argument("--team", help="Linear team id (or $LINEAR_TEAM_ID)")
-    p.add_argument("--label", help=f"trigger label (or $LINEAR_TRIGGER_LABEL); default {DEFAULT_TRIGGER_LABEL!r}")
+    p.add_argument(
+        "--label",
+        help=f"trigger label (or $LINEAR_TRIGGER_LABEL); default {DEFAULT_TRIGGER_LABEL!r}",
+    )
     p.set_defaults(fn=cmd_trigger)
-    p = sub.add_parser("inspect"); p.add_argument("--issue", required=True); p.set_defaults(fn=cmd_inspect)
-    p = sub.add_parser("teardown"); p.add_argument("--issue", required=True); p.set_defaults(fn=cmd_teardown)
+    p = sub.add_parser("inspect")
+    p.add_argument("--issue", required=True)
+    p.set_defaults(fn=cmd_inspect)
+    p = sub.add_parser("teardown")
+    p.add_argument("--issue", required=True)
+    p.set_defaults(fn=cmd_teardown)
     args = ap.parse_args()
     args.fn(args)
 

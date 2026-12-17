@@ -17,11 +17,20 @@
  *  SOFTWARE.
  */
 
+import * as fs from 'fs';
+import * as path from 'path';
 import {
   probeJiraAppActor,
   signJiraAppActorRequest,
   validateJiraAppActorProxyUrl,
 } from '../src/jira-app-actor';
+
+// Shared with cdk/test/handlers/shared/jira-app-actor.test.ts, agent/tests/test_jira_reactions.py
+// and integrations/jira-forge-app/test/proxy.test.js: the two clients, this setup probe and the
+// Forge proxy must agree on what is signed.
+const appActorVector = JSON.parse(
+  fs.readFileSync(path.join(__dirname, '..', '..', 'contracts', 'jira-app-actor-vectors.json'), 'utf-8'),
+) as { secret: string; timestamp: string; body: string; signature: string };
 
 function response(status: number, body: unknown): Response {
   return {
@@ -54,6 +63,11 @@ describe('Jira app actor setup helpers', () => {
     );
   });
 
+  test('signs the request of contracts/jira-app-actor-vectors.json', () => {
+    const { secret, timestamp, body, signature } = appActorVector;
+    expect(signJiraAppActorRequest(secret, timestamp, body)).toBe(signature);
+  });
+
   test('probes and returns a verified Jira app account', async () => {
     const fetchImpl = jest.fn().mockResolvedValue(response(200, {
       account_id: 'app-1',
@@ -79,6 +93,30 @@ describe('Jira app actor setup helpers', () => {
       operation: 'identity',
       cloud_id: 'cloud-1',
     });
+  });
+
+  test('the probe stamps whole seconds and signs the body it sends', async () => {
+    const { secret, timestamp } = appActorVector;
+    const now = jest.spyOn(Date, 'now').mockReturnValue(Number(timestamp) * 1000 + 999);
+    const fetchImpl = jest.fn().mockResolvedValue(response(200, {
+      account_id: 'app-1',
+      account_type: 'app',
+      display_name: 'bgagent',
+      site_url: 'https://acme.atlassian.net',
+    }));
+
+    await probeJiraAppActor({
+      proxyUrl: 'https://install.webtrigger.atlassian.app/public/trigger',
+      sharedSecret: secret,
+      cloudId: 'cloud-1',
+      siteUrl: 'https://acme.atlassian.net',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    }).finally(() => now.mockRestore());
+
+    const init = fetchImpl.mock.calls[0][1] as RequestInit;
+    const headers = init.headers as Record<string, string>;
+    expect(headers['X-Bgagent-Timestamp']).toBe(timestamp);
+    expect(headers['X-Bgagent-Signature']).toBe(signJiraAppActorRequest(secret, timestamp, init.body as string));
   });
 
   test('rejects a human identity and app permission errors', async () => {

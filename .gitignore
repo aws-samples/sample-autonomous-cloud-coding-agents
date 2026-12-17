@@ -121,7 +121,7 @@ agent/gitleaks-report.json
 # Misc
 # ──────────────────────────────────────────────
 *.bkp
-Plans/
+/Plans/
 
 # draw.io editor artifacts
 .$*.drawio.bkp

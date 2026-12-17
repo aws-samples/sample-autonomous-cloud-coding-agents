@@ -90,6 +90,11 @@ def _log_error(func_name: str, err: Exception, memory_id: str, task_id: str) -> 
     )
 
 
+def _hash_content(text: str) -> str:
+    """SHA-256 of the UTF-8 text; must match hashContent in cdk/src/handlers/shared/memory.ts."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def write_task_episode(
     memory_id: str,
     actor: str,
@@ -136,7 +141,7 @@ def write_task_episode(
         # Hash the sanitized form; store the original. The read path re-sanitizes
         # and checks against this hash: sanitize(original) at write == sanitize(stored) at read.
         sanitized_text = sanitize_external_content(episode_text)
-        content_hash = hashlib.sha256(sanitized_text.encode("utf-8")).hexdigest()
+        content_hash = _hash_content(sanitized_text)
 
         metadata = {
             "task_id": {"stringValue": task_id},
@@ -203,7 +208,7 @@ def write_repo_learnings(
         # Hash the sanitized form; store the original. The read path re-sanitizes
         # and checks against this hash: sanitize(original) at write == sanitize(stored) at read.
         sanitized_text = sanitize_external_content(learnings_text)
-        content_hash = hashlib.sha256(sanitized_text.encode("utf-8")).hexdigest()
+        content_hash = _hash_content(sanitized_text)
 
         client.create_event(
             memoryId=memory_id,

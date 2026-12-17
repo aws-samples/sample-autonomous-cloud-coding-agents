@@ -4,7 +4,7 @@ title: "ADR-003: Contribution governance for async agents and humans"
 
 **Status:** accepted
 **Date:** 2026-05-19
-**Last-updated:** 2026-11-10
+**Last-updated:** 2026-12-11
 
 ## Context
 
@@ -103,6 +103,7 @@ Prose governance is necessary but insufficient. The following enforcement points
 | Pre-push hook (Tier 1) | Pre-push | Validates referenced issue exists and has `approved` label via `gh` API | Planned |
 | Claude Code hook (`PreToolUse: Write`) | Agent runtime | Blocks file creation in governed paths without declared issue context | Planned |
 | Skill gate: `pickup-issue` | Agent workflow | Agent must invoke before implementation — hard-fails without valid issue | Planned |
+| Closing-issue check | CI, the required pull-request job | A pull request that closes no issue of this repository, or closes one without the `approved` label. Dependabot's pull requests are exempt | Implemented as a warning (`scripts/check-closing-issue.ts`) |
 
 **Transition:** Branch naming and commit-msg rules apply to branches created after the corresponding hooks are deployed. Existing branches (including this PR's) pre-date enforcement.
 
@@ -133,3 +134,4 @@ Prose governance is necessary but insufficient. The following enforcement points
 ## Changelog
 
 - 2026-11-10 — Escaped the `|` characters in the branch-name pattern of the enforcement table. Unescaped, each one ended the table cell: the row rendered as `(feat`, `fix` and nothing else, losing the rest of the rule and its status (decision unchanged).
+- 2026-12-11 — Added the closing-issue check to the enforcement table. The required pull-request job warns when a pull request closes no issue of this repository, or closes one without the `approved` label; it never fails on either. Whether it should is open under #186 (decision unchanged).

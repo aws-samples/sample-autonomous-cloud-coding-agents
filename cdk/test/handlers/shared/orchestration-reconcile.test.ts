@@ -151,6 +151,16 @@ describe('computeReconcilePlan — transitive skip + sibling isolation', () => {
     const plan = computeReconcilePlan({ sub_issue_id: 'A', status: 'FAILED' }, children);
     expect(updatesById(plan).B).toBeUndefined();
   });
+
+  test('visits each dependent once, however many paths lead to it', () => {
+    const ids = Array.from({ length: 20 }, (_, i) => `C${i}`);
+    const children = ids.map((id, i) => row(id, i === 0 ? 'released' : 'skipped', ids.slice(0, i)));
+    const start = performance.now();
+    const plan = computeReconcilePlan({ sub_issue_id: 'C0', status: 'FAILED' }, children);
+    // No speed target: the call takes under a millisecond.
+    expect(performance.now() - start).toBeLessThan(1000);
+    expect(plan.statusUpdates).toEqual([{ sub_issue_id: 'C0', child_status: 'failed' }]);
+  });
 });
 
 describe('computeReconcilePlan — orchestrationComplete', () => {

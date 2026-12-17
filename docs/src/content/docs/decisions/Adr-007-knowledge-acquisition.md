@@ -4,6 +4,7 @@ title: "ADR-007: Knowledge acquisition through progressive failure"
 
 **Status:** proposed
 **Date:** 2026-05-19
+**Enforced by:** review only
 
 ## Context
 

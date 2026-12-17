@@ -28,17 +28,20 @@
  *     whose predecessors just all succeeded.
  *
  * Each release:
- *   1. createTaskCore(...) with channelSource 'linear' + orchestration
- *      metadata, idempotency-keyed on ``orchestration_id#sub_issue_id``
- *      so a duplicate stream event / webhook replay never double-creates.
- *   2. on 201, conditionally flip the row child_status blocked|ready →
- *      released and stamp child_task_id (the GSI then resolves the
- *      task back to its row on the child's terminal event).
+ *   1. claims the row with a conditional update of child_status
+ *      blocked|ready → releasing; a releaser that loses the claim returns
+ *      ``already_released`` and creates no task.
+ *   2. createTaskCore(...) with the orchestration's channel + metadata,
+ *      idempotency-keyed on ``<orchestration_id>_<sub_issue_id>`` (plus the
+ *      previous task id on a re-release).
+ *   3. on 201 or 200, moves the row releasing → released and stamps
+ *      child_task_id + child_branch_name (the GSI then resolves the task
+ *      back to its row on the child's terminal event). A create that fails
+ *      puts the row back to ``ready``, or marks it ``failed`` when a retry
+ *      cannot succeed.
  *
- * The conditional update (``child_status IN (blocked, ready)``) is the
- * second idempotency guard: if two reconcile invocations race the same
- * release, only one wins the status flip; createTaskCore's own
- * idempotency key means the loser doesn't create a second task either.
+ * The claim is the one serialization point: of two invocations that race
+ * the same release, only the winner reaches createTaskCore.
  */
 
 import {

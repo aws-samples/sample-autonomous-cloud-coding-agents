@@ -159,7 +159,7 @@ describe('check-coverage-thresholds-sync', () => {
     }
     // The count is the anti-vacuity assertion: a script that compared nothing would also exit 0.
     const [, checked] = /\((\d+) values checked\)/.exec(result.stdout) ?? [];
-    expect(Number(checked)).toBeGreaterThanOrEqual(42);
+    expect(Number(checked)).toBeGreaterThanOrEqual(51);
   });
 
   describe('jest (cdk, cli)', () => {
