@@ -292,6 +292,19 @@ describe('trackerEgressDomains', () => {
   ])('%j gives %j', (features, hosts) => {
     expect(trackerEgressDomains(features)).toEqual(hosts);
   });
+
+  // The agent names these hosts in its own source. With `dnsFirewallEnforce=true` the lookup of a host that is off the list is answered with no data.
+  // Shown red: the constant's host changed in the agent's file (seeded locally on 5d81b278, 2026-12-16)
+  test.each([
+    ['linear', 'linear_reactions.py', 'LINEAR_GRAPHQL_URL'],
+    ['jira', 'jira_reactions.py', 'JIRA_API_BASE'],
+  ] as const)('with %s deployed the list names the host of the API the agent calls (%s, %s)', (tracker, file, constant) => {
+    const source = readFileSync(path.resolve(__dirname, '../../../agent/src', file), 'utf8');
+    const url = new RegExp(`^${constant} = "(https://[^"]+)"$`, 'm').exec(source)?.[1];
+    // A constant that moved or changed its form fails here, not as a host that is missing.
+    expect(url).toBeDefined();
+    expect(trackerEgressDomains({ linear: tracker === 'linear', jira: tracker === 'jira' })).toContain(new URL(url!).host);
+  });
 });
 
 describe('DnsFirewall validation', () => {
