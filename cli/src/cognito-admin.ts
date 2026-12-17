@@ -258,6 +258,27 @@ export function resolveUserEmailForDisplay(
   return emailByUsername.get(userId) ?? '-';
 }
 
+/** The user of the pool with this email, if any. */
+async function findUserByEmail(
+  client: CognitoIdentityProviderClient,
+  userPoolId: string,
+  email: string,
+): Promise<UserType | undefined> {
+  // Guard the ListUsers Filter interpolation: double-quote and backslash are
+  // filter metacharacters (and never valid in an email). Command-level callers
+  // run assertLikelyEmail, but the two resolvers below are exported, so defend it here.
+  if (email.includes('"') || email.includes('\\')) {
+    throw new CliError(`Invalid email '${email}': contains a quote or backslash character.`);
+  }
+
+  const result = await client.send(new ListUsersCommand({
+    UserPoolId: userPoolId,
+    Filter: `email = "${email}"`,
+    Limit: 1,
+  }));
+  return result.Users?.[0];
+}
+
 /**
  * Resolve the Cognito `Username` for admin API calls.
  * Email-alias pools store a UUID in `Username` while the email lives in attributes.
@@ -271,22 +292,7 @@ export async function resolveCognitoUsername(
     return emailOrUsername;
   }
 
-  // Guard the ListUsers Filter interpolation: double-quote and backslash are
-  // filter metacharacters (and never valid in an email). Command-level callers
-  // run assertLikelyEmail, but this is exported, so defend it independently.
-  if (emailOrUsername.includes('"') || emailOrUsername.includes('\\')) {
-    throw new CliError(
-      `Invalid email '${emailOrUsername}': contains a quote or backslash character.`,
-    );
-  }
-
-  const result = await client.send(new ListUsersCommand({
-    UserPoolId: userPoolId,
-    Filter: `email = "${emailOrUsername}"`,
-    Limit: 1,
-  }));
-
-  const username = result.Users?.[0]?.Username;
+  const username = (await findUserByEmail(client, userPoolId, emailOrUsername))?.Username;
   if (!username) {
     throw new CliError(`User ${emailOrUsername} was not found in pool ${userPoolId}.`);
   }
@@ -299,18 +305,7 @@ export async function resolveCognitoUsername(
  * account links are recorded under. The Cognito `Username` is not always that value.
  */
 export async function resolveCognitoSub(ctx: CognitoAdminContext, email: string): Promise<string> {
-  // The same guard of the Filter interpolation as in resolveCognitoUsername.
-  if (email.includes('"') || email.includes('\\')) {
-    throw new CliError(`Invalid email '${email}': contains a quote or backslash character.`);
-  }
-
-  const result = await cognitoClient(ctx.region).send(new ListUsersCommand({
-    UserPoolId: ctx.userPoolId,
-    Filter: `email = "${email}"`,
-    Limit: 1,
-  }));
-
-  const user = result.Users?.[0];
+  const user = await findUserByEmail(cognitoClient(ctx.region), ctx.userPoolId, email);
   if (!user) {
     throw new CliError(`User ${email} was not found in pool ${ctx.userPoolId}.`);
   }
