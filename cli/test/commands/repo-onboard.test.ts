@@ -17,6 +17,8 @@
  *  SOFTWARE.
  */
 
+import * as fs from 'fs';
+import * as path from 'path';
 import { GetCallerIdentityCommand, STSClient } from '@aws-sdk/client-sts';
 import { GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { CliError } from '../../src/errors';
@@ -429,6 +431,19 @@ describe('repo onboard/offboard', () => {
     ]);
     // A setting that `repo onboard` learns to write has to be removed here as well.
     expect(removed).toEqual(expect.arrayContaining(Object.keys(REPO_SETTINGS)));
+  });
+
+  // Shown red: skills removed from SETTING_COLUMNS of cdk/src/constructs/blueprint.ts (seeded locally on 704d9d10, 2026-12-16)
+  test("offboardRepo removes the columns that a Blueprint's delete removes", async () => {
+    await offboardRepo('us-east-1', 'RepoTable', 'acme/a');
+
+    const { UpdateExpression, ExpressionAttributeNames } = (ddbSend.mock.calls[0][0] as UpdateCommand).input;
+    const removed = UpdateExpression?.split(' REMOVE ')[1].split(', ').map((placeholder) => ExpressionAttributeNames?.[placeholder]) ?? [];
+    // Each list is checked against the record type of its own package only: a setting that one of the two does not know would stay on a removed record.
+    const blueprint = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'cdk', 'src', 'constructs', 'blueprint.ts'), 'utf-8');
+    const [, entries = ''] = /const SETTING_COLUMNS = Object\.keys\(\{([^}]*)\}/.exec(blueprint) ?? [];
+    const ofBlueprint = [...entries.matchAll(/^\s*(\w+): true,$/gm)].map((match) => match[1]);
+    expect([...removed].sort()).toEqual(ofBlueprint.sort());
   });
 
   test('offboardRepo of a repository without a row throws RepoNotOnboardedError', async () => {
