@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
@@ -130,6 +131,49 @@ _FILE_PATH_ARG: dict[str, str] = {
     "Edit": "file_path",
     "NotebookEdit": "notebook_path",
 }
+
+# Recognize whole, literal invocations only. Other shell syntax and options keep the
+# existing rules on the raw command. Search options here only change matching or display.
+_LITERAL_SEARCH = re.compile(
+    r"""[ \t]*(?:rg|grep)(?:[ \t]+(?:-[FcinrRElH]+|--fixed-strings|--line-number|--ignore-case))*"""
+    r"""[ \t]+(?:--[ \t]+)?(?P<quote>['"])[A-Za-z0-9_][A-Za-z0-9_ .-]*(?P=quote)"""
+    r"""(?:[ \t]+[A-Za-z0-9_./][A-Za-z0-9_./-]*)*[ \t]*"""
+)
+# Recognize only data arguments. Other options and compound shell commands keep
+# the conservative SQL rule. In double quotes the shell can still expand text.
+_MESSAGE_ARG = r"""(?:'[^']*'|"[^"$`\\]*"|[A-Za-z0-9_./:@=-]+)"""
+_LITERAL_MESSAGE = re.compile(
+    rf"[ \t]*(?:git[ \t]+commit(?:[ \t]+(?:-m|--message)[ \t]+{_MESSAGE_ARG})+"
+    rf"|gh[ \t]+pr[ \t]+(?:create|edit)(?:[ \t]+(?:--title|--body|--repo|--head|--base)"
+    rf"[ \t]+{_MESSAGE_ARG})+"
+    rf"|git[ \t]+log(?:[ \t]+--oneline)?[ \t]+--grep={_MESSAGE_ARG})[ \t]*"
+)
+_REF_NAME = r"[A-Za-z0-9_/][A-Za-z0-9_./-]*"
+_LITERAL_PUSH = re.compile(
+    r"[ \t]*git[ \t]+push[ \t]+(?:(?P<option>-u|--set-upstream|-f|--force)[ \t]+)?"
+    r"(?P<remote>[A-Za-z0-9][A-Za-z0-9_.-]*)[ \t]+"
+    rf"(?:(?P<source>{_REF_NAME}):)?(?P<destination>{_REF_NAME})"
+    r"(?:[ \t]+2>&1)?(?:[ \t]*\|[ \t]*tail[ \t]+-[0-9]+)?"
+    r"(?:[ \t]*&&[ \t]*(?:git[ \t]+pull[ \t]+origin[ \t]+[A-Za-z0-9_./-]+"
+    r"""|gh[ \t]+pr[ \t]+create(?:[ \t]+(?:[A-Za-z0-9_./-]+|"[A-Za-z0-9_ ./():-]*"))+))?[ \t]*"""
+)
+
+
+def _bash_context(command: str) -> dict[str, str | bool]:
+    """Keep the original command for every rule, including custom blueprint policies."""
+    context: dict[str, str | bool] = {
+        "command": command,
+        "literal_search": _LITERAL_SEARCH.fullmatch(command) is not None,
+    }
+    if "drop table" in command and _LITERAL_MESSAGE.fullmatch(command):
+        context["literal_message"] = True
+    push = _LITERAL_PUSH.fullmatch(command)
+    if push and (push["remote"] == "origin" or push["source"] is not None):
+        forced = push["option"] in {"-f", "--force"}
+        key = "force_push_destination" if forced else "push_destination"
+        context[key] = push["destination"].removeprefix("refs/heads/")
+    return context
+
 
 # Location of built-in policy files. Resolved relative to this module so the
 # Docker image can ship them alongside src/.
@@ -330,11 +374,41 @@ class ApprovalAllowlist:
             cmd = tool_input.get("command", "")
             # fnmatch semantics documented as Cedar-`like` superset (§5.5).
             if any(fnmatch(cmd, pat) for pat in self._bash_patterns):
-                return True
+                # A bash_pattern scope covers one command. A line that can go on to another is
+                # not covered: one with `;`, `|`, a line break, a backtick, `$(`, `<(`, `>(` or
+                # an `&` that is not part of an output redirection (`2>&1`, `&>file`). A line
+                # that begins with variable assignments (`NAME=`, `NAME+=`, `NAME[`) is covered
+                # only by a glob that begins with `*` or whose word in the place of each
+                # begins with `NAME=` or `NAME+=`.
+                # ponytail: the raw text is searched, so a quoted `;` or `|` counts as well and
+                # that command is not pre-approved; a shell lexer would tell them apart.
+                leading = re.match(r"(\s*\w+(\[|\+?=)\S*)+", cmd)
+                count = len(leading[0].split()) if leading else 0
+                return not re.search(r"[;|\n`]|(?<!>)&(?!>)|\\>&|[$<>]\(", cmd) and any(
+                    fnmatch(cmd, pat)
+                    and (
+                        not count
+                        or pat.startswith("*")
+                        or (
+                            len(pat.split()) > count
+                            and all(
+                                re.match(r"\w+\+?=", pattern) and fnmatch(word, pattern)
+                                for word, pattern in zip(
+                                    cmd.split()[:count], pat.split()[:count], strict=True
+                                )
+                            )
+                            and fnmatch(
+                                " ".join(cmd.split()[count:]), " ".join(pat.split()[count:])
+                            )
+                        )
+                    )
+                    for pat in self._bash_patterns
+                )
         if tool_name in _FILE_PATH_ARG:
             fp = tool_input.get(_FILE_PATH_ARG[tool_name], "")
             if any(fnmatch(fp, pat) for pat in self._write_path_patterns):
-                return True
+                # A write_path scope covers no path with a parent-directory (`..`) segment.
+                return ".." not in fp.split("/")
         return False
 
 
@@ -959,12 +1033,12 @@ class PolicyEngine:
         """Run a single Cedar authorization check against a single tier.
 
         Returns (decision, matching_policy_ids). ``decision`` is one of
-        ``"allow"`` / ``"deny"`` / ``"no_decision"`` (lowercase string).
+        ``"allow"`` / ``"deny"`` (lowercase string).
         ``matching_policy_ids`` is cedarpy's ``diagnostics.reasons`` list
         (internal positional IDs like ``["policy2", "policy3"]``).
 
-        Raises ``RuntimeError`` if cedarpy reports policy-parse errors —
-        these are fail-closed hazards (policy text is unusable). The
+        Raises ``RuntimeError`` if cedarpy reports policy-parse errors
+        (policy text is unusable) or answers neither allow nor deny. The
         outer ``evaluate_tool_use`` catches and maps to Outcome.DENY with
         reason ``"fail-closed: RuntimeError"``.
         """
@@ -991,10 +1065,7 @@ class PolicyEngine:
             raise RuntimeError(f"Cedar policy parse/eval errors: {errors}")
         decision = result.decision.value.lower()
         if decision not in ("allow", "deny"):
-            # NoDecision with no errors → treat as no match at the tier
-            # level; caller decides whether that's fail-closed (hard tier)
-            # or fall-through (soft).
-            return "no_decision", list(result.diagnostics.reasons)
+            raise RuntimeError("Cedar returned no decision")
         return decision, list(result.diagnostics.reasons)
 
     # ---- Three-outcome pipeline -------------------------------------------
@@ -1234,7 +1305,7 @@ class PolicyEngine:
                     "execute_bash",
                     "Agent::BashCommand",
                     "command",
-                    {**base_context, "command": command},
+                    {**base_context, **_bash_context(command)},
                 )
 
         if not denials:

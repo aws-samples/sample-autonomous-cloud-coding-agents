@@ -1422,7 +1422,15 @@ describe('finalizeTask', () => {
       .mockResolvedValue({}); // emitTaskEvent + decrementConcurrency
     await finalizeTask('TASK001', { attempts: 10, lastStatus: 'COMPLETED' }, 'user-123');
     // Verify emitTaskEvent was called (PutCommand)
-    expect(mockDdbSend).toHaveBeenCalled();
+    const events = mockDdbSend.mock.calls
+      .filter(([command]) => command._type === 'Put')
+      .map(([command]) => command.input.Item);
+    expect(events).toEqual([expect.objectContaining({
+      event_type: 'task_completed',
+      metadata: { final_status: 'COMPLETED', poll_attempts: 10 },
+    })]);
+    expect(mockDdbSend.mock.calls.some(([command]) =>
+      command.input.ExpressionAttributeValues?.[':toStatus'])).toBe(false);
   });
 
   test('transitions RUNNING to FAILED when pollState.sessionUnhealthy', async () => {
@@ -1522,7 +1530,15 @@ describe('finalizeTask', () => {
       .mockResolvedValueOnce({ Item: { ...baseTask, status: 'RUNNING' } }) // loadTask
       .mockResolvedValue({}); // transitionTask + emitTaskEvent + decrementConcurrency
     await finalizeTask('TASK001', { attempts: 1020, lastStatus: 'RUNNING' }, 'user-123');
-    expect(mockDdbSend).toHaveBeenCalled();
+    expect(mockDdbSend.mock.calls[1][0].input.ExpressionAttributeValues).toMatchObject({
+      ':fromStatus': 'RUNNING',
+      ':toStatus': 'TIMED_OUT',
+      ':attr_error_message': 'Orchestrator poll timeout exceeded',
+    });
+    expect(mockDdbSend.mock.calls[2][0].input.Item).toMatchObject({
+      event_type: 'task_timed_out',
+      metadata: { reason: 'poll_timeout', poll_attempts: 1020 },
+    });
   });
 
   test('transitions HYDRATING to FAILED when session never started', async () => {
@@ -1575,7 +1591,17 @@ describe('failTask', () => {
   test('transitions to FAILED and emits event', async () => {
     mockDdbSend.mockResolvedValue({});
     await failTask('TASK001', 'SUBMITTED', 'concurrency limit', 'user-123', false);
-    expect(mockDdbSend).toHaveBeenCalled();
+    expect(mockDdbSend).toHaveBeenCalledTimes(2);
+    expect(mockDdbSend.mock.calls[0][0].input.ExpressionAttributeValues).toMatchObject({
+      ':fromStatus': 'SUBMITTED',
+      ':toStatus': 'FAILED',
+      ':attr_error_message': 'concurrency limit',
+    });
+    expect(mockDdbSend.mock.calls[1][0].input.Item).toMatchObject({
+      event_type: 'task_failed',
+      user_id: 'user-123',
+      metadata: { error_message: 'concurrency limit' },
+    });
   });
 
   test('releases concurrency when requested', async () => {

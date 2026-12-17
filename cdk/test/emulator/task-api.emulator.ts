@@ -63,6 +63,7 @@ import { handler as getTask } from '../../src/handlers/get-task';
 import { handler as getTaskEvents } from '../../src/handlers/get-task-events';
 import { handler as listTasks } from '../../src/handlers/list-tasks';
 import { publishTaskMetrics } from '../../src/handlers/scoreboard-metrics';
+import { cancelTask as cancelTaskCore } from '../../src/handlers/shared/cancel-task-core';
 import { INTEGRATION_NODE_SUFFIX } from '../../src/handlers/shared/orchestration-integration-node';
 import { SCOREBOARD_TASK_FIELDS } from '../../src/handlers/shared/scoreboard';
 import type { Scoreboard, TaskRecord } from '../../src/handlers/shared/types';
@@ -230,8 +231,7 @@ describe('task API against the AWS Emulator', () => {
 
   // An outcome test: a loser is refused either by cancel-task's read of the task or
   // by its conditional write, depending on timing, and this cannot tell which. The
-  // test that fails when a condition is missing is 'racing admissions' in
-  // concurrency-seats.emulator.ts.
+  // test below fails when that write's condition is missing.
   test('concurrent cancels: one succeeds, the rest are refused, one event is recorded', async () => {
     const user = newUser();
     const taskId: string = data(await submit(user)).task_id;
@@ -242,6 +242,25 @@ describe('task API against the AWS Emulator', () => {
     expect(results.map((r) => r.statusCode).sort()).toEqual([200, ...Array(CONCURRENT_CANCELS - 1).fill(409)]);
     const events = data(await getTaskEvents(apiEvent(user, byId(taskId))));
     expect(events.filter((e: { event_type: string }) => e.event_type === 'task_cancelled')).toHaveLength(1);
+  });
+
+  // A task can finish after cancel-task has read it. The core makes no read of its
+  // own, so here nothing but the condition of its write can refuse the cancel.
+  test.each(TERMINAL_STATUSES)('a cancel whose write finds the task %s changes nothing', async (status) => {
+    const user = newUser();
+    const { task_id: taskId } = await seedTask(user, status, platformStamp(Date.now()));
+    const finished = await storedTask(taskId);
+
+    const outcome = await cancelTaskCore({
+      ddb,
+      taskTableName: process.env.TASK_TABLE_NAME!,
+      taskEventsTableName: process.env.TASK_EVENTS_TABLE_NAME!,
+      retentionDays: 90,
+    }, taskId, user);
+
+    expect(outcome).toBe('already_terminal');
+    expect(await storedTask(taskId)).toEqual(finished);
+    expect(data(await getTaskEvents(apiEvent(user, byId(taskId))))).toEqual([]);
   });
 
   test('list pages through the index without losing or repeating a task', async () => {

@@ -17,7 +17,7 @@ dependencies = [
     "requests==2.34.2", #https://pypi.org/project/requests/
     "fastapi==0.162.4", #https://pypi.org/project/fastapi/
     "uvicorn==0.54.0", #https://pypi.org/project/uvicorn/
-    "aws-opentelemetry-distro==0.22.0", #https://pypi.org/project/aws-opentelemetry-distro/ (0.22.0 clears GHSA-xcq7-p3pf-p88h and GHSA-f5m9-jfrj-jjj7)
+    "aws-opentelemetry-distro==0.24.0", #https://pypi.org/project/aws-opentelemetry-distro/ (0.22.0 clears GHSA-xcq7-p3pf-p88h and GHSA-f5m9-jfrj-jjj7; since 0.23.0 it pins opentelemetry-api 1.45.2, which clears GHSA-mf5v-w3w3-f6cg)
     "mcp==2.3.0", #https://pypi.org/project/mcp/ (GHSA-84m7-p3x7-pcfv is fixed since 1.30.0; 2.x replaces httpx with httpx2, which src/gateway_tools.py imports)
     # The only Cedar engine. An exact pin that moves by hand, in a change of its
     # own: tests/test_cedarpy_annotations_contract.py names the version.
@@ -65,6 +65,7 @@ dev = [
     "ruff==0.17.4",  # lint and format tasks — exact pin: the rules and the formatting change only with a reviewed bump
     "ty==0.0.100",  # typecheck task — exact pin: each ty release changes what it reports (0.0.100 found 39 errors that 0.0.56 did not), so that changes only with a reviewed bump
     "pytest==9.2.0",  # test task — exact pin: strict mode and filterwarnings = error turn a new pytest's deprecations into failures, so it moves only with a reviewed bump
+    "hypothesis==6.170.27",  # property tests (generated inputs) — exact pin, as for pytest: a release can change which examples a test draws
     "pygments==2.21.0",
     "pytest-cov==7.1.0",
     "pytest-timeout==2.4.0",  # per-test wall-clock cap: a single hung test (network/subprocess/Bedrock without its own timeout) must fail LOUDLY with a traceback, not silently burn the whole build-verify budget (ABCA-684/686: one hang stalled the baseline build past its 3600s ceiling)
@@ -131,7 +132,7 @@ ignore = [
     "S607",  # partial executable path — agent relies on PATH for git, gh, mise
 ]
 
-# A function with more than 15 independent paths fails the lint. Nine functions
+# A function with more than 15 independent paths fails the lint. The functions
 # that were above it when the ceiling was set carry `# noqa: C901` with the value
 # they had (after a newer value, where the comment gives one): the first value
 # must not grow, and the comment goes when the function is split. Do not raise the

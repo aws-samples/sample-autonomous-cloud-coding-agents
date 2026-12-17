@@ -267,8 +267,7 @@ def _graphql(
         _consecutive_auth_failures = 0
 
     # A 200 whose body is not a JSON object (a proxy's HTML page, ``null``, a list)
-    # is one more failure of an advisory call. Raised out of here, the parse error
-    # or the ``.get`` below leaves the pipeline hook and the task is written FAILED.
+    # is one more failure of an advisory call.
     try:
         body = resp.json() if resp.content else {}
     except ValueError:
@@ -493,7 +492,7 @@ def react_task_started(
             f"total={total_ms}ms create={create_ms}ms",
         )
         return None
-    rid = (data.get("reactionCreate") or {}).get("reaction", {}).get("id")
+    rid = ((data.get("reactionCreate") or {}).get("reaction") or {}).get("id")
     eyes_ms = int((time.monotonic() - started_at) * 1000)
     log(
         "TASK",

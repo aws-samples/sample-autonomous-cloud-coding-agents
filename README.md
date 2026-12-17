@@ -151,7 +151,7 @@ docs/abca-plugin/
 
 Install [mise](https://mise.jdx.dev/getting-started.html) if you want to use repo tasks (`mise run install`, `mise run build`, and monorepo-prefixed ones such as `mise //cdk:build`). See [CONTRIBUTING.md](./CONTRIBUTING.md).
 
-Follow the [Developer Guide](./docs/guides/DEVELOPER_GUIDE.md) to set up your environment and deploy the application to your AWS account.
+Follow the [Quick Start](./docs/guides/QUICK_START.mdx) to go from a clone to your first agent-created pull request in about 30 minutes; the [Developer Guide](./docs/guides/DEVELOPER_GUIDE.md) has the details of the environment and of local testing.
 Then, follow the [User Guide](./docs/guides/USER_GUIDE.md) to learn how to use the system.
 
 ## Documentation

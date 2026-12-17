@@ -29,6 +29,13 @@ updates:
     groups:
       all-docker:
         patterns: ["*"]
+    # agent/Dockerfile copies Node.js from the node image and stays on the 24 line.
+    # Releases of that line and digest updates still arrive; a move to another line
+    # is made by hand.
+    ignore:
+      - dependency-name: "node"
+        update-types:
+          - "version-update:semver-major"
 
   - package-ecosystem: "uv"
     directories:

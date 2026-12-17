@@ -521,6 +521,9 @@ class TestReadOnlyBaselineSkip:
         assert setup.build_gate_inert is False
         assert setup.lint_gate_inert is False
         assert any("Read-only workflow" in n for n in setup.notes)
+        # Setup replaces the push URL, and the notes, which reach the prompt, say so.
+        assert "disable-remote-push" in labels
+        assert any("push URL" in n for n in setup.notes)
 
     def test_non_read_only_still_runs_build_and_lint_baseline(self, monkeypatch):
         # Regression guard: the default (write) workflow must still run both
@@ -536,6 +539,7 @@ class TestReadOnlyBaselineSkip:
         assert "verify-lint-pre" in labels
         assert setup.build_before is True  # fake run_cmd returns rc 0
         assert setup.lint_before is True
+        assert not any("push URL" in n for n in setup.notes)
 
 
 class TestSetupOfARepositoryOptionalWorkflow:
@@ -2154,3 +2158,32 @@ class TestPushPreflightAgainstRealGit:
 
         assert "username=task-token" in fill("github.com")
         assert "username=saved-login" in fill("gitlab.example.com")
+
+    def test_push_to_origin_fails_in_the_clone_of_a_read_only_task(self, tmp_path, monkeypatch):
+        remote, work = self._remote_and_clone(tmp_path, monkeypatch)
+        self._git("commit", "-q", "--allow-empty", "-m", "local", cwd=work)
+        # As after setup, the clone has an explicit push URL. It has to be replaced: git
+        # pushes to every push URL of a remote in turn.
+        self._git("remote", "set-url", "--push", "origin", str(remote), cwd=work)
+        refs_before = self._git("for-each-ref", cwd=remote)
+
+        def push(*flags):
+            return subprocess.run(
+                ["git", "push", *flags, "origin", "HEAD:refs/heads/main"],
+                cwd=work,
+                capture_output=True,
+            ).returncode
+
+        # A task that is not read-only keeps its push URL, also when the pipeline never
+        # pushes for it: its agent may.
+        with monkeypatch.context() as patched:
+            patched.setattr(repo, "_task_pushes", lambda config: False)
+            repo._preflight_push_capability(_config(), str(work), progress=None)
+        assert push("--dry-run") == 0
+
+        repo._preflight_push_capability(_config(read_only=True), str(work), progress=None)
+
+        assert push() != 0
+        assert self._git("for-each-ref", cwd=remote) == refs_before
+        # Only the push URL changed: the clone still fetches.
+        assert subprocess.run(["git", "fetch", "origin"], cwd=work).returncode == 0

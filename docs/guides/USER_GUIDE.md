@@ -833,7 +833,7 @@ bgagent watch <TASK_ID>
 bgagent watch <TASK_ID> --output json
 ```
 
-Exit codes: `0` on `COMPLETED`, `1` on `FAILED` / `CANCELLED` / `TIMED_OUT`, `2` when the CLI gives up because the API kept failing (the task may still be running: run the command again to resume). Press Ctrl+C to exit early without affecting the task.
+The command exits with `0` on `COMPLETED`, `1` on `FAILED` / `CANCELLED` / `TIMED_OUT`, or `2` when repeated API failures prevent it from continuing. Run the command again to resume. Pressing Ctrl+C exits with `130`, including while the CLI is reading a finished task's events. The task itself keeps its status.
 
 ### Steering a running task (nudge)
 
@@ -937,6 +937,8 @@ When a rule marked `@tier("soft")` matches a tool call:
 
 A decision is recorded at most once per request. Replaying approve/deny on the same `(task_id, request_id)` is idempotent.
 
+If the operator console cannot confirm your answer, the API may already have recorded it. Check the task's activity before answering again. A request can also leave the pending list because it expired or was answered elsewhere.
+
 ### Listing pending approvals
 
 ```bash
@@ -986,6 +988,8 @@ The `--scope` flag controls how long the approval carries forward within the run
 
 Approvals only affect the current task; they do not persist across tasks.
 
+A `bash_pattern:` scope approves a single command with its output redirections (`2>&1`, `> out.log`) and input from a file (`< in.txt`). A command line that chains, pipes or substitutes another command (`;`, `&&`, `||`, `&`, `|`, a line break, `$(...)`, backticks, `<(...)` or `>(...)`, also inside quotes) is judged by the rules as if the scope were not set, and so is a path with a `..` segment under a `write_path:` scope. A command line that begins with variable assignments (`NAME=value command`) is judged by the rules too when the glob begins with the command. To have such a line covered, spell out each assignment in the glob (`bash_pattern:AWS_PROFILE=dev terraform apply*`); a glob that begins with `*` is not held to this.
+
 ### Denying a gate
 
 ```bash
@@ -1017,14 +1021,14 @@ The built-in rules are listed below. A **hard** rule is absolute: the call is re
 | `rm_slash` | hard | the usual forms of a forced recursive `rm` on a path that starts with `/`, the filesystem root included |
 | `write_git_internals` | hard | a write with the Write, Edit or NotebookEdit tool into the repository's `.git/` directory |
 | `write_git_internals_nested` | hard | a write with the Write, Edit or NotebookEdit tool into a nested `.git/` directory |
-| `drop_table` | hard | a shell command that contains SQL `DROP TABLE` |
+| `drop_table` | hard | a shell command that contains SQL `DROP TABLE`, in uppercase or in lowercase, except a few plain searches and messages (see below) |
 | `force_push_any` | soft | the usual forms of a forced `git push` |
-| `force_push_main` | soft | the usual forms of a forced push to `main` or `prod` |
-| `push_to_protected_branch` | soft | the usual forms of a direct push to `main`, `master`, `prod` or a `release/` branch |
+| `force_push_main` | soft | the usual forms of a forced push to `main`, `prod`, `production` or a branch whose name starts with `prod-` |
+| `push_to_protected_branch` | soft | the usual forms of a direct push to `main`, `master`, `prod`, `production`, a branch whose name starts with `prod-` or a `release/` branch |
 | `write_env_files` | soft | a write with the Write, Edit or NotebookEdit tool to a path that ends in `.env` |
 | `write_credentials` | soft | a write with the Write, Edit or NotebookEdit tool to a path that contains `credentials` |
 
-A file rule judges a write made with the Write, Edit or NotebookEdit tool, by the path the call names. A command rule judges a Bash call by the text of its command and matches the usual forms of the command: the patterns in [`hard_deny.cedar`](../../agent/policies/hard_deny.cedar) and [`soft_deny.cedar`](../../agent/policies/soft_deny.cedar) are the reference. The rules are a safety net for an agent that follows its instructions. Protect the default branch on GitHub, and review the pull request.
+A file rule judges a write made with the Write, Edit or NotebookEdit tool, by the path the call names. A command rule judges a Bash call by the text of its command and matches the usual forms of the command: the patterns in [`hard_deny.cedar`](../../agent/policies/hard_deny.cedar) and [`soft_deny.cedar`](../../agent/policies/soft_deny.cedar) are the reference, with the plain command forms that [`policy.py`](../../agent/src/policy.py) recognizes. Where the command is nothing but one `git push` to `origin`, `force_push_main` and `push_to_protected_branch` compare the whole name of the destination branch: `production` and `prod-eu` are protected, `product-page` and `main-menu` are not. `drop_table` does not stop a command that is nothing but a `grep` or `rg` search for the words. Where the words are in lowercase, it also does not stop a command that is nothing but a `git commit -m`, a `gh pr create` or `gh pr edit` with title and body, or a `git log --grep=`. Chained, piped or with a substitution, such a command is refused. The rules are a safety net for an agent that follows its instructions. Protect the default branch on GitHub, and review the pull request.
 
 A repository's own rules are named on the approval requests they raise (`bgagent pending`). Reading their text needs operator access with AWS credentials: `bgagent repo show <owner/repo> --output json` prints the repository's inline rules and names the registry modules attached to it.
 

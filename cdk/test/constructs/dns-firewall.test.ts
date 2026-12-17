@@ -49,14 +49,17 @@ describe('DnsFirewall', () => {
     const template = createStack();
     template.hasResourceProperties('AWS::Route53Resolver::FirewallDomainList', {
       Name: 'platform-baseline',
-      Domains: Match.arrayWith([
+      Domains: [
         'github.com',
         'api.github.com',
         '*.githubusercontent.com',
         'registry.npmjs.org',
+        '*.npmjs.org',
         'pypi.org',
+        '*.pypi.org',
+        'files.pythonhosted.org',
         '*.amazonaws.com',
-      ]),
+      ],
     });
   });
 
@@ -115,7 +118,7 @@ describe('DnsFirewall', () => {
   test('rule group contains 3 rules with correct priorities and domain list references', () => {
     const template = createStack();
     template.hasResourceProperties('AWS::Route53Resolver::FirewallRuleGroup', {
-      FirewallRules: Match.arrayWith([
+      FirewallRules: [
         Match.objectLike({
           Action: 'ALLOW',
           Priority: 100,
@@ -131,12 +134,13 @@ describe('DnsFirewall', () => {
           }),
         }),
         Match.objectLike({
+          Action: 'ALERT',
           Priority: 300,
           FirewallDomainListId: Match.objectLike({
             'Fn::GetAtt': Match.arrayWith([Match.stringLikeRegexp('BlockAllDomainList')]),
           }),
         }),
-      ]),
+      ],
     });
   });
 

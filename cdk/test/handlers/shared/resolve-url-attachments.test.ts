@@ -76,6 +76,23 @@ describe('isPrivateIp', () => {
       expect(isPrivateIp('100.200.0.1')).toBeUndefined();
     });
 
+    test('blocks 192.0.0.x (IETF protocol assignments), 198.18-19.x.x (benchmarking) and 224-255.x.x.x (multicast, reserved)', () => {
+      expect(isPrivateIp('192.0.0.1')).toBeDefined();
+      expect(isPrivateIp('198.18.0.1')).toBeDefined();
+      expect(isPrivateIp('198.19.255.255')).toBeDefined();
+      expect(isPrivateIp('224.0.0.1')).toBeDefined();
+      expect(isPrivateIp('239.255.255.250')).toBeDefined();
+      expect(isPrivateIp('240.0.0.1')).toBeDefined();
+      expect(isPrivateIp('255.255.255.255')).toBeDefined();
+    });
+
+    test('allows 192.0.1.x, 198.17.x.x, 198.20.x.x and 223.x.x.x (next to those blocks)', () => {
+      expect(isPrivateIp('192.0.1.1')).toBeUndefined();
+      expect(isPrivateIp('198.17.255.255')).toBeUndefined();
+      expect(isPrivateIp('198.20.0.1')).toBeUndefined();
+      expect(isPrivateIp('223.255.255.255')).toBeUndefined();
+    });
+
     test('allows public IPv4 addresses', () => {
       expect(isPrivateIp('8.8.8.8')).toBeUndefined();
       expect(isPrivateIp('1.1.1.1')).toBeUndefined();
@@ -127,6 +144,16 @@ describe('isPrivateIp', () => {
       expect(isPrivateIp('::8.8.8.8')).toBeDefined();
       expect(isPrivateIp('0::ffff:169.254.169.254')).toBeDefined();
       expect(isPrivateIp('64:ff9b::10.0.0.1')).toBeDefined();
+    });
+
+    test('blocks NAT64 (64:ff9b::/32) and 6to4 (2002::/16) addresses written in hexadecimal', () => {
+      expect(isPrivateIp('64:ff9b::a00:1')).toBeDefined();
+      expect(isPrivateIp('64:ff9b:1::a00:1')).toBeDefined();
+      expect(isPrivateIp('2002:a00:1::1')).toBeDefined();
+    });
+
+    test('allows 2003:: (above 6to4)', () => {
+      expect(isPrivateIp('2003::1')).toBeUndefined();
     });
 
     test('allows public IPv6 addresses', () => {
@@ -211,13 +238,20 @@ describe('resolveUrlAttachments', () => {
   }
 
   /**
+   * Host and Authorization header of each request, read when it is made: the fetch
+   * changes one headers object between requests.
+   */
+  const requests: [host: string, authorization: string | undefined][] = [];
+
+  /**
    * Script the remote server: one answer per https.request call, in order. An answer
    * arrives as Node delivers one: in a later turn of the event loop, the body in two
    * chunks. Destroying the request cancels it.
    */
   function serverAnswers(...answers: ServerAnswer[]): void {
     for (const { status, headers = {}, body, afterMs = 0 } of answers) {
-      httpsRequest.mockImplementationOnce((_options: unknown, onResponse: (res: EventEmitter) => void) => {
+      httpsRequest.mockImplementationOnce((options: { headers: Record<string, string> }, onResponse: (res: EventEmitter) => void) => {
+        requests.push([options.headers.Host, options.headers.Authorization]);
         let arrival: ReturnType<typeof setTimeout>;
         return Object.assign(new EventEmitter(), {
           end: () => {
@@ -248,18 +282,19 @@ describe('resolveUrlAttachments', () => {
     source_url: sourceUrl,
   });
 
-  const resolveAll = (attachments: AttachmentRecord[]) => resolveUrlAttachments(
+  const resolveAll = (attachments: AttachmentRecord[], githubToken?: string) => resolveUrlAttachments(
     attachments,
     'task-1',
     'user-1',
-    { s3Client: mockS3Client as any, bucketName: 'bucket', screeningConfig: mockScreeningConfig as any },
+    { s3Client: mockS3Client as any, bucketName: 'bucket', screeningConfig: mockScreeningConfig as any, githubToken },
   );
 
   beforeEach(() => {
     jest.clearAllMocks();
     httpsRequest.mockReset();
+    requests.length = 0;
     dns.resolve4.mockResolvedValue(['1.2.3.4']);
-    isAllowedMimeType.mockReturnValue(true); // one test below turns it to false
+    isAllowedMimeType.mockReturnValue(true); // the content checks below run the real one
     screenImage.mockResolvedValue({
       content: PNG_MAGIC,
       contentType: 'image/png',
@@ -354,30 +389,48 @@ describe('resolveUrlAttachments', () => {
     )).rejects.toThrow('DNS resolution returned no addresses');
   });
 
-  test('rejects URLs with unsupported content type', async () => {
-    isAllowedMimeType.mockReturnValue(false);
+  describe('content checks, with the real validators', () => {
+    const real = jest.requireActual('../../../src/handlers/shared/validation');
+    const { validateMagicBytes } = jest.requireMock('../../../src/handlers/shared/validation');
+    const HTML = Buffer.from('<html><body>Sign in</body></html>');
 
-    // We need to mock the actual HTTP request here, but since pinnedHttpsRequest
-    // uses native https module which is hard to mock cleanly, we verify the
-    // validation-level protection via isAllowedMimeType
-    const urlAttachment = createAttachmentRecord({
-      attachment_id: 'att-1',
-      type: 'url',
-      content_type: 'application/octet-stream',
-      filename: 'file.exe',
-      screening: { status: 'pending' },
-      source_url: 'https://example.com/file.exe',
+    beforeEach(() => {
+      isAllowedMimeType.mockImplementation(real.isAllowedMimeType);
+      validateMagicBytes.mockImplementation(real.validateMagicBytes);
     });
 
-    // DNS resolves to a private IP so we don't need to actually fetch
-    dns.resolve4.mockResolvedValue(['169.254.169.254']);
+    afterEach(() => {
+      validateMagicBytes.mockReturnValue(true); // the outer beforeEach restores the other stub
+    });
 
-    await expect(resolveUrlAttachments(
-      [urlAttachment],
-      'task-1',
-      'user-1',
-      { s3Client: mockS3Client as any, bucketName: 'bucket', screeningConfig: mockScreeningConfig as any },
-    )).rejects.toThrow(/private/);
+    test.each([
+      ['text/html', { 'content-type': 'text/html' }],
+      ['image/gif', { 'content-type': 'image/gif' }],
+      ['application/octet-stream', {}], // the type the fetch assumes when the server names none
+    ])('rejects URLs with unsupported content type (%s)', async (type, headers) => {
+      serverAnswers({ status: 200, headers, body: HTML });
+
+      await expect(resolveAll([pendingUrl('https://files.example.com/download')]))
+        .rejects.toThrow(`URL attachment 'download' returned unsupported content type '${type}'.`);
+      expect(mockS3Client.send).not.toHaveBeenCalled();
+    });
+
+    test.each(['image/png', 'application/pdf'])('rejects a body that is not of the type the server names (%s)', async (type) => {
+      serverAnswers({ status: 200, headers: { 'content-type': type }, body: HTML });
+
+      await expect(resolveAll([pendingUrl('https://files.example.com/download')]))
+        .rejects.toThrow(`URL attachment 'download' content does not match declared type '${type}'.`);
+      expect(mockS3Client.send).not.toHaveBeenCalled();
+    });
+
+    test('stores a PNG served as image/png', async () => {
+      serverAnswers({ status: 200, headers: { 'content-type': 'image/png' }, body: PNG_MAGIC });
+
+      const [stored] = await resolveAll([pendingUrl('https://img.example.com/a.png')]);
+
+      expect(stored.screening.status).toBe('passed');
+      expect(mockS3Client.send).toHaveBeenCalledTimes(1);
+    });
   });
 
   test('rejects when source_url is missing', async () => {
@@ -430,6 +483,67 @@ describe('resolveUrlAttachments', () => {
       expect.any(Function),
     );
     expect(result[0].screening.status).toBe('passed');
+  });
+
+  describe('GitHub token', () => {
+    const bearer = 'Bearer test-token';
+    const png: ServerAnswer = { status: 200, headers: { 'content-type': 'image/png' }, body: PNG_MAGIC };
+
+    test.each([
+      ['github.com', bearer],
+      ['raw.githubusercontent.com', bearer],
+      ['api.github.com', bearer],
+      ['img.example.com', undefined],
+      ['github.com.example.com', undefined],
+      ['notgithub.com', undefined],
+      ['githubusercontent.com', undefined],
+    ])('the request to %s has Authorization: %s', async (host, authorization) => {
+      serverAnswers(png);
+
+      await resolveAll([pendingUrl(`https://${host}/a.png`)], 'test-token');
+
+      expect(requests).toEqual([[host, authorization]]);
+    });
+
+    test('sends no Authorization header when there is no token', async () => {
+      serverAnswers(png);
+
+      await resolveAll([pendingUrl('https://github.com/a.png')]);
+
+      expect(requests).toEqual([['github.com', undefined]]);
+    });
+
+    test('keeps the token on a redirect to another GitHub host and drops it on a redirect to any other host', async () => {
+      serverAnswers(
+        { status: 302, headers: { location: 'https://raw.githubusercontent.com/a.png' } },
+        { status: 302, headers: { location: 'https://cdn.example.net/a.png' } },
+        png,
+      );
+
+      await resolveAll([pendingUrl('https://github.com/a.png')], 'test-token');
+
+      expect(requests).toEqual([
+        ['github.com', bearer],
+        ['raw.githubusercontent.com', bearer],
+        ['cdn.example.net', undefined],
+      ]);
+    });
+
+    test('does not send the token again when a later redirect leads back to GitHub', async () => {
+      serverAnswers(
+        { status: 302, headers: { location: 'https://cdn.example.net/a.png' } },
+        { status: 302, headers: { location: 'https://github.com/a.png' } },
+        png,
+      );
+
+      await resolveAll([pendingUrl('https://github.com/a.png')], 'test-token');
+
+      expect(requests).toEqual([
+        ['github.com', bearer],
+        ['cdn.example.net', undefined],
+        ['github.com', undefined],
+      ]);
+    });
   });
 
   test('refuses an answer larger than 10 MB', async () => {

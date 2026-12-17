@@ -194,6 +194,17 @@ bgagent events <task-id> \
   --output <text|json>         Output format (default: text)
 ```
 
+### `bgagent replay <task-id>`
+
+Fetch the replay bundle of a task you own: its events, the build and lint verdicts, the trace URI, the cost and the correlation ids in one answer ([Get replay bundle](../docs/design/API_CONTRACT.md#get-replay-bundle)).
+
+```
+bgagent replay <task-id> \
+  --json                       Print the bundle as JSON instead of a summary
+  --output <file>              Write the bundle as JSON to a file instead of stdout
+  --force                      Overwrite the output file if it exists
+```
+
 ### `bgagent webhook create`
 
 Create a new webhook integration. The HMAC secret is displayed once at creation time — store it securely.
@@ -226,6 +237,56 @@ bgagent webhook revoke <webhook-id> \
   --output <text|json>         Output format (default: text)
 ```
 
+### `bgagent api-key create` / `list` / `revoke`
+
+Manage platform API keys for headless and CI use. A key cannot manage keys: these three commands need a `bgagent login` session. The key is displayed once, at creation time: store it securely. `bgagent webhook create`, `list` and `revoke` take a key with the `webhooks:manage` scope in place of a login: pass `--api-key <key>` or set `BGAGENT_API_KEY`. While the variable is set, every command that would send the login token sends the key instead, and only those three webhook commands accept a key: unset it before any other command that needs a login, the `api-key` commands included.
+
+```
+bgagent api-key create \
+  --name <name>                Key name (required)
+  --scopes <list>              Comma-separated scopes (default: webhooks:manage)
+  --expires-at <iso>           ISO-8601 expiry timestamp (default: never)
+  --output <text|json>         Output format (default: text)
+
+bgagent api-key list \
+  --include-revoked            Include revoked keys
+  --limit <n>                  Maximum results to return
+  --output <text|json>         Output format (default: text)
+
+bgagent api-key revoke <key-id> \
+  --output <text|json>         Output format (default: text)
+```
+
+### `bgagent registry publish` / `resolve` / `list` / `show`
+
+Publish and look up the versioned assets of the [agent asset registry](../docs/design/REGISTRY.md): MCP servers, Cedar policy modules and skills. The commands need a stack that deploys the Agent Registry (the `agentRegistry` feature) and a CLI configured with the registry's API URL: `bgagent configure --stack-name <name>` reads it from the stack, and `bgagent configure --registry-api-url <url>` sets it by hand. `publish` requires the `RegistryPublisher` Cognito group, and `--auto-approve` the `RegistryApprover` group as well; `resolve`, `list` and `show` are open to every logged-in user.
+
+```
+bgagent registry publish \
+  --kind <kind>                mcp_server, cedar_policy_module or skill (required)
+  --namespace <namespace>      Owner namespace (required)
+  --name <name>                Asset name (required)
+  --asset-version <semver>     Exact version, for example 1.4.1 (required)
+  --discovery <file>           JSON file with the discovery descriptor (required)
+  --runtime <file>             JSON file with the runtime payload (required)
+  --custom                     Store the record verbatim instead of as a native descriptor
+  --auto-approve               Drive the record to APPROVED
+  --output <text|json>         Output format (default: text)
+
+bgagent registry resolve <ref> \
+  --output <text|json>         Output format (default: text)
+
+bgagent registry list \
+  --kind <kind>                Filter by kind
+  --namespace <namespace>      Filter by namespace
+  --output <text|json>         Output format (default: text)
+
+bgagent registry show <kind> <namespace> <name> \
+  --output <text|json>         Output format (default: text)
+```
+
+`<ref>` is `registry://<kind>/<namespace>/<name>@<constraint>`. The constraint is required: an exact version (`1.4.1`), or a caret or tilde range (`^1.4.1`, `~1.4.1`).
+
 ## Operator commands
 
 These commands support day-2 operations using **operator AWS credentials** (IAM profile or environment). They read CloudFormation outputs, DynamoDB, and Secrets Manager directly — no Cognito login required. The read-only and introspection commands (`platform`, `repo`, `runtime`, `ops`, `webhook test`, `admin list-users`) support `--output json` for scripting; the credential-writing commands (`github set-token`/`set-webhook-secret`, `admin invite-user`/`delete-user`/`reset-password`) do not.
@@ -249,7 +310,7 @@ bgagent setup --features none --no-deploy          # write abca.deployment.json 
 bgagent setup -c networkTopology=split             # extra CDK context for diff and deploy (repeatable)
 ```
 
-It first confirms the AWS account your credentials resolve to and lets you update an existing deployment or create a new one (named by you). For a new installation it then asks where agents run (AgentCore, ECS, or both), and prepares the account (CDK bootstrap) if needed. It then asks y/n per feature, shows a review screen, summarizes the changes, asks to deploy, and then shows live per-component progress and the result (complete, or the failed component and its cause). Raw CDK output is written to `~/.bgagent/logs/<stack>/setup-changes.log` and `setup-deploy.log`. New stacks default to the governed minimal profile. Existing stacks preselect their deployed features. Before writing `abca.deployment.json`, the wizard shows `cdk diff` and asks for confirmation. Deleting, replacing or orphaning state-bearing resources needs the stack name typed back, or `--yes --accept-data-loss` when non-interactive. The same applies when `--no-deploy` removes a stateful feature. Cancelling exits with code 130 and leaves the repository unchanged. After deploying, it configures the CLI from the stack outputs. Features: `slack`, `linear`, `jira`, `deployPreviewScreenshots`, `agentRegistry`, `toolGateway`. A feature or compute backend the Region does not support fails with the supported Regions, before the diff.
+It first confirms the AWS account your credentials resolve to and lets you update an existing deployment or create a new one (named by you). For a new installation it then asks where agents run (AgentCore, ECS, or both), and prepares the account (CDK bootstrap) if needed. It then asks y/n per feature, shows a review screen, summarizes the changes, asks to deploy, and then shows live per-component progress and the result (complete, or the failed component and its cause). Raw CDK output is written to `~/.bgagent/logs/<stack>/setup-changes.log` and `setup-deploy.log`. New stacks default to the governed minimal profile. Existing stacks preselect their deployed features. Before writing `abca.deployment.json`, the wizard shows `cdk diff` and asks for confirmation. Deleting, replacing or orphaning state-bearing resources needs the stack name typed back, or `--yes --accept-data-loss` when non-interactive. The same applies when `--no-deploy` removes a stateful feature. Cancelling exits with code 130 and leaves the repository unchanged. After deploying, it configures the CLI from the stack outputs. After an update it then runs the checks of `bgagent platform doctor` and lists the ones that fail, without changing the exit status; a new installation gets that command as the last of its next steps. Features: `slack`, `linear`, `jira`, `deployPreviewScreenshots`, `agentRegistry`, `toolGateway`. A feature or compute backend the Region does not support fails with the supported Regions, before the diff.
 
 Commands for a feature the stack omits (for example `bgagent slack setup`) fail and point back to `bgagent setup`.
 

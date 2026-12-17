@@ -262,8 +262,8 @@ class TestDeliveredAnswerIsScreened:
         assert details == f"{head} *** ....." + "..."
 
     def test_answer_longer_than_the_screen_reads_is_not_delivered(self, monkeypatch):
-        # The scanner reads the start of a very long text and returns that part:
-        # delivered, the answer would end there.
+        # Of a very long text the scanner returns the whole lines at its start and
+        # a marker: delivered, the answer would end there.
         monkeypatch.setattr(output_scanner, "_MAX_SCAN_LENGTH", 40)
         assert self._delivered(monkeypatch, "x" * 40) == ("x" * 40, "x" * 40)
         s3, progress = MagicMock(), MagicMock()

@@ -13,9 +13,11 @@ mise //agent:testf -- -v     # pytest without coverage: the whole suite, verbose
 mise //agent:testf -- tests/test_progress_writer.py -v
 ```
 
-Root `mise run build` includes `//agent:quality` in parallel with `//cdk:build`. Its test step (`mise //agent:test`) writes a JUnit report to `agent/test-reports/junit.xml`, which git and the image build ignore; `build.yml` uploads it when the build job fails.
+Root `mise run build` includes `//agent:quality` in parallel with `//cdk:build`. Its test step (`mise //agent:test`) writes a JUnit report to `agent/test-reports/junit.xml`, which git and the image build ignore; `build.yml` uploads it with every run that was not cancelled.
 
 The lint step of `//agent:quality` (`lint:fix`) applies ruff's automatic fixes and then fails, listing each one (`Fixed 2 errors: …`). When its summary line says `0 remaining`, the files are already corrected: look at the change, keep it, and run the task again. The format step (`format`) likewise fails once it has rewritten a file (`1 file reformatted`): `git diff` shows the change; keep it and run the task again.
+
+The lint and the type check also read the two Python helper scripts in the repository's `scripts/` directory (`linear_epic.py`, `orchestration_debug.py`), with the same rules; `tests/test_helper_scripts.py` runs them.
 
 ## Testing
 
@@ -28,7 +30,7 @@ The lint step of `//agent:quality` (`lint:fix`) applies ruff's automatic fixes a
 |------|---------------|
 | `progress_writer.py` | `agent/tests/test_progress_writer.py` |
 | `hooks.py`, `policy.py` | `agent/tests/test_hooks.py`, `test_policy.py` |
-| `policies/*.cedar` (built-in rules) | `agent/tests/test_policy_builtin_rules.py` — a table of the calls each rule must catch (per pattern at least two that give each `*` different text: where a call can leave the `*` empty, the bare call and the call inside a longer command or path; file rules through `Write`, `Edit` and `NotebookEdit`, the rule on the Edit tool through `Edit` and `NotebookEdit`, each evaluated for every task type, `Bash` calls in read-only tasks as well) and one call it must leave alone; a new rule or pattern needs its rows |
+| `policies/*.cedar` (built-in rules) | `agent/tests/test_policy_builtin_rules.py` — a table of the calls each rule must catch (per pattern at least two that give each `*` different text: where a call can leave the `*` empty, the bare call and the call inside a longer command or path; file rules through `Write`, `Edit` and `NotebookEdit`, the rule on the Edit tool through `Edit` and `NotebookEdit`, each evaluated for every task type, `Bash` calls in read-only tasks as well) and one call it must leave alone; a new rule or pattern needs its rows; `push_to_protected_branch` repeats the patterns of `force_push_any` under `!`, and `test_protected_branch_rule_repeats_the_patterns_of_the_force_push_rule` fails when the two lists differ |
 | `pipeline.py`, `runner.py` | `agent/tests/test_pipeline.py`, etc. |
 | `microvm_lifecycle.py`, `microvm_checkpoint.py` | `test_microvm_lifecycle.py`, `test_microvm_checkpoint.py`; checkpoint transaction tests require `ABCA_DDB_LOCAL_ENDPOINT` in CI |
 
@@ -107,7 +109,7 @@ def test_a():
 
 **Unused arguments** — ruff `ARG` fails the lint on a parameter the body never reads (in `src/` and `scripts/`). Delete it and update the callers. If a caller you do not control fixes the signature (an SDK callback, a retry hook), prefix the name with `_`; on a method that overrides a base-class method, add `@typing.override`.
 
-**Complexity** — ruff `C901` fails the lint on a function with a cyclomatic complexity above 15 (`max-complexity` in `pyproject.toml`). Split the function: pull a branch out into a helper, return early, or replace an `if` chain with a table. Nine functions that were above the ceiling when it was set carry `# noqa: C901` with the value they had then (in some comments after a newer value): do not add branches to them, do not add the comment to new code, and do not raise the ceiling. `uv run ruff check --ignore-noqa --select C901` prints the current values.
+**Complexity** — ruff `C901` fails the lint on a function with a cyclomatic complexity above 15 (`max-complexity` in `pyproject.toml`). Split the function: pull a branch out into a helper, return early, or replace an `if` chain with a table. The functions that were above the ceiling when it was set carry `# noqa: C901` with a recorded value, the first number in the comment: `tests/test_ruff_complexity_records.py` fails when such a function exceeds it. Do not add branches to them, do not add the comment to new code, and do not raise the ceiling. `uv run ruff check --ignore-noqa --select C901` prints the current values.
 
 ## Boundaries
 
@@ -117,7 +119,7 @@ def test_a():
 
 ## Common mistakes
 
-- **Built-in Cedar rules** — a rule added to `policies/*.cedar` needs a row in `BUILTIN_RULES` of `tests/test_policy_builtin_rules.py` and in the rule table of [`docs/guides/USER_GUIDE.md`](../docs/guides/USER_GUIDE.md#rule-ids); a soft rule also needs an entry in `RULE_ID_ALLOWLIST` of `cdk/src/handlers/shared/approval-metrics.ts`. A `cedarpy` bump is judged by `tests/test_policy_builtin_rules.py`, `tests/test_cedarpy_annotations_contract.py` and `tests/test_policy_three_outcome.py`.
+- **Built-in Cedar rules** — a rule added to `policies/*.cedar` needs a row in `BUILTIN_RULES` of `tests/test_policy_builtin_rules.py` and in the rule table of [`docs/guides/USER_GUIDE.md`](../docs/guides/USER_GUIDE.md#rule-ids); a soft rule also needs an entry in `RULE_ID_ALLOWLIST` of `cdk/src/handlers/shared/approval-metrics.ts`; a rule that reads a context attribute its action does not carry yet needs the attribute in `policies/agent.cedarschema` (`tests/test_policy_schema.py`). A `cedarpy` bump is judged by `tests/test_policy_builtin_rules.py`, `tests/test_cedarpy_annotations_contract.py`, `tests/test_policy_three_outcome.py`, `tests/test_policy_schema.py` and `tests/test_policy_no_decision.py`.
 - **Claude Code CLI lockstep (#215)** — `claude-agent-sdk` (`pyproject.toml`) bundles a Claude Code CLI, and `Dockerfile` installs the same CLI from npm; the two must be the same version. Move both pins in one commit: `tests/test_claude_cli_lockstep.py` fails when they differ and names the version to use. A workflow's `allowed_tools` names built-in tools of that CLI, which ignores a name it does not know: after a pin move compare the built-in tools among the `tools` of the `SYS init` line of one task per workflow with `test_each_shipped_workflow_has_the_built_in_tools_pinned_here` (the three MCP resource tools are in that line only when a server that declares resources had connected; a server's own tools are named `mcp__<server>__<tool>`).
 - **Image instrumentation list** — `Dockerfile` sets `OTEL_PYTHON_DISABLED_INSTRUMENTATIONS` to the list the pinned `aws-opentelemetry-distro` applies in its agent observability mode, with `requests` and `urllib3` always in it (they would copy trace context and baggage into requests to Linear and Atlassian). An update of the distro can change that list: `tests/test_image_instrumentation.py` fails then and prints the instruction to write.
 - **Contract-owned constant** — a constant that `contracts/constants.json` owns (the names in `OWNED_PYTHON_NAMES` in `scripts/check-constants-sync.ts`) may only be assigned a plain read of its contract key, optionally inside one conversion such as `int(...)`, in any file under `src/`. A literal, arithmetic on the value or another key fails `mise run check:constants-sync`. A new owned constant also needs a row in `_OWNED` in `tests/test_constants_parity.py`; the check fails until it has one. Details: [`contracts/constants.md`](../contracts/constants.md).

@@ -142,7 +142,7 @@ The wizard:
 4. Asks where agents run. Accept **AgentCore Runtime**.
 5. Shows a review screen and a one-line `cdk diff` summary, then asks you to confirm.
 6. Installs ABCA's least-privilege CDK bootstrap if the account and Region have none (one time), deploys (around 10 minutes, mostly building the Docker image and provisioning the AgentCore Runtime), and points the CLI at the new stack.
-7. Prints the next steps, which are Steps 4–6 below in the same order: store a GitHub token, create your user, sign in, and onboard a repository.
+7. Prints the next steps, which are Steps 4–6 below in the same order: store a GitHub token, create your user, sign in, and onboard a repository. The list ends with `bgagent platform doctor`, which checks the deployment once those are done.
 
 Setup checks that the Region supports each feature before deploying, and asks you to type the stack name before any later run deletes data (for example, removing a feature that has tables). It saves your choices to `abca.deployment.json` at the repo root; commit that file so later deploys keep the same features. See [Deployment profiles](/sample-autonomous-cloud-coding-agents/getting-started/deployment-guide#deployment-profiles) for every option, including scripted runs (`--features none --yes`).
 

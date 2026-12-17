@@ -159,5 +159,7 @@ Summarize as a principal architect would in a PR review. Structure the output:
    mandatory plugin step was skipped.
 8. **Human heuristics** — Proportionality, Coherence, Clarity, Appropriateness (pass or concern
    per dimension; cite `file:line` when not pass).
+9. **Scope read** — The head commit reviewed, and whether the whole diff was read or which paths
+   were left out and why (e.g. generated mirrors, lockfiles). This section is required.
 
 Be specific and actionable. Prefer concrete diffs over vague advice.

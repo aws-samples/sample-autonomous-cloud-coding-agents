@@ -118,7 +118,9 @@ describe('runPlatformDoctor', () => {
     // Each output reaches the argument it is read for.
     expect(results.find((r) => r.id === 'cognito_config')?.detail)
       .toBe('User pool us-east-1_pool and client client123 are valid.');
-    expect(global.fetch).toHaveBeenCalledWith('https://api.example/v1/tasks', { method: 'GET' });
+    expect(global.fetch).toHaveBeenCalledWith('https://api.example/v1/tasks', {
+      method: 'GET', signal: expect.any(AbortSignal),
+    });
     expect(isGithubTokenConfiguredMock).toHaveBeenCalledWith('us-east-1', 'arn:token');
   });
 

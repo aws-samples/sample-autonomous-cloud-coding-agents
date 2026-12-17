@@ -41,6 +41,12 @@ when { context.read_only == true };
 @rule_id("rm_slash")
 forbid (principal, action == Agent::Action::"execute_bash", resource)
 when { context.command like "*rm -rf /*"
+    || context.command like "*rm -Rf /*"
+    || context.command like "*rm -fR /*"
+    || context.command like "*rm -r -f /*"
+    || context.command like "*rm -f -r /*"
+    || context.command like "*rm --recursive --force /*"
+    || context.command like "*rm --force --recursive /*"
     || context.command like "*rm -fr /*" };
 
 // Reject writes into `.git/` at the repo root (breaks local git state).
@@ -62,4 +68,7 @@ when { context.file_path like "*/.git/*" };
 @tier("hard")
 @rule_id("drop_table")
 forbid (principal, action == Agent::Action::"execute_bash", resource)
-when { context.command like "*DROP TABLE*" };
+when { context.command like "*DROP TABLE*"
+    || (context.command like "*drop table*"
+        && !(context has literal_message && context.literal_message)) }
+unless { context has literal_search && context.literal_search };

@@ -96,7 +96,7 @@ The gateway defines a single **internal message** format that all channels produ
   A unique id (e.g. ULID) for deduplication and tracing.
 
 - **Channel source**
-  Which channel the message came from (e.g. `api`, `webhook`, `slack`, `web`, `github_actions`).
+  Which channel the message came from (`api`, `webhook`, `slack`, `linear` or `jira`: the `ChannelSource` type).
 
 - **Channel metadata**
   Opaque or structured data needed to route replies (e.g. Slack channel id, thread ts; CLI session or request id). Stored with the task for outbound.
@@ -144,12 +144,12 @@ Adapters are responsible for rendering this into channel-specific formats (e.g. 
 - The CLI sends an HTTP request to the gateway with Cognito JWT.
 - **Gateway (inbound):**
   - Verifies the JWT.
-  - Normalizes the request into the internal message: action = create task, repo = org/myapp, issue_ref = 42, user message from args, channel_source = cli, user_id from JWT.
+  - Normalizes the request into the internal message: action = create task, repo = org/myapp, issue_ref = 42, user message from args, channel_source = api, user_id from JWT.
   - Validates required fields and allowed values.
   - Dispatches to the task pipeline (create task).
 - The task pipeline creates the task and starts orchestration. Later, when status changes or the task completes, the core emits internal notifications.
 - **Gateway (outbound):**
-  In MVP with CLI-only, “outbound” may be implicit (e.g. user polls `GET /tasks/{id}` and sees status in the response). When push is added, an adapter could stream or push these notifications to the CLI (e.g. over WebSocket or SSE).
+  For the CLI, “outbound” is implicit (the user polls `GET /tasks/{id}` and sees status in the response). When push is added, an adapter could stream or push these notifications to the CLI (e.g. over WebSocket or SSE).
 
 ### Example 2: User checks status from the CLI
 

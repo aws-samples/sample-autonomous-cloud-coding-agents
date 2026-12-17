@@ -785,7 +785,12 @@ class TestRedactionMarkerGuard:
         assert "DENIED NotebookEdit of setup.ipynb: it would write" in capfd.readouterr().out
 
     @pytest.mark.parametrize(
-        "marker", [_SCREENING_ERROR, "[Output redacted: hook error — fail-closed]"]
+        "marker",
+        [
+            _SCREENING_ERROR,
+            "[Output redacted: hook error — fail-closed]",
+            "[Output redacted: not screened beyond the scan limit]",
+        ],
     )
     def test_refuses_the_text_of_an_output_that_was_blanked_as_a_whole(self, marker, tmp_path):
         output = self._decide(
@@ -1040,22 +1045,69 @@ class TestPostToolUseHook:
             {"type": "text", "text": "clean"},
         ]
 
-    def test_a_string_with_nothing_to_redact_is_passed_on_whole(self, monkeypatch):
-        # The scanner reads only the start of a very long string and returns
-        # that part. Its copy must not replace a string it found nothing in.
+    # Shown red: keep a partial final line (seeded locally on 007745f6, 2026-12-16)
+    def test_long_text_returns_only_complete_screened_lines(self, monkeypatch):
+        # The scanner reads a string up to its limit. The model is handed that
+        # part and a marker in place of the rest, which the marker guard knows.
         import output_scanner
 
         monkeypatch.setattr(output_scanner, "_MAX_SCAN_LENGTH", 40)
+        marker = output_scanner._SCAN_LIMIT_MARKER
+        assert hooks._REDACTION_MARKER_RE.fullmatch(marker)
+        for stderr, screened in (
+            ("key=AKIAIOSFODNN7EXAMPLE", "key=[REDACTED-AWS_KEY]"),
+            ("z" * 40, "z" * 40),  # as long as the limit: handed on whole
+        ):
+            hook_input = {
+                "hook_event_name": "PostToolUse",
+                "tool_name": "Bash",
+                "tool_response": {"stdout": "complete line\n" + "y" * 100, "stderr": stderr},
+            }
+            output = _run(post_tool_use_hook(hook_input, "test-long", {}))["hookSpecificOutput"]
+            assert output["updatedToolOutput"] == {
+                "stdout": "complete line\n" + marker,
+                "stderr": screened,
+            }
+
+    @pytest.mark.parametrize(
+        ("name", "response"),
+        [
+            (
+                "Read",
+                {
+                    "type": "image",
+                    "file": {"base64": "A" * 64, "type": "image/png", "originalSize": 48},
+                },
+            ),
+            ("mcp__srv__tool", [{"type": "image", "data": "A" * 64, "mimeType": "image/png"}]),
+        ],
+    )
+    # Shown red: retain truncated image blocks (seeded locally on 007745f6, 2026-12-16)
+    def test_oversized_encoded_output_is_replaced_by_valid_text(self, monkeypatch, name, response):
+        import output_scanner
+
+        monkeypatch.setattr(output_scanner, "_MAX_SCAN_LENGTH", 40)
+        marker = output_scanner._SCAN_LIMIT_MARKER
         hook_input = {
             "hook_event_name": "PostToolUse",
-            "tool_name": "Bash",
-            "tool_response": {"stdout": "y" * 100, "stderr": "key=AKIAIOSFODNN7EXAMPLE"},
+            "tool_name": name,
+            "tool_response": response,
         }
-        output = _run(post_tool_use_hook(hook_input, "test-long", {}))["hookSpecificOutput"]
-        assert output["updatedToolOutput"] == {
-            "stdout": "y" * 100,
-            "stderr": "key=[REDACTED-AWS_KEY]",
-        }
+        result = _run(post_tool_use_hook(hook_input, "test-image", {}))
+        replacement = result["hookSpecificOutput"]["updatedToolOutput"]
+        if name == "Read":
+            assert replacement == {
+                "type": "text",
+                "file": {
+                    "filePath": marker,
+                    "content": marker,
+                    "numLines": 1,
+                    "startLine": 1,
+                    "totalLines": 1,
+                },
+            }
+        else:
+            assert replacement == marker
 
     def test_clean_structured_output_is_not_rewritten(self):
         hook_input = {
@@ -3682,6 +3734,16 @@ class TestApprovalPreviewScreening:
     def test_an_input_with_nothing_to_screen_is_shown_as_it_is(self):
         tool_input = {"command": "git push --force origin feature/x", "description": "force push"}
         assert hooks._tool_input_preview(tool_input) == _json.dumps(tool_input)
+
+    # Shown red: only the head scanned (seeded locally on fb945deb + dd187fed, 2026-12-16)
+    def test_an_input_over_the_scan_limit_is_shown_as_the_limit_marker_alone(self, monkeypatch):
+        # The serialised input is one line, and of a text over its limit the
+        # scanner returns whole lines only.
+        import output_scanner
+
+        monkeypatch.setattr(output_scanner, "_MAX_SCAN_LENGTH", 2000)
+        tool_input = {"file_path": "deploy/prod.env", "content": "A=1\n" * 1000}
+        assert hooks._tool_input_preview(tool_input) == output_scanner._SCAN_LIMIT_MARKER
 
     def test_a_value_that_only_its_key_marks_as_a_credential_is_screened(self):
         # Neither string says anything by itself: the serialised input is screened as well.

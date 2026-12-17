@@ -514,15 +514,25 @@ class TestMaxTurnsStuckEnrichment:
     reason with the stuck-guard summary (hooks.last_stuck_summary). Previously
     tested only at its two pure endpoints; this drives the append itself."""
 
+    @staticmethod
+    def _turn_limit_stop(suffix: str = "") -> AgentResult:
+        """What the runner reports for a stop at the turn limit: status ``error``
+        and the error text it builds from the CLI's result message."""
+        from types import SimpleNamespace
+
+        from runner import _result_error_text
+
+        message = SimpleNamespace(
+            result=None, subtype="error_max_turns", errors=["Reached maximum number of turns (30)"]
+        )
+        return AgentResult(status="error", error=_result_error_text(message) + suffix)
+
     def test_max_turns_appends_stuck_summary(self, monkeypatch):
         import hooks
 
         summary = "last tool calls repeated: git push — invalid credentials"
         monkeypatch.setattr(hooks, "last_stuck_summary", lambda: summary)
-        ar = AgentResult(
-            status="error_max_turns",
-            error="Agent session error (subtype=error_max_turns)",
-        )
+        ar = self._turn_limit_stop()
         _, err = _resolve_overall_task_status(ar, build_ok=False, pr_url=None)
         assert err is not None
         assert "error_max_turns" in err
@@ -544,12 +554,9 @@ class TestMaxTurnsStuckEnrichment:
         import hooks
 
         monkeypatch.setattr(hooks, "last_stuck_summary", lambda: None)
-        ar = AgentResult(
-            status="error_max_turns",
-            error="Agent session error (subtype=error_max_turns)",
-        )
+        ar = self._turn_limit_stop()
         _, err = _resolve_overall_task_status(ar, build_ok=False, pr_url=None)
-        assert err == "Agent session error (subtype=error_max_turns)"
+        assert err == ar.error
 
     def test_stuck_summary_not_double_appended(self, monkeypatch):
         # Idempotent: if the summary is already in the reason (e.g. a durable
@@ -558,10 +565,7 @@ class TestMaxTurnsStuckEnrichment:
 
         summary = "last tool calls repeated: git push — invalid credentials"
         monkeypatch.setattr(hooks, "last_stuck_summary", lambda: summary)
-        ar = AgentResult(
-            status="error_max_turns",
-            error=f"Agent session error (subtype=error_max_turns) — {summary}",
-        )
+        ar = self._turn_limit_stop(suffix=f" — {summary}")
         _, err = _resolve_overall_task_status(ar, build_ok=False, pr_url=None)
         assert err is not None
         assert err.count(summary) == 1

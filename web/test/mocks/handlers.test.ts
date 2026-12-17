@@ -17,9 +17,10 @@
  *  SOFTWARE.
  */
 
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { Scoreboard } from '../../src/core/api/types';
-import { buildFixtures, mockScoreboard } from '../../src/mocks/fixtures';
+import { buildFixtures, MOCK_IDS, mockScoreboard } from '../../src/mocks/fixtures';
 import { TEST_API_BASE } from '../helpers/server';
 
 const DAY_MS = 86_400_000;
@@ -65,6 +66,55 @@ describe('mock API handlers', () => {
     const res = await fetch(`${TEST_API_BASE}/tasks${query}`, { headers: { Authorization: 't' } });
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({ error: { code: 'VALIDATION_ERROR', message, request_id: 'mock-request' } });
+  });
+
+  it('answers only with error codes that the API defines', () => {
+    const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
+    const defined = new Set([...read('../../../cdk/src/handlers/shared/response.ts').matchAll(/^ {2}([A-Z_]+): '\1',$/gm)].map((m) => m[1]));
+    const mock = read('../../src/mocks/handlers.ts');
+    const used = [...mock.matchAll(/error\(\d{3}, '([^']+)'/g)].map((m) => m[1]);
+    // ponytail: both lists are read from source text, hence the two counts: the API's list has to be read at all, and
+    // every `error(` in the mock but the function's own definition has to be a call whose code was read. An error
+    // answer that does not come from `error()` is not seen. Upgrade path: a type for `code` in the mock's `error()`.
+    expect(defined.size).toBeGreaterThan(20);
+    expect(used).toHaveLength(mock.split('error(').length - 2);
+    expect(used.filter((code) => !defined.has(code))).toEqual([]);
+  });
+
+  it('refuses a message to a finished task with the code of the API', async () => {
+    const res = await fetch(`${TEST_API_BASE}/tasks/${MOCK_IDS.completed}/nudge`, {
+      method: 'POST', headers: { Authorization: 't' }, body: JSON.stringify({ message: 'One more thing' }),
+    });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: { code: 'TASK_ALREADY_TERMINAL' } });
+  });
+
+  it('answers a repeated Idempotency-Key with 200 and the task of the first request', async () => {
+    const submit = () => fetch(`${TEST_API_BASE}/tasks`, {
+      method: 'POST',
+      headers: { Authorization: 't', 'Idempotency-Key': 'key-1' },
+      body: JSON.stringify({ repo: 'acme/infra', task_description: 'Fix the footer link' }),
+    });
+    const first = await submit();
+    const again = await submit();
+    expect([first.status, again.status]).toEqual([201, 200]);
+    const { data } = await first.json() as { data: { task_id: string } };
+    expect(await again.json()).toMatchObject({ data: { task_id: data.task_id } });
+  });
+
+  it('rejects after together with desc with the message of the API', async () => {
+    // `after` is a ULID: the API refuses any other shape before it looks at the combination.
+    const res = await fetch(`${TEST_API_BASE}/tasks/${MOCK_IDS.running}/events?desc=1&after=01JF3KQZ8X0000000000000000`, { headers: { Authorization: 't' } });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: { code: 'VALIDATION_ERROR', message: 'Parameters `desc` and `after` are mutually exclusive.' } });
+  });
+
+  it('answers an approval of an unknown request with the message of the API', async () => {
+    const res = await fetch(`${TEST_API_BASE}/tasks/${MOCK_IDS.awaiting}/approve`, {
+      method: 'POST', headers: { Authorization: 't' }, body: JSON.stringify({ request_id: 'gone', decision: 'approve' }),
+    });
+    expect(res.status).toBe(404);
+    expect(await res.json()).toMatchObject({ error: { code: 'REQUEST_NOT_FOUND', message: 'Approval request not found or not owned by caller.' } });
   });
 });
 

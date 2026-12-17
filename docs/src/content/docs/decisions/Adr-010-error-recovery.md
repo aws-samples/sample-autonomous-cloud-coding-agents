@@ -4,6 +4,7 @@ title: "ADR-010: Error recovery and rollback protocol"
 
 **Status:** proposed
 **Date:** 2026-05-19
+**Enforced by:** review only
 
 ## Context
 

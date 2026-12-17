@@ -103,4 +103,37 @@ describe('agent image base pins', () => {
     expect(dockerfile).toContain('sha256sum -c -');
     expect(dockerfile).not.toMatch(/go install/);
   });
+
+  test('pipes no download into a shell and installs no floating release', () => {
+    // Each of these takes whatever its host serves on the day of the build.
+    // A single pipe (not `||`), then the word `sh` or `bash` anywhere before the next `|`, `;` or
+    // `&`: as the command, behind a path, or after `sudo` or `env`.
+    const pipedIntoShell = /(?<!\|)\|(?!\|)(?:[^|;&]*[\s/])?(?:ba)?sh(?![\w.-])/;
+    const movingTag = /@(?:latest|stable)\b/;
+    // The package that follows the command, at a range or (for npm the same as `latest`) bare.
+    // Only these two spellings are seen: not `npm i -g`, `--global` or `corepack install -g`.
+    const noExactVersion = /(?:npm install -g|corepack prepare)\s+(?!\S+@\d+\.\d+\.\d+)/;
+    // Whole commands: comment lines removed, a line that ends in a backslash joined to the next.
+    const commands = dockerfile.replace(/^\s*#.*\n/gm, '').replace(/\s*\\\n\s*/g, ' ').split('\n');
+    const floating = commands.filter((command) =>
+      [pipedIntoShell, movingTag, noExactVersion].some((pattern) => pattern.test(command)));
+    expect(floating).toEqual([]);
+  });
+
+  test('local DynamoDB is the image that the build workflow pins by digest', () => {
+    // `docker compose up` in agent/ and the build job then run the same release.
+    const imageOf = (...file: string[]): string | undefined =>
+      /^\s*image:\s*(amazon\/dynamodb-local\S*)\s*$/m.exec(readFileSync(join(__dirname, '..', '..', '..', ...file), 'utf-8'))?.[1];
+    const ci = imageOf('.github', 'workflows', 'build.yml');
+    expect(ci).toMatch(/^amazon\/dynamodb-local(?::[^@\s]+)?@sha256:[a-f0-9]{64}$/);
+    expect(imageOf('agent', 'docker-compose.yml')).toBe(ci);
+  });
+
+  test('replaces the tar that npm bundles with a pinned release, checked against a pinned SHA-512 (#1143)', () => {
+    // npm cannot update a dependency it bundles; the archive comes from the registry.
+    expect(dockerfile).toMatch(/^ARG NPM_TAR_VERSION=\d+\.\d+\.\d+$/m);
+    expect(dockerfile).toMatch(/^ARG NPM_TAR_SHA512=[a-f0-9]{128}$/m);
+    expect(dockerfile).toContain('registry.npmjs.org/tar/-/tar-${NPM_TAR_VERSION}.tgz');
+    expect(dockerfile).toContain('sha512sum -c -');
+  });
 });

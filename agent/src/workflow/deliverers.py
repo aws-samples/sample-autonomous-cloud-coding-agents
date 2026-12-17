@@ -160,8 +160,8 @@ def _artifact_body(ctx: StepContext) -> bytes:
             f"deliver_artifact: artifact text is {len(text)} characters, exceeds the "
             f"{MAX_ARTIFACT_BYTES}-byte limit"
         )
-    # The scanner reads a text up to its own limit and returns that part: a
-    # longer answer would be delivered cut there.
+    # Of a text over its limit the scanner returns the whole lines within the
+    # limit and a marker: a longer answer would be delivered cut there.
     if len(text) > output_scanner._MAX_SCAN_LENGTH:
         raise ValueError(
             f"deliver_artifact: artifact text is {len(text)} characters, more than the "

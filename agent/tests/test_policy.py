@@ -151,22 +151,22 @@ class TestDestructiveBashCommands:
     def test_denies_rm_rf_root(self):
         engine = PolicyEngine(task_type="new_task", repo="owner/repo")
         result = engine.evaluate_tool_use("Bash", {"command": "rm -rf /"})
-        assert result.allowed is False
+        assert result.outcome == "deny"
 
-    def test_denies_git_push_force(self):
+    def test_git_push_force_requires_approval(self):
         engine = PolicyEngine(task_type="new_task", repo="owner/repo")
         result = engine.evaluate_tool_use("Bash", {"command": "git push --force origin main"})
-        assert result.allowed is False
+        assert result.outcome == "require_approval"
 
-    def test_denies_git_push_f(self):
+    def test_git_push_f_requires_approval(self):
         engine = PolicyEngine(task_type="new_task", repo="owner/repo")
         result = engine.evaluate_tool_use("Bash", {"command": "git push -f origin main"})
-        assert result.allowed is False
+        assert result.outcome == "require_approval"
 
-    def test_denies_git_push_f_no_trailing_args(self):
+    def test_git_push_f_no_trailing_args_requires_approval(self):
         engine = PolicyEngine(task_type="new_task", repo="owner/repo")
         result = engine.evaluate_tool_use("Bash", {"command": "git push -f"})
-        assert result.allowed is False
+        assert result.outcome == "require_approval"
 
     def test_allows_normal_bash(self):
         engine = PolicyEngine(task_type="new_task", repo="owner/repo")
@@ -246,7 +246,7 @@ class TestFailClosed:
         engine._hard_policies = "THIS IS NOT VALID CEDAR"
         result = engine.evaluate_tool_use("Write", {"file_path": "test.py"})
         assert result.allowed is False
-        assert "fail-closed" in result.reason or "NoDecision" in result.reason
+        assert "fail-closed" in result.reason
 
 
 class TestDurationMetrics:

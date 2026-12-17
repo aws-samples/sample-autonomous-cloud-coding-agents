@@ -1033,6 +1033,46 @@ class TestOptionsOfTheSdkClient:
         assert options.max_turns == 7
         assert options.max_budget_usd == 1.5
 
+    # Shown red: restore 1 MiB SDK limit (seeded locally on 007745f6, 2026-12-16)
+    def test_real_sdk_transport_delivers_large_tool_output_for_screening(self, monkeypatch):
+        from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+
+        from hooks import post_tool_use_hook
+
+        options = _run_agent(monkeypatch, _result()).options
+        transport = SubprocessCLITransport(prompt="test", options=options)
+        monkeypatch.setattr(transport, "_process", MagicMock())
+
+        async def deliver(stdout):
+            payload = {
+                "type": "control_request",
+                "request_id": "hook-1",
+                "request": {
+                    "subtype": "hook_callback",
+                    "input": {
+                        "tool_name": "Bash",
+                        "tool_response": {"stdout": stdout, "stderr": ""},
+                    },
+                },
+            }
+            frame = json.dumps(payload) + "\n"
+
+            async def chunks():
+                for pos in range(0, len(frame), 65_536):
+                    yield frame[pos : pos + 65_536]
+
+            monkeypatch.setattr(transport, "_stdout_stream", chunks())
+            message = await anext(transport.read_messages())
+            return await post_tool_use_hook(message["request"]["input"], "tool-1", {})
+
+        result = asyncio.run(deliver("complete line\n" + " " * 5_000_000))
+        assert result["hookSpecificOutput"]["updatedToolOutput"] == {
+            "stdout": "complete line\n[Output redacted: not screened beyond the scan limit]",
+            "stderr": "",
+        }
+        with pytest.raises(sdk.CLIJSONDecodeError, match="maximum buffer size of 16777216"):
+            asyncio.run(deliver(" " * (16 * 1024 * 1024)))
+
     def test_read_only_task_gets_neither_a_write_tool_nor_the_clarification_tool(self, monkeypatch):
         config = _config(read_only=True, allowed_tools=["Bash", "Read", "Write", "Edit"])
         options = _run_agent(monkeypatch, _result(), config=config).options

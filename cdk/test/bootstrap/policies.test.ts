@@ -32,10 +32,6 @@ describe('infrastructurePolicy', () => {
   const json = doc.toJSON();
   const rendered = JSON.stringify(json);
 
-  it('produces valid JSON', () => {
-    expect(() => JSON.parse(rendered)).not.toThrow();
-  });
-
   it('is under 6144 characters when serialized', () => {
     // AWS managed policy size limit
     expect(rendered.length).toBeLessThan(6144);
@@ -124,10 +120,6 @@ describe('IaCRole-ABCA-Application', () => {
   const doc = applicationPolicy();
   const json = doc.toJSON();
   const rendered = JSON.stringify(json);
-
-  it('produces valid JSON', () => {
-    expect(() => JSON.parse(rendered)).not.toThrow();
-  });
 
   it('is under 6144 characters when serialized', () => {
     // AWS managed policy size limit
@@ -277,10 +269,6 @@ describe('IaCRole-ABCA-Observability', () => {
   const json = doc.toJSON();
   const rendered = JSON.stringify(json);
 
-  it('produces valid JSON', () => {
-    expect(() => JSON.parse(rendered)).not.toThrow();
-  });
-
   it('is under 6144 characters when serialized', () => {
     // AWS managed policy size limit
     expect(rendered.length).toBeLessThan(6144);
@@ -418,10 +406,6 @@ describe('IaCRole-ABCA-Compute-AgentCore', () => {
   const json = doc.toJSON();
   const rendered = JSON.stringify(json);
 
-  it('produces valid JSON', () => {
-    expect(() => JSON.parse(rendered)).not.toThrow();
-  });
-
   it('is under 6144 characters when serialized', () => {
     // AWS managed policy size limit
     expect(rendered.length).toBeLessThan(6144);
@@ -462,10 +446,6 @@ describe('IaCRole-ABCA-Compute-ECS', () => {
   const json = doc.toJSON();
   const rendered = JSON.stringify(json);
 
-  it('produces valid JSON', () => {
-    expect(() => JSON.parse(rendered)).not.toThrow();
-  });
-
   it('is under 6144 characters when serialized', () => {
     // AWS managed policy size limit
     expect(rendered.length).toBeLessThan(6144);
@@ -505,10 +485,6 @@ describe('computeLambdaMicrovmPolicy', () => {
   const doc = computeLambdaMicrovmPolicy();
   const json = doc.toJSON();
   const rendered = JSON.stringify(json);
-
-  it('produces valid JSON', () => {
-    expect(() => JSON.parse(rendered)).not.toThrow();
-  });
 
   it('is under 6144 characters when serialized', () => {
     // AWS managed policy size limit

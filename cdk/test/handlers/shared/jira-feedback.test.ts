@@ -359,6 +359,92 @@ describe('jira-feedback: transitionIssueState', () => {
     await expect(transitionIssueState(CTX, 'ENG-7', 'in_review')).resolves.toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  const jiraStatus = (name: string, key: 'new' | 'indeterminate' | 'done') => ({ name, statusCategory: { key } });
+  type JiraStatus = ReturnType<typeof jiraStatus>;
+
+  /**
+   * Installs a fetch that answers the issue read as given, then a transition with 204.
+   * `snapshotResponse` fixes the categories and the screen flag, which these cases vary.
+   */
+  function mockIssue(current: JiraStatus, transitions: Array<{ id: string; hasScreen: boolean; to: JiraStatus }>): jest.Mock {
+    const fetchMock = jest.fn()
+      .mockResolvedValueOnce({
+        ...mockResponse(200),
+        text: async () => JSON.stringify({ fields: { status: current }, transitions }),
+      })
+      .mockResolvedValue(mockResponse(204));
+    global.fetch = fetchMock as unknown as typeof fetch;
+    return fetchMock;
+  }
+
+  test('leaves an issue where it is when the only transition offered opens a screen', async () => {
+    const fetchMock = mockIssue(jiraStatus('To Do', 'new'), [
+      { id: '31', hasScreen: true, to: jiraStatus('In Progress', 'indeterminate') },
+    ]);
+
+    await expect(transitionIssueState(CTX, 'ENG-1', 'started')).resolves.toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('completes an issue to the status named Done, else to one of the done category, and leaves a completed issue alone', async () => {
+    const inProgress = jiraStatus('In Progress', 'indeterminate');
+    // Rejected is offered first: the name decides before the category does.
+    let fetchMock = mockIssue(inProgress, [
+      { id: '91', hasScreen: false, to: jiraStatus('Rejected', 'done') },
+      { id: '41', hasScreen: false, to: jiraStatus('Done', 'done') },
+    ]);
+    await expect(transitionIssueState(CTX, 'ENG-1', 'completed')).resolves.toBe(true);
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body as string)).toEqual({ transition: { id: '41' } });
+
+    fetchMock = mockIssue(inProgress, [{ id: '51', hasScreen: false, to: jiraStatus('Shipped', 'done') }]);
+    await expect(transitionIssueState(CTX, 'ENG-1', 'completed')).resolves.toBe(true);
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body as string)).toEqual({ transition: { id: '51' } });
+
+    // Shipped is no rung of the name ladder: only its category keeps the issue there.
+    fetchMock = mockIssue(jiraStatus('Shipped', 'done'), [{ id: '61', hasScreen: false, to: jiraStatus('Closed', 'done') }]);
+    await expect(transitionIssueState(CTX, 'ENG-1', 'completed')).resolves.toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    ['started', {}],
+    ['started', { allowRegression: true }],
+    ['in_review', {}],
+  ] as const)('never moves a Done issue back (%s, %j)', async (intent, options) => {
+    const fetchMock = mockIssue(jiraStatus('Done', 'done'), [
+      { id: '11', hasScreen: false, to: jiraStatus('In Progress', 'indeterminate') },
+      { id: '21', hasScreen: false, to: jiraStatus('In Review', 'indeterminate') },
+    ]);
+
+    await expect(transitionIssueState(CTX, 'ENG-1', intent, {}, options)).resolves.toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('leaves an In Review issue there on started when no regression is allowed', async () => {
+    // From In Review the name ladder would take In Progress: only the missing allowRegression refuses the move.
+    const fetchMock = mockIssue(jiraStatus('In Review', 'indeterminate'), [
+      { id: '11', hasScreen: false, to: jiraStatus('In Progress', 'indeterminate') },
+    ]);
+
+    await expect(transitionIssueState(CTX, 'ENG-1', 'started')).resolves.toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('does not fall back to a status named Blocked', async () => {
+    const blocked = { id: '71', hasScreen: false, to: jiraStatus('Blocked', 'indeterminate') };
+    // Blocked is offered first, and no offer has a name of the ladder: the category decides.
+    let fetchMock = mockIssue(jiraStatus('To Do', 'new'), [
+      blocked,
+      { id: '21', hasScreen: false, to: jiraStatus('Doing', 'indeterminate') },
+    ]);
+    await expect(transitionIssueState(CTX, 'ENG-1', 'started')).resolves.toBe(true);
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body as string)).toEqual({ transition: { id: '21' } });
+
+    fetchMock = mockIssue(jiraStatus('To Do', 'new'), [blocked]);
+    await expect(transitionIssueState(CTX, 'ENG-1', 'started')).resolves.toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('jira-feedback: 401 → forced refresh → retry (issue #370)', () => {

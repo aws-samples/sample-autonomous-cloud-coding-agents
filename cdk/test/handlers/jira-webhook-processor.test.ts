@@ -1164,9 +1164,23 @@ describe('jira-webhook-processor handler', () => {
       .mockResolvedValueOnce({ Items: [{ jira_cloud_id: 'cloud-1', status: 'active' }] }) // Scan
       .mockResolvedValueOnce({ Item: { repo: 'org/repo', status: 'active', label_filter: 'bgagent' } }) // project mapping
       .mockResolvedValueOnce({ Item: { platform_user_id: 'user-1', status: 'active' } }); // user mapping
-    createTaskCoreMock.mockResolvedValue({ task_id: 'T1' });
+    createTaskCoreMock.mockResolvedValue({ statusCode: 201, body: '{}' });
     await handler(eventWith(payload));
-    expect(createTaskCoreMock).toHaveBeenCalled();
+    expect(createTaskCoreMock).toHaveBeenCalledTimes(1);
+    const [request, context] = createTaskCoreMock.mock.calls[0];
+    expect(request).toEqual({
+      repo: 'org/repo',
+      task_description: 'ENG-42: Fix the login bug\n\nUsers cannot log in.',
+      workflow_ref: 'coding/new-task-v1',
+    });
+    expect(context).toMatchObject({
+      userId: 'user-1',
+      channelSource: 'jira',
+      channelMetadata: { jira_cloud_id: 'cloud-1', jira_project_key: 'ENG', jira_issue_id: '10001', jira_issue_key: 'ENG-42' },
+    });
+    // The mapping was read under the tenant that the registry scan returned.
+    expect(ddbSend.mock.calls[1][0].input.Key.jira_project_identity).toBe('cloud-1#ENG');
+    expect(reportIssueFailureMock).not.toHaveBeenCalled();
     expect(ddbSend.mock.calls[0][0].input.ConsistentRead).toBe(true);
   });
 
@@ -1837,7 +1851,7 @@ describe('jira-webhook-processor handler', () => {
       expect(reqBody.task_description).toContain('recent comments truncated');
     });
 
-    test('a policy-tripping comment is DROPPED (fail-open) — task still created without it', async () => {
+    test('a policy-tripping comment is DROPPED (fail-open) — task still created without it (ADR-026-R03)', async () => {
       // Third-party comment content that trips the guardrail must not fail the
       // reporter's task (#577 review item 4). The comment section is dropped;
       // the task is still created from the reporter-authored description.
@@ -1963,7 +1977,7 @@ describe('jira-webhook-processor handler', () => {
       expect(remainingSlots).toBe(8);
     });
 
-    test('fail-closed: JiraAttachmentError rejects the task with a Jira comment', async () => {
+    test('fail-closed: JiraAttachmentError rejects the task with a Jira comment (ADR-026-R01, ADR-026-R02)', async () => {
       ddbSend
         .mockResolvedValueOnce({ Item: { repo: 'org/repo', status: 'active' } })
         .mockResolvedValueOnce({ Item: { platform_user_id: 'cognito-user-1', status: 'active' } });

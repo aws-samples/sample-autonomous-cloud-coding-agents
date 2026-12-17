@@ -16,7 +16,7 @@ mise //cdk:eslint:check     # ESLint without --fix: reports only; a warning fail
 mise //cdk:bootstrap:generate # regenerate cdk/bootstrap/ from src/bootstrap/ (policies JSON, template YAML, version and hash files)
 mise //cdk:bootstrap        # bootstrap:generate, then cdk bootstrap --force with the least-privilege template: replaces the bootstrap it finds (requires AWS creds)
 mise //cdk:preflight        # read-only: check the account's bootstrap against this checkout; deploy runs it first (requires AWS creds)
-mise //cdk:deploy           # deploy stack (requires AWS creds)
+mise //cdk:deploy           # raw deploy (requires AWS creds); operators deploy with `bgagent setup`
 mise //cdk:diff             # diff vs deployed
 mise //cdk:destroy          # destroy stack
 ```
@@ -38,7 +38,7 @@ mise //cdk:destroy          # destroy stack
 | MicroVM-only handler logic | `src/handlers/shared/microvm/`; tests in `test/handlers/shared/microvm/` |
 | Handler entrypoints | `cdk/test/handlers/orchestrate-task.test.ts`, `create-task.test.ts`, `webhook-create-task.test.ts` |
 | Constructs | `cdk/test/constructs/task-orchestrator.test.ts`, `task-api.test.ts` |
-| MicroVM lifecycle transactions | `test/handlers/shared/**/*-local.test.ts`; use a loopback DynamoDB Local endpoint in `ABCA_DDB_LOCAL_ENDPOINT` (mandatory in CI) |
+| Writes checked on DynamoDB Local (MicroVM lifecycle transactions, approve and deny decisions, the onboarding gate of task creation, the monthly budget rollup) | `test/handlers/**/*-local.test.ts`; use a loopback DynamoDB Local endpoint in `ABCA_DDB_LOCAL_ENDPOINT` (mandatory in CI; skipped without it elsewhere) |
 
 Construct tests: synthesize each distinct stack config once in `beforeAll`, assert against cached `Template` — do not re-synth per test. Bundling is disabled globally via `test/setup/disable-bundling.ts` (see Common mistakes). `test/setup/outside-lambda.ts` removes `AWS_LAMBDA_FUNCTION_NAME` before each test file; a test of what a handler refuses inside a Lambda function sets it itself.
 
@@ -96,7 +96,7 @@ Jira is the model to read first: `cdk/src/constructs/jira-integration.ts` and th
    - feedback: a `Channel` adapter (`shared/orchestration-channel.ts`), its row in `shared/orchestration-channel-factory.ts` and its registry table in the `CHANNEL_REGISTRY_TABLES` of `orchestration-reconciler.ts` and `iteration-heartbeat-sweep.ts`; a dispatcher in `fanout-task-events.ts` (`NotificationChannel`, `CHANNEL_DEFAULTS`, `DISPATCHERS`);
    - the handlers that choose a tracker by name, for the features the tracker takes part in: the queue notice in `orchestrate-task.ts`, the heartbeat in `shared/iteration-heartbeat.ts` and `iteration-heartbeat-sweep.ts`, the screenshot comment in `github-webhook-processor.ts`. A grant and a registry entry alone leave them silent for the new tracker.
 5. The shared places that still need an edit:
-   - `ChannelSource` in `cdk/src/handlers/shared/types.ts` and its two mirrors (`mise run check:types-sync`);
+   - `ChannelSource` in `cdk/src/handlers/shared/types.ts` and its two mirrors (`mise run check:types-sync`), and the list of its values under "Channel source" in `docs/design/INPUT_GATEWAY.md`;
    - the task-table index: its name in `cdk/src/constructs/task-table-indexes.ts`, the index in `cdk/src/constructs/task-table.ts`, and the top-level attribute that `shared/create-task-core.ts` copies out of `channel_metadata`, because an index cannot key on a nested one;
    - the feature catalog `cdk/src/deployment/features.ts` and its mirrors: `cli/src/deployment-profile.ts`, `contracts/deployment-capabilities.json` with `cli/src/deployment-capabilities.ts` (`approximateResources`: the root resources of the profile `features-<name>-inline` less those of `features-minimal-inline`), the cases in `contracts/deployment-profile-vectors/`, and the feature's row under "Deployment profiles" in `docs/guides/DEPLOYMENT_GUIDE.md`;
    - the construct id, which the names of its secrets start with, in the `SecretsManager` statement of `cdk/src/bootstrap/policies/application.ts`. That changes a deployed policy: follow **Statement-level bootstrap additions still need a re-bootstrap** and **Bootstrap artifact edited by hand** under Common mistakes;

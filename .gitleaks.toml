@@ -24,7 +24,7 @@ targetRules = ["generic-api-key"]
 paths = [
     "^cdk/test/handlers/shared/slack-verify\\.test\\.ts$",
 ]
-stopwords = ["test-signing-secret-abc123"]
+stopwords = ["test-signing-secret-abc123", "8f742231b10e8888abcd99yyyzzz85a5"]
 
 [[allowlists]]
 # Test idempotency-key fixture in orchestration tests (not a real credential).

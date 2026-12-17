@@ -788,6 +788,9 @@ const PRIVATE_IP_RANGES = [
   { prefix: '169.254.', mask: null },
   { prefix: '127.', mask: null },
   { prefix: '0.', mask: null },
+  { prefix: '192.0.0.', mask: null }, // 192.0.0.0/24 (IETF protocol assignments, RFC 6890)
+  { prefix: '198.18.', mask: null }, // 198.18.0.0/15 (benchmarking, RFC 2544)
+  { prefix: '198.19.', mask: null },
   {
     prefix: '100.',
     mask: (ip: string) => {
@@ -809,7 +812,17 @@ const PRIVATE_IP_RANGES = [
   // by attackers returning mapped addresses from DNS that embed private IPv4.
   { prefix: '::ffff:', mask: null },
   { prefix: '0:0:0:0:0:ffff:', mask: null },
+  // ponytail: NAT64 (64:ff9b::/32) and 6to4 (2002::/16) are refused whole,
+  // whatever IPv4 address they embed. Ceiling: a public host on a 6to4 address
+  // is refused, and so is every IPv4-only host in an IPv6-only network with
+  // DNS64, where it resolves into 64:ff9b::/96. To serve them, decode the
+  // embedded address and judge it by the IPv4 rules.
+  { prefix: '64:ff9b:', mask: null },
+  { prefix: '2002:', mask: null },
 ] as const;
+
+/** 224.0.0.0/4 (multicast) and 240.0.0.0/4 (reserved) — lowest first octet (inclusive). */
+const IPV4_MULTICAST_FIRST_OCTET_MIN = 224;
 
 /**
  * Check if an IP address belongs to a private/internal range.
@@ -823,6 +836,11 @@ export function isPrivateIp(ip: string): string | undefined {
   // writes only the mapped and the deprecated compatible form this way, and
   // neither is the address of a public host.
   if (normalized.includes(':') && normalized.includes('.')) {
+    return `IP ${ip} is in private/reserved range`;
+  }
+
+  // IPv4 only: the first group of an IPv6 address (2001:...) parses as a number too.
+  if (!normalized.includes(':') && parseInt(normalized, 10) >= IPV4_MULTICAST_FIRST_OCTET_MIN) {
     return `IP ${ip} is in private/reserved range`;
   }
 

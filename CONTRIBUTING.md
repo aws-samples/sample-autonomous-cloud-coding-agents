@@ -64,6 +64,14 @@ Rules:
 - [ ] Title follows conventional commits (`feat(module):`, `fix(module):`, `chore(module):`)
 - [ ] Breaking changes documented in commit body
 
+### AI-assisted contributions
+
+A change written with an AI coding assistant is welcome on the same terms as any other:
+
+- **Disclose it.** Name the tool and the model under "AI assistance" in the pull request, or write "none".
+- **A person answers for it.** The person named under "Human owner" has read every line, has run the checks listed under "Verification" and answers the review. That an assistant wrote something is not a reason for it.
+- **Any assistant may be used.** What the repository tells assistants is in [AGENTS.md](./AGENTS.md); it binds the person who uses one.
+
 ## Tooling
 
 This repository uses [mise](https://mise.jdx.dev/) for tool versions and monorepo tasks. The root `mise.toml` defines config roots for `cdk`, `agent`, `cli`, `docs`, and `web`.
@@ -93,6 +101,17 @@ PRs labeled `auto-approve` are approved automatically by the `auto-approve` work
 
 The tools that the gates run are not part of that upgrade. `prek`, `gitleaks`, `uv`, `semgrep`, `osv-scanner`, `grype`, `zizmor` and `shellcheck` are pinned to exact versions in the root `mise.toml` (`uv` and `trivy` in `agent/mise.toml`), and every workflow that installs mise pins the mise version (`version:` under `jdx/mise-action`). Nothing bumps these pins automatically: bump them by pull request, to a release that is at least 7 days old, and keep `uv` the same in both files and in the `uv` image that `agent/Dockerfile` copies from. After pulling a change to a pin, run `mise install`.
 
+### Accepting a scanner finding
+
+Accepting a dependency or image finding that cannot be fixed yet is a maintainer's decision. Ask first. An accepted finding carries a reason and an expiry date.
+
+- For the dependency scan (`mise run security:deps`), add an `[[IgnoredVulns]]` entry with `id`, `effectiveUntil = YYYY-MM-DD` and `reason` to the `osv-scanner.toml` in the directory of the lockfile the finding is reported for.
+- For the image scan (`mise //agent:security:image`), add a line `<id> exp:YYYY-MM-DD` to `agent/.trivyignore`, with the reason in a comment above it. A finding without a fixed version needs no entry, because the scan hides it (`--ignore-unfixed`) until a fix is published. If the scan reports a Debian package, rebuild and scan with `AGENT_IMAGE_NO_CACHE=1 mise //agent:security:image` before considering an exception. This refreshes the cached apt layer so the scan picks up Debian's available fixes.
+
+Say in the reason what was checked and what has to happen before the entry can go.
+
+The date is the first day on which the entry no longer applies. From that day the scan fails again in the pre-push hook and in the weekly Security workflow, and in the required pull-request job: the dependency scan when the change touches a lockfile or an `osv-scanner.toml`, the image scan when that job builds the agent image. From 21 days before that day the weekly workflow lists the entry in its rolling issue, `Security suite needs attention`. Remove an entry as soon as the fix can be taken; renew it only with a reason that is still true.
+
 ### Git hooks
 
 `mise run install` automatically installs [prek](https://github.com/j178/prek) git hooks. These run on every commit and push:
@@ -121,14 +140,6 @@ A language server shows a type error while you write, before the commit hook doe
 
 - **TypeScript** - Use the TypeScript of the workspace (`node_modules/typescript`, the version the type-check tasks run), not the copy bundled with the editor. In VS Code that is the command **TypeScript: Select TypeScript Version**. The language server reads the `tsconfig.json` of the package a file belongs to: `cdk/src/`, `cli/src/` and the TypeScript of `web/` (`src/`, `test/`, `vite.config.ts`) are checked with the settings of the build. Files under `cdk/test/`, `cdk/scripts/`, `cli/test/` and the root `scripts/` belong to no `tsconfig.json`: the tasks that check them (`mise //cdk:typecheck`, `mise //cli:typecheck`, `mise run check:scripts`) take their settings from a file or from flags that a language server does not look for. The editor checks those files without these settings, and with TypeScript 6 it reports `describe`, `__dirname` or `node:fs` as unknown names. For them the tasks are the check.
 - **Python** - Use the language server of ty, the checker of the gate, in the version that `agent/pyproject.toml` pins: `uv run --locked ty server` in `agent/`, or the ty extension of your editor pointed at `agent/.venv/bin/ty`. Open `agent/` as a workspace folder, alone or next to the repository root in a multi-root workspace: the server reads `[tool.ty]` from the `pyproject.toml` of the workspace folder, and with the repository root as the only folder it reports the agent's own modules as unresolved imports. Another Python language server applies its own rules (Pyright, which `.claude/settings.json` enables for Claude Code, or Pylance): what it reports and what `ty check` reports can differ.
-
-## Versioning
-
-The project uses semantic versioning based on [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/):
-
-- `fix:` bumps PATCH (v0.0.1)
-- `feat:` bumps MINOR (v0.1.0)
-- MAJOR bumps are done explicitly to protect consumers from breaking changes.
 
 ## Code of Conduct
 

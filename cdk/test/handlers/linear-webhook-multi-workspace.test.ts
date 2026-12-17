@@ -72,6 +72,7 @@ process.env.LINEAR_WORKSPACE_REGISTRY_TABLE_NAME = 'LinearWorkspaceRegistry';
 import { handler } from '../../src/handlers/linear-webhook';
 import { invalidateLinearOauthCache } from '../../src/handlers/shared/linear-oauth-resolver';
 import { _resetActiveWorkspaceCountCache, invalidateLinearSecretCache } from '../../src/handlers/shared/linear-verify';
+import { logger } from '../../src/handlers/shared/logger';
 
 const STACK_WIDE_SECRET = 'lin_wh_stackwide_AAAAAAAAAAAAAAAAAA';
 const WORKSPACE_A_SECRET = 'lin_wh_workspaceA_BBBBBBBBBBBBBBBBBB';
@@ -342,9 +343,12 @@ describe('linear-webhook handler — multi-workspace signature verification', ()
       // Stack-wide secret == workspace A's secret (the bypass scenario).
       [process.env.LINEAR_WEBHOOK_SECRET_ARN!]: WORKSPACE_A_SECRET,
     });
+    const warn = jest.spyOn(logger, 'warn');
     const body = payloadFor(WORKSPACE_A_ID);
     const result = await handler(makeEvent(body, sign(WORKSPACE_A_SECRET, body)));
     expect(result.statusCode).toBe(401);
+    expect(warn).toHaveBeenCalledWith('Linear webhook from revoked workspace — rejecting without stack-wide fallback', expect.any(Object));
+    warn.mockRestore();
     expect(lambdaSend).not.toHaveBeenCalled();
   });
 

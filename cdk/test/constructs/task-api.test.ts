@@ -180,6 +180,12 @@ describe('TaskApi construct', () => {
     });
   });
 
+  test('the user pool admits no self sign-up', () => {
+    baseTemplate.hasResourceProperties('AWS::Cognito::UserPool', {
+      AdminCreateUserConfig: { AllowAdminCreateUserOnly: true },
+    });
+  });
+
   test('creates a Cognito User Pool Client with correct auth flows', () => {
     baseTemplate.resourceCountIs('AWS::Cognito::UserPoolClient', 1);
     baseTemplate.hasResourceProperties('AWS::Cognito::UserPoolClient', {
@@ -453,6 +459,22 @@ describe('TaskApi construct', () => {
         Field: { FieldType: 'SINGLE_HEADER', FieldKeys: ['authorization', 'x-api-key'] },
       }],
     });
+  });
+
+  test('the web ACL allows by default and blocks an address above 1,000 requests', () => {
+    const [webAcl] = Object.values(baseTemplate.findResources('AWS::WAFv2::WebACL'));
+    expect(webAcl.Properties.DefaultAction).toEqual({ Allow: {} });
+    const rateLimit = wafRules(baseTemplate).find(r => r.Name === 'RateLimitRule');
+    expect(rateLimit.Action).toEqual({ Block: {} });
+    // Exact: a scope-down statement, or a window shorter than WAF's default of five minutes, would loosen the limit.
+    expect(rateLimit.Statement).toEqual({ RateBasedStatement: { AggregateKeyType: 'IP', Limit: 1000 } });
+  });
+
+  test('neither request authorizer caches a decision', () => {
+    // ponytail: synthesizes this configuration a second time (about 0.1 s); cache it in beforeAll when a third test needs it.
+    const authorizers = createStackWithWebhooksAndApiKeys().template
+      .findResources('AWS::ApiGateway::Authorizer', { Properties: { Type: 'REQUEST' } });
+    expect(Object.values(authorizers).map(a => a.Properties.AuthorizerResultTtlInSeconds)).toEqual([0, 0]);
   });
 
   test('associates WAF with the API Gateway stage', () => {

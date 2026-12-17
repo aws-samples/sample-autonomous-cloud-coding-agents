@@ -63,8 +63,9 @@ interface Case {
 const corpus = JSON.parse(fs.readFileSync(CASES_FILE, 'utf-8')) as { cases: Case[] };
 
 describe('registry:// grammar parity corpus (TS parseRef)', () => {
-  test('corpus is present and non-empty', () => {
-    expect(corpus.cases.length).toBeGreaterThan(0);
+  // ponytail: a floor, not the exact count. Raise it when cases are added: until then a new case can be lost unnoticed.
+  test('corpus has not shrunk', () => {
+    expect(corpus.cases.length).toBeGreaterThanOrEqual(23);
   });
 
   for (const c of corpus.cases) {

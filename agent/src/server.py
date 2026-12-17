@@ -19,6 +19,8 @@ import sys
 import threading
 import time as _time_for_debug
 import traceback
+from collections.abc import Callable
+from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -184,6 +186,9 @@ logging.getLogger("uvicorn.access").addFilter(_PingFilter())
 # Track active background threads for graceful shutdown
 _active_threads: list[threading.Thread] = []
 _threads_lock = threading.Lock()
+# During preparation there is no pipeline thread yet. Retries wait for this start
+# to succeed or fail before returning an acceptance or the original rejection.
+_pending_start: tuple[str, Future[JSONResponse | None]] | None = None
 
 
 # Set when the pipeline thread raises after /invocations accepted (Dynamo backup + ping signal).
@@ -616,7 +621,7 @@ def _spawn_background(params: dict) -> threading.Thread:
 
     kwargs = dict(params)
 
-    thread_name = f"pipeline-{params.get('task_id') or 'anon'}"
+    thread_name = f"pipeline-{params.get('task_id') or ''}"
     _debug_cw(
         f"_spawn_background: thread_name={thread_name!r}",
         task_id=params.get("task_id"),
@@ -639,8 +644,70 @@ def _spawn_background(params: dict) -> threading.Thread:
     return thread
 
 
+def _ensure_pipeline_started(
+    task_id: str, start: Callable[[], JSONResponse | None]
+) -> JSONResponse | None:
+    """Claim the process before touching task state. Return a rejection or None on acceptance."""
+    global _pending_start
+
+    with _threads_lock:
+        pending = _pending_start
+        if pending is None:
+            running = next(
+                (t.name.removeprefix("pipeline-") for t in _active_threads if t.is_alive()), None
+            )
+            if running is not None:
+                return None if task_id and task_id == running else _task_already_running()
+            result: Future[JSONResponse | None] = Future()
+            _pending_start = (task_id, result)
+        elif not task_id or task_id != pending[0]:
+            return _task_already_running()
+
+    if pending is not None:
+        # Same identified task: never acknowledge a retry before validation and thread.start().
+        # Both start routes use FastAPI's thread pool, so this wait does not block /ping.
+        return pending[1].result()
+
+    try:
+        rejection = start()
+    except BaseException as exc:
+        result.set_exception(exc)
+        raise
+    else:
+        result.set_result(rejection)
+        return rejection
+    finally:
+        with _threads_lock:
+            _pending_start = None
+
+
+def _task_already_running() -> JSONResponse:
+    return JSONResponse(
+        status_code=409,
+        content={
+            "code": "TASK_ALREADY_RUNNING",
+            "message": "This runtime runs one task at a time.",
+        },
+    )
+
+
+def _invocation_accepted(task_id: str) -> JSONResponse:
+    return JSONResponse(
+        content={
+            "output": {
+                "message": {
+                    "role": "assistant",
+                    "content": [{"text": f"Task accepted: {task_id}"}],
+                },
+                "result": {"status": "accepted", "task_id": task_id},
+                "timestamp": datetime.now(UTC).isoformat(),
+            }
+        }
+    )
+
+
 @app.post("/invocations")
-async def invoke_agent(request: Request, body: InvocationRequest):
+def invoke_agent(request: Request, body: InvocationRequest):
     """Accept a task. Spawns a background pipeline and returns a JSON acceptance.
 
     Any ``Accept: text/event-stream`` header is ignored — this runtime no
@@ -654,8 +721,16 @@ async def invoke_agent(request: Request, body: InvocationRequest):
         f"session={session_hdr[:20]!r} body_input_keys={list(body.input.keys())}"
     )
 
-    inp = body.input
-    task_id_log = str(inp.get("task_id", ""))
+    task_id = str(body.input.get("task_id") or "")
+    rejection = _ensure_pipeline_started(
+        task_id, lambda: _start_invocation(request, body.input, session_hdr, task_id)
+    )
+    return rejection or _invocation_accepted(task_id)
+
+
+def _start_invocation(
+    request: Request, inp: dict, session_hdr: str, task_id_log: str
+) -> JSONResponse | None:
     repo_url_log = str(inp.get("repo_url") or os.environ.get("REPO_URL", ""))
     try:
         params = _extract_invocation_params(inp, request)
@@ -690,19 +765,7 @@ async def invoke_agent(request: Request, body: InvocationRequest):
 
     _debug_cw("routing to sync path", task_id=task_id_log or None)
     _spawn_background(params)
-    task_id = params["task_id"]
-    return JSONResponse(
-        content={
-            "output": {
-                "message": {
-                    "role": "assistant",
-                    "content": [{"text": f"Task accepted: {task_id}"}],
-                },
-                "result": {"status": "accepted", "task_id": task_id},
-                "timestamp": datetime.now(UTC).isoformat(),
-            }
-        }
-    )
+    return None
 
 
 # --------------------------------------------------------------------------
@@ -2048,8 +2111,22 @@ def microvm_run(request: Request, body: MicrovmRunHookRequest):
             },
         )
 
-    task_id_log = str(payload.get("task_id", ""))
+    task_id = str(payload.get("task_id") or "")
+    rejection = _ensure_pipeline_started(
+        task_id,
+        lambda: _start_microvm_run(request, body.microvmId, payload, platform_config, task_id),
+    )
+    return rejection or {
+        "status": "accepted",
+        "task_id": task_id,
+        "microvm_id": body.microvmId,
+        "timestamp": datetime.now(UTC).isoformat(),
+    }
 
+
+def _start_microvm_run(
+    request: Request, microvm_id: str, payload: dict, platform_config: Any, task_id_log: str
+) -> JSONResponse | None:
     try:
         installed_env = _install_platform_config(platform_config)
     except _PlatformConfigError as exc:
@@ -2145,22 +2222,17 @@ def microvm_run(request: Request, body: MicrovmRunHookRequest):
         )
 
     reseed_random()
-    _spawn_background({**params, "microvm_id": body.microvmId})
+    _spawn_background({**params, "microvm_id": microvm_id})
     task_id = params["task_id"]
     # Carries microvm_id as well as task_id: the "/run hook received" line that
     # used to correlate the two is stdout-only now (pre-install), so this is the
     # first line that reaches the task's log group and it has to join the CloudWatch
     # record to the control-plane one on its own.
     _debug_cw(
-        f"/run hook accepted task_id={task_id!r} microvm_id={body.microvmId!r}",
+        f"/run hook accepted task_id={task_id!r} microvm_id={microvm_id!r}",
         task_id=task_id or None,
     )
-    return {
-        "status": "accepted",
-        "task_id": task_id,
-        "microvm_id": body.microvmId,
-        "timestamp": datetime.now(UTC).isoformat(),
-    }
+    return None
 
 
 # LAST statement in the module, on purpose: ``/validate`` reports 503 until this

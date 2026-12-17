@@ -499,10 +499,13 @@ describe('linear setup — second-workspace re-run preserves the per-workspace w
     const stdinIsTTY = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
     /** The CLI's configuration directory, where a consent that spans two runs is kept. */
     let configDir: string;
+    /** The lines the run printed with console.log. */
+    let printed: string[];
 
     beforeEach(() => {
       Object.defineProperty(process.stdin, 'isTTY', { value: false, configurable: true });
       typed = [];
+      printed = [];
       configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'abca-linear-setup-'));
       process.env.BGAGENT_CONFIG_DIR = configDir;
     });
@@ -585,7 +588,9 @@ describe('linear setup — second-workspace re-run preserves the per-workspace w
       );
       // The callback double answers with the `state` of the authorization URL the run prints.
       const logSpy = jest.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
-        const m = args.map(String).join(' ').match(/[?&]state=([^&\s]+)/);
+        const line = args.map(String).join(' ');
+        printed.push(line);
+        const m = line.match(/[?&]state=([^&\s]+)/);
         if (m) capturedState = decodeURIComponent(m[1]);
       });
       try {
@@ -681,6 +686,46 @@ describe('linear setup — second-workspace re-run preserves the per-workspace w
           .rejects.toThrow(/OAuth state mismatch/);
         expect(exchangeAuthorizationCodeMock).not.toHaveBeenCalled();
         expect(writes()).toEqual([]);
+      });
+    });
+
+    describe('and says that a pasted value without a state could not be tied to the authorization this machine started', () => {
+      // A bare code is taken, since there is no state to compare: the run says so before it goes on.
+      const NOTICE = [
+        '  ⚠ The pasted value carried no state, so the request could not be',
+        '    correlated with the one this machine started.',
+      ];
+
+      beforeEach(() => {
+        stubSecrets(undefined);
+        stubRegistry(() => Promise.resolve({ Items: [] }));
+        // The run ends at the exchange: what it printed before is what the tests read.
+        exchangeAuthorizationCodeMock.mockRejectedValue(new Error('exchange refused'));
+      });
+
+      test('at the prompt of the run that started the consent', async () => {
+        deployConsentPage();
+        upsertLinearCredentialProviderMock.mockRejectedValue(new Error('getaddrinfo ENOTFOUND bedrock-agentcore-control'));
+        typed = ['abc'];
+
+        await expect(runSetup('lin_wh_suppliedByOperator')).rejects.toThrow('exchange refused');
+        expect(printed).toEqual(expect.arrayContaining(NOTICE));
+        expect(exchangeAuthorizationCodeMock).toHaveBeenCalledWith(expect.objectContaining({ code: 'abc' }));
+      });
+
+      test('with `--code`, for the consent an earlier run saved', async () => {
+        saveConsent();
+
+        await expect(runSetup('lin_wh_suppliedByOperator', '--code', 'abc')).rejects.toThrow('exchange refused');
+        expect(printed).toEqual(expect.arrayContaining(NOTICE));
+        expect(exchangeAuthorizationCodeMock).toHaveBeenCalledWith(expect.objectContaining({ code: 'abc', codeVerifier: 'verifier-1' }));
+      });
+
+      test('but says no such thing of a value that carries the state of the saved consent', async () => {
+        saveConsent();
+
+        await expect(runSetup('lin_wh_suppliedByOperator', '--code', 'code=abc&state=state-1')).rejects.toThrow('exchange refused');
+        expect(printed).not.toContain(NOTICE[0]);
       });
     });
 

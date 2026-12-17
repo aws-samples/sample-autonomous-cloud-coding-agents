@@ -125,6 +125,13 @@ export function parsePastedAuthorization(raw: string): { code: string; state?: s
   return state ? { code, state } : { code };
 }
 
+/** Says, for a pasted value that carried no state, that the check against this machine's request could not run. */
+function sayIfStateMissing(pastedState: string | undefined): void {
+  if (pastedState) return;
+  console.log('  ⚠ The pasted value carried no state, so the request could not be');
+  console.log('    correlated with the one this machine started.');
+}
+
 /** Agent name used when the operator does not choose one. */
 const DEFAULT_APP_NAME = 'bgagent';
 
@@ -1024,7 +1031,7 @@ export function makeLinearCommand(): Command {
         'Finish a hosted consent: the authorization code shown on the consent page. Uses the PKCE '
         + 'verifier saved by the first run, so it must be the same machine and the same workspace.',
       )
-      // eslint-disable-next-line complexity -- predates the ceiling (91, down from 115 when it landed); must not grow
+      // eslint-disable-next-line complexity -- predates the ceiling (90, down from 115 when it landed); must not grow
       .action(async (slug: string, opts) => {
         assertWorkspaceSlug(slug);
         const config = loadConfig();
@@ -1174,10 +1181,7 @@ export function makeLinearCommand(): Command {
               + 'and use the value from the page that run opens.',
             );
           }
-          if (!pastedState) {
-            console.log('  ⚠ The pasted value carried no state, so the request could not be');
-            console.log('    correlated with the one this machine started.');
-          }
+          sayIfStateMissing(pastedState);
           resumed = {
             code: pastedCode,
             codeVerifier: pending.codeVerifier,
@@ -1425,6 +1429,7 @@ export function makeLinearCommand(): Command {
               + 'this run started. Re-run the command and use the value from the page it opens.',
             );
           }
+          sayIfStateMissing(inSession.state);
           resumed = {
             code: inSession.code,
             codeVerifier: pkce.codeVerifier,

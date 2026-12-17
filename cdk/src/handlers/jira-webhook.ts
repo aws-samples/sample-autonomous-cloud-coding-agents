@@ -159,7 +159,8 @@ export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayPr
           jira_cloud_id: payload.cloudId,
           verified_jira_cloud_id: verificationCloudId,
         });
-        return jsonResponse(401, { error: 'Tenant not active' });
+        // Same 401 body as a signature mismatch; the log line has the reason.
+        return jsonResponse(401, { error: 'Invalid signature' });
       }
       // 'no-per-tenant-secret' uses the stack-wide verifier.
     }

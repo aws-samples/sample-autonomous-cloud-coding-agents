@@ -61,6 +61,9 @@ import {
   WebhookDetail,
 } from './types';
 
+/** Bound forward pagination for watch catch-up and events --all. */
+export const MAX_EVENT_PAGES = 100;
+
 /** How many of the newest events ``getStatusSnapshot`` reads for ``bgagent status``. */
 const STATUS_SNAPSHOT_EVENT_LIMIT = 20;
 
@@ -425,7 +428,12 @@ export class ApiClient {
     // 100 is the largest page the server returns.
     let page = await this.getTaskEvents(taskId, { after: afterEventId, limit: 100, signal });
     collected.push(...page.data);
+    let pagesRead = 1;
     while (page.pagination.has_more && page.pagination.next_token) {
+      if (pagesRead >= MAX_EVENT_PAGES) {
+        throw new Error(`Event catch-up exceeded ${MAX_EVENT_PAGES} pages for task ${taskId}`);
+      }
+      pagesRead++;
       page = await this.getTaskEvents(taskId, {
         nextToken: page.pagination.next_token,
         limit: 100,
