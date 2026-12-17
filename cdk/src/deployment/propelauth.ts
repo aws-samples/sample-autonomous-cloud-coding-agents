@@ -35,7 +35,7 @@ import { CfnOutput } from 'aws-cdk-lib';
 import type { Construct, Node } from 'constructs';
 import type { PropelAuthTrust } from '../constructs/task-api';
 
-export const PROPELAUTH_CONTEXT_KEYS = ['propelAuthIssuer', 'propelAuthVerifierKey', 'propelAuthOrgId'] as const;
+const PROPELAUTH_CONTEXT_KEYS = ['propelAuthIssuer', 'propelAuthVerifierKey', 'propelAuthOrgId'] as const;
 
 /**
  * The trusted project, or undefined when none is configured.
