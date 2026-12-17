@@ -137,8 +137,9 @@ function describeRequiredInputs(requiredInputs: { allOf?: readonly string[]; one
 }
 
 /**
- * The tasks that carry an idempotency key, whoever created them. One page of the
- * index is read: an entry holds the two keys only, so a page holds thousands.
+ * The tasks that carry an idempotency key, whoever created them.
+ * ponytail: one page of the index is read. An entry holds the two keys only, so a page
+ * holds thousands; to read more, follow LastEvaluatedKey.
  */
 async function taskIdsWithIdempotencyKey(idempotencyKey: string): Promise<string[]> {
   const matches = await ddb.send(new QueryCommand({

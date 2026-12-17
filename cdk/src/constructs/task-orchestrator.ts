@@ -599,9 +599,10 @@ export class TaskOrchestrator extends Construct {
       this.fn.addToRolePolicy(new iam.PolicyStatement({
         actions: [
           'bedrock-agentcore:InvokeAgentRuntime',
-          // Kept for an orchestration that runs on an earlier version of the function,
-          // while and after the stack updates: that version sends `runtimeUserId`.
-          // The invoke names no user now, so a later change removes this action.
+          // ponytail: kept for an orchestration that runs on an earlier version of the function,
+          // while and after the stack updates: that version sends `runtimeUserId`. The invoke
+          // names no user now. Drop the action in a later release, with an upgrade note: on a
+          // stack that skips this release, a session start of that earlier version is refused.
           'bedrock-agentcore:InvokeAgentRuntimeForUser',
           'bedrock-agentcore:StopRuntimeSession',
         ],

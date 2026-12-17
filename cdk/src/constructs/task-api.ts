@@ -1128,7 +1128,9 @@ export class TaskApi extends Construct {
 
       // Stub of the removed GET /repos/{repo_id}/policies (ADR-028): no function, API Gateway
       // answers 410 itself. The construct ids are those the route had, so that a stack which
-      // has the route updates its method in place. A later change removes the stub.
+      // has the route updates its method in place.
+      // ponytail: the stub is temporary (ADR-028, decision 5). To remove it, delete this call
+      // and POLICIES_ROUTE_REMOVED_BODY; a stage that still holds the stub keeps answering 410.
       this.api.root.addResource('repos').addResource('{repo_id}').addResource('policies').addMethod(
         'GET',
         new apigw.MockIntegration({
