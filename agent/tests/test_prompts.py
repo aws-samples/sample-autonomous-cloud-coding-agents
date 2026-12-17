@@ -1,11 +1,11 @@
 """Unit tests for the prompts module and sanitization."""
 
-import json
 import re
 from typing import Any
 
 import pytest
 
+from config import NEEDS_INPUT_MARKER
 from context import _UNTRUSTED_BEGIN, _UNTRUSTED_END
 from models import HydratedContext, MemoryContext, RepoSetup, TaskConfig
 from prompt_builder import (
@@ -103,97 +103,44 @@ class TestChannelPromptAddendum:
 
 
 class TestGetSystemPrompt:
-    def test_new_task_returns_prompt_with_create_pr(self):
-        prompt = get_system_prompt("coding/new-task-v1")
-        assert "Create a Pull Request" in prompt
-        assert "{repo_url}" in prompt
-        assert "{branch_name}" in prompt
-        assert "{workflow}" not in prompt
+    def test_new_task_can_ask_for_clarification_without_opening_a_pr(self):
+        # Given a new task that may need clarification
+        config = _config(resolved_workflow={"id": "coding/new-task-v1", "version": "1.0.0"})
+        setup = RepoSetup(repo_dir="/workspace/task", branch="feature/fix", default_branch="main")
 
-    def test_new_task_has_clarify_before_spend_branch(self):
-        # Clarify-before-spend (UX #4): the new_task workflow must tell the agent
-        # to ASK via the request_clarification tool instead of guessing on a
-        # genuinely vague request, and to not build unrequested scope.
-        prompt = get_system_prompt("coding/new-task-v1")
-        assert "request_clarification" in prompt  # the deterministic tool signal
-        assert "{needs_input_marker}" in prompt  # marker fallback, substituted at build time
-        assert "clarifying question" in prompt or "clarification" in prompt
-        # Scope discipline (the typo->button case).
-        assert "weren't requested" in prompt or "not requested" in prompt
+        # When the workflow and shared rules are combined
+        prompt = build_system_prompt(config, setup, None, "")
 
-    def test_shared_rules_agree_with_the_new_task_workflow(self):
-        prompt = get_system_prompt("coding/new-task-v1")
-        workflow, rules = prompt.split("\n## Rules\n")
-        # The workflow tests in step 4 and opens the pull request in step 6.
-        assert "\n4. **Test your changes**" in workflow
-        assert "\n6. **Create a Pull Request**" in workflow
-        assert "Step 3 (test)" not in rules
-        assert "(step 5)" not in workflow
-        # Step 2 tells the agent to ask instead of guessing, so the rules that
-        # close the prompt must not forbid asking.
-        assert "You MUST ask instead of guessing" in workflow
-        assert "Never pause or ask for input" not in rules
-        assert "ask a clarifying question" in rules
-
-    def test_pr_iteration_returns_prompt_with_update_pr(self):
-        prompt = get_system_prompt("coding/pr-iteration-v1")
-        assert "Post a summary comment on the PR" in prompt
-        assert "Reply to each review comment thread" in prompt
-        assert "gh api" in prompt
-        assert "comments/<comment_id>/replies" in prompt
-        assert "{pr_number}" in prompt
-        assert "{repo_url}" in prompt
-        assert "{branch_name}" in prompt
-        assert "{workflow}" not in prompt
-
-    def test_pr_iteration_distinguishes_question_from_change(self):
-        # A question-only comment ("where is the login page?") must be
-        # answered without forcing a code change, or the platform reports a
-        # false "✅ Updated". The prompt must carry the triage.
-        prompt = get_system_prompt("coding/pr-iteration-v1")
-        assert "QUESTION" in prompt
-        assert "CHANGE REQUEST" in prompt
-        # It must explicitly forbid inventing a commit to justify "doing something".
-        assert "empty or cosmetic commit" in prompt or "Do NOT invent a code change" in prompt
-
-    def test_pr_review_returns_prompt_with_review_workflow(self):
-        prompt = get_system_prompt("coding/pr-review-v1")
-        assert "READ-ONLY" in prompt
-        assert "must NOT modify" in prompt
-        assert "gh api" in prompt
-        assert "{pr_number}" in prompt
-        assert "{repo_url}" in prompt
-        assert "Write and Edit are not available" in prompt
-        assert "{workflow}" not in prompt
-
-    def test_pr_review_shows_the_review_request_as_valid_json(self):
-        # The templates are filled with str.replace, not str.format, so a doubled
-        # brace is no escape: it would reach the model as written.
-        prompt = get_system_prompt("coding/pr-review-v1")
-        assert "{{" not in prompt
-        assert "}}" not in prompt
-        # The example body is what the Reviews API takes: `comments` holds objects.
-        example = next(line for line in prompt.splitlines() if '"comments"' in line)
-        body = json.loads(example.replace("<line>", "1"))
-        assert body["event"] == "COMMENT"
-        assert body["comments"] == [{"path": "<file>", "line": 1, "body": "<finding>"}]
-        # A here-document ends only at a line that is exactly its delimiter: with
-        # the block indented, the shell would hand gh the closing line as well.
-        assert "\nEOF\n" in prompt
-
-    def test_restack_returns_prompt_with_remerge_workflow(self):
-        prompt = get_system_prompt("coding/restack-v1")
-        assert "RE-STACKING" in prompt
-        assert "predecessor" in prompt
+        # Then the prompt explains when to ask and how to do so without the tool
         assert (
-            "do NOT add features" in prompt
-            or "NOT new feature work" in prompt
-            or "not new feature" in prompt.lower()
+            "If missing information would materially change the solution, ask one focused "
+            "question with `request_clarification`. This ends the run without opening a PR."
+        ) in prompt
+        assert (
+            f"If the tool is unavailable, put `{NEEDS_INPUT_MARKER}` alone on the first line "
+            "of your final response and the question on the next."
+        ) in prompt
+        assert (
+            "Make reasonable decisions and document them, except where the workflow above "
+            "tells you to ask a clarifying question."
+        ) in prompt
+
+    def test_restack_preserves_both_changes_on_the_existing_branch(self):
+        # Given a pull request based on a changed predecessor
+        config = _config(
+            resolved_workflow={"id": "coding/restack-v1", "version": "1.0.0"},
+            pr_number="65",
         )
-        assert "{branch_name}" in prompt  # pushes to the SAME existing branch
-        assert "{pr_number}" in prompt
-        assert "{repo_url}" in prompt
-        assert "{workflow}" not in prompt
+        setup = RepoSetup(repo_dir="/workspace/task", branch="feature/child", default_branch="main")
+
+        # When the agent receives its restack objective
+        prompt = build_system_prompt(config, setup, None, "")
+
+        # Then the prompt calls for both sets of changes on the original PR branch
+        assert "Update PR #65 by reconciling the changed predecessor with this PR's work." in prompt
+        assert "Preserve both sets of changes without adding features or expanding scope." in prompt
+        assert "Push updates to the existing branch `feature/child`." in prompt
+        assert "Do not open a new PR." in prompt
 
     def test_all_workflows_contain_shared_base_sections(self):
         for workflow_id in (

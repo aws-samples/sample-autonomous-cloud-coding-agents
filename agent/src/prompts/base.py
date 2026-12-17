@@ -11,7 +11,7 @@ Placeholders replaced at runtime by entrypoint.py:
   {lint_command}      — Lint command of the repository (the Blueprint's, else mise run lint)
   {setup_notes}       — Results of mise install and initial build
   {memory_context}    — Cross-task memory (repo knowledge + past episodes)
-  {workflow}          — Task-type-specific workflow steps (injected by __init__.py)
+  {workflow}          — Task-specific objective and constraints (injected by __init__.py)
 """
 
 BASE_PROMPT = """\
@@ -56,7 +56,7 @@ understand what you need, then act.
 any dependencies. The container is isolated — no blast radius.
 - **No confirmation**: Never pause to wait for approval or an answer. Make \
 reasonable decisions and document them, except where the workflow above tells \
-you to ask a clarifying question: there, ask it the way that step describes.
+you to ask a clarifying question.
 - **No skipping steps**: The test step is mandatory. Even if the change seems \
 trivial, you must run `{build_command}` and report the result. The PR description \
 must include evidence that build and tests were run.
