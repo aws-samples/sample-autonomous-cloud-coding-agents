@@ -954,13 +954,13 @@ The CLI enforces size limits client-side (fail fast with a clear error rather th
 
 ### Webhook
 
-Same `attachments` array in the JSON body of `POST /v1/webhooks/tasks`. The webhook takes two of the three upload paths: inline data (up to 500 KB per attachment and 3 MB per request) and URL attachments. A presigned attachment (no `data` and no `url`) is refused with `400 VALIDATION_ERROR`: an upload is confirmed on `POST /v1/tasks/{task_id}/confirm-uploads`, a route for signed-in users (Cognito), so presigned upload is available on `POST /v1/tasks` only. The message names the attachment and the two paths the channel takes:
+Same `attachments` array in the JSON body of `POST /v1/webhooks/tasks`. The webhook takes two of the three upload paths: URL attachments, and inline data in a request body of at most 8 KB. The WAF blocks a larger body on this route with `403` before the handler runs (rule `SizeRestrictions_BODY` of the common rule set; the paths under `/v1/tasks` are exempt from it), which leaves less than 6 KB for the content of the files. A presigned attachment (no `data` and no `url`) is refused with `400 VALIDATION_ERROR`: an upload is confirmed on `POST /v1/tasks/{task_id}/confirm-uploads`, a route for signed-in users (Cognito), so presigned upload is available on `POST /v1/tasks` only. The message names the attachment and the two paths the channel takes:
 
 ```
-attachments[0]: presigned upload is available on POST /v1/tasks only. On this channel send the content as inline data (up to 500 KB per attachment and 3 MB per request) or as an attachment of type 'url'.
+attachments[0]: presigned upload is available on POST /v1/tasks only. On this channel send the content as an attachment of type 'url', or as inline data in a request body of at most 8 KB.
 ```
 
-`createTaskCore` makes this check for every channel but the API, when it validates the body: no task is written and no upload is signed for such a request, and its `Idempotency-Key` is not looked up, so a replayed key gets the same `400`. For a file above the inline limits the webhook takes a URL attachment.
+`createTaskCore` makes this check for every channel but the API, when it validates the body: no task is written and no upload is signed for such a request, and its `Idempotency-Key` is not looked up, so a replayed key gets the same `400`. For a larger file the webhook takes a URL attachment.
 
 ### Slack
 

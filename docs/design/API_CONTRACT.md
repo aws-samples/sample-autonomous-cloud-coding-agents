@@ -659,10 +659,10 @@ POST /v1/webhooks/tasks
 
 Same request body as `POST /v1/tasks`, except for presigned attachments. Requires `X-Webhook-Id` and `X-Webhook-Signature` headers instead of Cognito JWT.
 
-**Attachments:** inline data (up to 500 KB per attachment and 3 MB per request) or a URL attachment. An attachment without `data` and without `url` is answered `400 VALIDATION_ERROR`: an upload is confirmed on `POST /v1/tasks/{task_id}/confirm-uploads`, which takes a Cognito JWT, so presigned upload is available on `POST /v1/tasks` only. The message names the attachment by its index:
+**Attachments:** a URL attachment, or inline data in a request body of at most 8 KB (8,192 bytes). The WAF blocks a larger body on this route with `403`, before the request is validated: its rule `SizeRestrictions_BODY` applies here, and the paths under `/v1/tasks` are exempt from it. That leaves less than 6 KB for the content of the files. An attachment without `data` and without `url` is answered `400 VALIDATION_ERROR`: an upload is confirmed on `POST /v1/tasks/{task_id}/confirm-uploads`, which takes a Cognito JWT, so presigned upload is available on `POST /v1/tasks` only. The message names the attachment by its index:
 
 ```
-attachments[0]: presigned upload is available on POST /v1/tasks only. On this channel send the content as inline data (up to 500 KB per attachment and 3 MB per request) or as an attachment of type 'url'.
+attachments[0]: presigned upload is available on POST /v1/tasks only. On this channel send the content as an attachment of type 'url', or as inline data in a request body of at most 8 KB.
 ```
 
 **Idempotency:** as for `POST /v1/tasks`, except that the replay of a task in `PENDING_UPLOADS` is the task detail alone: it carries no `upload_instructions` and no `task_expires_at`. A presigned attachment is refused when the body is validated, before the key is looked up: such a request gets the `400` above, not a replay.

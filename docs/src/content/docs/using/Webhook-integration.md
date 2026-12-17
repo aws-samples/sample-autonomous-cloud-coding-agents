@@ -93,7 +93,7 @@ curl -X POST "$API_URL/webhooks/tasks" \
 
 The request body is that of `POST /v1/tasks` (same `repo`, `issue_number`, `task_description`, `workflow_ref`, `pr_number`, `max_turns`, `max_budget_usd` fields), except for presigned attachments. The `Idempotency-Key` header is also supported. You can submit `coding/pr-iteration-v1` tasks via webhook to automate PR feedback loops, or `coding/pr-review-v1` tasks to trigger automated code reviews.
 
-An attachment on the webhook is inline data (up to 500 KB per attachment and 3 MB per request) or a URL attachment. A presigned attachment, one without data and without a URL, is answered `400 VALIDATION_ERROR`: an upload is confirmed on `POST /v1/tasks/{task_id}/confirm-uploads`, which takes a signed-in user, so presigned upload is available on `POST /v1/tasks` only. The [API contract](/sample-autonomous-cloud-coding-agents/architecture/api-contract#create-task) lists the fields of an attachment.
+An attachment on the webhook is a URL attachment, or inline data while the whole request body stays within 8 KB: AWS WAF answers a larger body on this route with `403`, which leaves less than 6 KB for the content of the files. A presigned attachment, one without data and without a URL, is answered `400 VALIDATION_ERROR`: an upload is confirmed on `POST /v1/tasks/{task_id}/confirm-uploads`, which takes a signed-in user, so presigned upload is available on `POST /v1/tasks` only. The [API contract](/sample-autonomous-cloud-coding-agents/architecture/api-contract#create-task) lists the fields of an attachment.
 
 For example, a request body with an inline file and a URL attachment (`data` is the file's content in base64):
 

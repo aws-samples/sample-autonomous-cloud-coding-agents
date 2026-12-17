@@ -1069,6 +1069,8 @@ function isValidBase64(data: string): boolean {
 /**
  * validateAttachments, for the channel of the request. An upload is confirmed on the
  * API, so the other channels refuse an attachment that the client would upload.
+ * The 8 KB of the message is the WAF's: on `/v1/webhooks/tasks` its rule
+ * SizeRestrictions_BODY blocks a larger body before this function runs (constructs/task-api.ts).
  */
 function validateAttachmentsOnChannel(attachments: unknown[] | undefined, channelSource: ChannelSource): AttachmentValidationResult {
   const result = validateAttachments(attachments);
@@ -1078,7 +1080,7 @@ function validateAttachmentsOnChannel(attachments: unknown[] | undefined, channe
   return {
     valid: false,
     error: `attachments[${upload}]: presigned upload is available on POST /v1/tasks only. On this channel send the content `
-      + "as inline data (up to 500 KB per attachment and 3 MB per request) or as an attachment of type 'url'.",
+      + "as an attachment of type 'url', or as inline data in a request body of at most 8 KB.",
   };
 }
 

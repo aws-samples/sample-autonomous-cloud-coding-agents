@@ -115,6 +115,7 @@ describe('createTaskCore upload instructions', () => {
     expect(Date.parse(data.task_expires_at)).toBeGreaterThan(Date.now());
   });
 
+  // Shown red: the message with the inline limits of POST /v1/tasks, 500 KB and 3 MB (seeded locally on 5d81b278, 2026-12-16)
   test.each(OTHER_CHANNELS)('channel %s refuses an attachment that the client would upload, and the API takes the same request', async (channel) => {
     const submit = (channelSource: ChannelSource, idempotencyKey?: string) => createTaskCore(
       {
@@ -135,7 +136,7 @@ describe('createTaskCore upload instructions', () => {
     expect(JSON.parse(refused.body).error).toEqual({
       code: 'VALIDATION_ERROR',
       message: 'attachments[1]: presigned upload is available on POST /v1/tasks only. On this channel send the content '
-        + "as inline data (up to 500 KB per attachment and 3 MB per request) or as an attachment of type 'url'.",
+        + "as an attachment of type 'url', or as inline data in a request body of at most 8 KB.",
       request_id: 'req-1',
     });
     // A request without a key is refused as well.
