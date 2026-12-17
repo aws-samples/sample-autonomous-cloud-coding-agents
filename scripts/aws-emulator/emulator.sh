@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # AWS Emulator lifecycle and guarded command runner for the local/CI integration tier
 # (ADR-013 Tier 2a). Driven by the mise tasks emulator:up, emulator:down, emulator:run and
-# test:integration. `mise run build` never runs this script, only the unit tests of the other guard files.
+# test:integration. `mise run build` starts no emulator: it runs only the unit tests of `run` and
+# of the other guard files.
 #
 #   emulator.sh up              build the pinned image if missing, start a FRESH emulator, wait for health
 #   emulator.sh down            stop it (all emulated state is in memory, so this is also "reset")

@@ -50,6 +50,34 @@ describe('redactedJson', () => {
     });
   });
 
+  test('masks the query of a presigned URL and the fields of a presigned upload', () => {
+    const body = {
+      data: {
+        url: 'https://traces.s3.us-east-1.amazonaws.com/t-1/trace.jsonl.gz?X-Amz-Expires=900&X-Amz-Signature=not-a-real-signature',
+        expires_at: '2026-01-01T00:15:00Z',
+        upload_instructions: [{
+          attachment_id: 'att-1',
+          upload_url: 'https://attachments.s3.us-east-1.amazonaws.com/',
+          upload_fields: { 'Policy': 'not-a-real-policy', 'X-Amz-Signature': 'not-a-real-signature' },
+        }],
+      },
+    };
+    expect(JSON.parse(redactedJson(body))).toEqual({
+      data: {
+        url: 'https://traces.s3.us-east-1.amazonaws.com/t-1/trace.jsonl.gz?[REDACTED]',
+        expires_at: '2026-01-01T00:15:00Z',
+        upload_instructions: [{
+          attachment_id: 'att-1',
+          upload_url: 'https://attachments.s3.us-east-1.amazonaws.com/',
+          upload_fields: '[REDACTED]',
+        }],
+      },
+    });
+    // With no `?` in front of the first signature, nothing of the value is kept.
+    expect(JSON.parse(redactedJson('Is X-Amz-Signature=not-a-real-signature valid?'))).toBe('[REDACTED]');
+    expect(JSON.parse(redactedJson('x-amz-signature=not-a-real-signature ok? https://b.example/k?X-Amz-Signature=not-a-real-signature'))).toBe('[REDACTED]');
+  });
+
   test('does not redact non-sensitive fields like next_token', () => {
     const body = { next_token: 'page-cursor', items: [] };
     expect(JSON.parse(redactedJson(body))).toEqual({ next_token: 'page-cursor', items: [] });

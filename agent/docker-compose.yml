@@ -10,7 +10,9 @@
 
 services:
   dynamodb-local:
-    image: amazon/dynamodb-local:latest
+    # The digest that .github/workflows/build.yml pins for its DynamoDB Local service. Move the
+    # two together: cdk/test/constructs/agent-image-pins.test.ts compares them.
+    image: amazon/dynamodb-local@sha256:ff89bd48ff32cd8d9be5fee8873b65b8854dc408f1afe881be6eb00247bc0dab
     container_name: dynamodb-local
     ports:
       - "8000:8000"

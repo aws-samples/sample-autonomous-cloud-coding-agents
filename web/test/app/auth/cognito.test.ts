@@ -283,7 +283,27 @@ describe('createCognitoAuthAdapter', () => {
     const session = await createCognitoAuthAdapter(OPTIONS, env).restore();
     env.fetch.mockRejectedValueOnce(new TypeError('network down'));
     await session!.signOut();
-    expect(env.redirect).toHaveBeenCalled();
+    expect(storage.has('abca-console-tokens')).toBe(false);
+    expect(env.redirect).toHaveBeenCalledTimes(1);
+    const logout = new URL(env.redirect.mock.calls[0][0]);
+    expect(`${logout.origin}${logout.pathname}`).toBe(`${DOMAIN}/logout`);
+    expect(Object.fromEntries(logout.searchParams)).toEqual({ client_id: 'client-123', logout_uri: `${ORIGIN}/` });
+  });
+
+  it('treats stored tokens it cannot read as no session, and removes them', async () => {
+    const { env, storage } = environment();
+    storage.set('abca-console-tokens', '{not json');
+    await expect(createCognitoAuthAdapter(OPTIONS, env).restore()).resolves.toBeNull();
+    expect(storage.has('abca-console-tokens')).toBe(false);
+    expect(env.fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects a callback whose stored sign-in attempt cannot be read, without asking for tokens', async () => {
+    const { env, storage } = environment(CALLBACK_PATH, '?code=c&state=s');
+    storage.set('abca-console-pending-sign-in', 'not json');
+    await expect(createCognitoAuthAdapter(OPTIONS, env).restore()).rejects.toThrow(/does not match/);
+    expect(env.fetch).not.toHaveBeenCalled();
+    expect(storage.has('abca-console-pending-sign-in')).toBe(false);
   });
 });
 

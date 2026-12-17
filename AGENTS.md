@@ -27,14 +27,7 @@ Security subtasks: `mise run security:secrets`, `security:sast`, `security:sast:
 
 `security:sast:masking` also checks the suppression comments themselves, in every tracked file that is not Markdown and not under `.semgrep/`: workflows, Dockerfiles, shell scripts and configuration as well as source files. A line that contains the word `nosemgrep` at all — in any letter case, in a comment or in code, for any rule — must be exactly one suppression of the form `nosemgrep: <rule-id> -- <reason>`; a comment that merely mentions suppressions has to use another word. A suppression of a masking rule must also sit on a finding of that rule, or on the line directly above it: one that suppresses nothing fails the task, so delete it when the code no longer needs it.
 
-Accepting a dependency or image finding that cannot be fixed yet is a maintainer's decision. Ask first. An accepted finding carries a reason and an expiry date.
-
-- For the dependency scan (`security:deps`), add an `[[IgnoredVulns]]` entry with `id`, `effectiveUntil = YYYY-MM-DD` and `reason` to the `osv-scanner.toml` in the directory of the lockfile the finding is reported for.
-- For the image scan (`mise //agent:security:image`), add a line `<id> exp:YYYY-MM-DD` to `agent/.trivyignore`, with the reason in a comment above it. A finding without a fixed version needs no entry, because the scan hides it (`--ignore-unfixed`) until a fix is published. A finding in a Debian package needs no entry either when it comes from an old apt layer in the local Docker build cache: the task says so, and `AGENT_IMAGE_NO_CACHE=1 mise //agent:security:image` rebuilds without the cache.
-
-Say in the reason what was checked and what has to happen before the entry can go.
-
-The date is the first day on which the entry no longer applies. From that day the scan fails again in the pre-push hook and in the weekly Security workflow, and the dependency scan also fails on every pull request. From 21 days before that day the weekly workflow lists the entry in its rolling issue, `Security suite needs attention`. Remove an entry as soon as the fix can be taken; renew it only with a reason that is still true.
+Accepting a dependency or image finding that cannot be fixed yet is a maintainer's decision. Ask first. The form of an entry and its expiry date: [CONTRIBUTING.md](./CONTRIBUTING.md#accepting-a-scanner-finding).
 
 Package commands: [cdk/AGENTS.md](./cdk/AGENTS.md), [cli/AGENTS.md](./cli/AGENTS.md), [web/AGENTS.md](./web/AGENTS.md), [agent/AGENTS.md](./agent/AGENTS.md), [docs/AGENTS.md](./docs/AGENTS.md).
 
@@ -70,7 +63,9 @@ Branch names: `(feat|fix|chore|docs)/<issue-number>-short-description` (e.g. `do
 | Pull-request outcomes (the hourly read of GitHub) | `cdk/src/handlers/shared/pr-outcome.ts` (the read, the candidates, the writes), `cdk/src/handlers/sweep-pr-outcomes.ts` (the run, its stops, the `pr_outcome_recorded` event), `cdk/src/constructs/pr-outcome-sweep.ts` | `cdk/src/handlers/shared/scoreboard.ts` (`prFollowed`: who is followed, and the facts of a followed pull request; the row above when a number changes), `web/src/core/util/activity.ts` (`pullRequestEnd`: the event in a task's activity and banner), `docs/design/OBSERVABILITY.md` ("Pull-request outcomes": the stops, the summary line and the log lines) | [cdk/AGENTS.md](./cdk/AGENTS.md), [web/AGENTS.md](./web/AGENTS.md) |
 | Emulator-backed integration tests (ADR-013 Tier 2a) | `cdk/test/emulator/`, `cli/test/emulator/`, `agent/tests_emulator/`; tooling in `scripts/aws-emulator/` | [scripts/aws-emulator/README.md](./scripts/aws-emulator/README.md) when a rule or a known difference from AWS changes; run with `mise run test:integration` | [cdk/AGENTS.md](./cdk/AGENTS.md), [cli/AGENTS.md](./cli/AGENTS.md), [agent/AGENTS.md](./agent/AGENTS.md) |
 | User-facing / design prose | `docs/guides/`, `docs/design/` | `mise //docs:sync` | [docs/AGENTS.md](./docs/AGENTS.md) |
-| ADRs | `docs/decisions/` | `mise //docs:sync` | [docs/AGENTS.md](./docs/AGENTS.md) |
+| ADRs | `docs/decisions/` ([index](./docs/decisions/README.md#index)) | The record's row in the index; `mise //docs:sync` | [docs/AGENTS.md](./docs/AGENTS.md) |
+| Requirements (EARS statements with IDs) | `docs/decisions/ADR-*.md`: `- **ADR-NNN-RNN** ...` ([ADR-020](./docs/decisions/ADR-020-ears-requirements-syntax.md)) | The ID in the title of the covering test, or `[verified-by: review]` on the statement; `mise run check:requirements` fails on a statement with neither | [docs/AGENTS.md](./docs/AGENTS.md) |
+| Plan of a change in flight | `docs/plans/` ([form](./docs/plans/README.md)) | Delete the plan in the pull request that finishes the change | [docs/AGENTS.md](./docs/AGENTS.md) |
 | Deployment profiles / regional capabilities | `cdk/src/deployment/`, `contracts/deployment-capabilities.json` | **`cli/src/deployment-capabilities.ts`**, `cli/src/deployment-profile.ts`, `docs/guides/DEPLOYMENT_GUIDE.md#deployment-profiles`, `contracts/deployment-profile-vectors/` — the profile cases that the cdk and cli test suites both run | [cdk/AGENTS.md](./cdk/AGENTS.md), [cli/AGENTS.md](./cli/AGENTS.md) |
 | Bootstrap policies (CloudFormation execution role), bootstrap preflight | `cdk/src/bootstrap/` | `cdk/bootstrap/` — generated: run `mise //cdk:bootstrap:generate`, never edit by hand; the golden JSON in `docs/design/DEPLOYMENT_ROLES.md`; the hash snapshot `cdk/test/bootstrap/__snapshots__/version.test.ts.snap`; `REQUIRED_BOOTSTRAP_VERSION` in `cli/src/setup-account.ts` when the bundle version moves | [cdk/AGENTS.md](./cdk/AGENTS.md), [cli/AGENTS.md](./cli/AGENTS.md) |
 | Solution User-Agent (#319) | `agent/src/ua.py`, `cdk/src/handlers/shared/ua.ts`, `cli/src/ua.ts` (keep the three identical) | `contracts/ua-vectors.json` — the solution id and the sanitizer vectors that all three test suites load | [agent/AGENTS.md](./agent/AGENTS.md), [cdk/AGENTS.md](./cdk/AGENTS.md), [cli/AGENTS.md](./cli/AGENTS.md) |
@@ -81,6 +76,13 @@ Branch names: `(feat|fix|chore|docs)/<issue-number>-short-description` (e.g. `do
 - ✅ **Always:** Use an approved GitHub issue before implementing ([ADR-003](./docs/decisions/ADR-003-contribution-governance.md)); branch from `main` via worktree; run `mise run build` before opening a PR; regenerate Starlight mirrors when editing `docs/guides/`, `docs/design/`, `docs/decisions/`, or `CONTRIBUTING.md`; add dependencies to the owning package `package.json` (`cdk/`, `cli/`, `web/`, or `docs/`)
 - ⚠️ **Ask first:** New CDK stacks or constructs, agent contract changes, new dependencies, major refactors, CI workflow edits
 - 🚫 **Never:** Edit on `main`; edit `docs/src/content/docs/` by hand; commit secrets; implement without an `approved` issue (conversational "go ahead" is not approval); run raw `jest`/`tsc`/`cdk` when a mise task exists
+
+## When something does not fit
+
+- **File against code** — when an instruction file and the code disagree, the code and its tests are right: follow them and report the stale line. When two instruction sources disagree, take the stricter one and say so.
+- **Stop and report** — when a task cannot be done as asked, or a check fails twice for a reason you cannot explain, stop and report what you tried and what failed. Never get past a gate by skipping it (`--no-verify`, `SKIP=`), by suppressing its finding in a form no instruction file gives, or by removing the check.
+- **Tests judge the code** — never change, skip, weaken or special-case a test to make it pass. When a test looks wrong, stop and report it; an expectation that changes on purpose is named in the pull request.
+- **Red once** — a fix reports in the pull request the run in which its test failed before the fix. A new or corrected test of a stated rule is first run locally against a one-line fault in the product code and must fail; the line above it then carries the comment `Shown red: <fault> (seeded locally on <commit>, <date>)`.
 
 ## Common mistakes
 
@@ -100,7 +102,7 @@ Branch names: `(feat|fix|chore|docs)/<issue-number>-short-description` (e.g. `do
 
 - **Node** 22 (mise) · **TypeScript** 6.x · **Python** ≥3.13 (agent, uv)
 - **TypeScript compiler checks** (cdk, cli, web; `src/` and `test/`) — `strict`, plus `noImplicitOverride` (a member that overrides one of its base class needs the `override` modifier) and `noFallthroughCasesInSwitch`; unreachable code and unused labels are errors
-- **AWS CDK** `aws-cdk-lib` 2.x · `@aws-cdk/aws-bedrock-alpha`, `@aws-cdk/aws-bedrock-agentcore-alpha`, `cdk-nag`
+- **AWS CDK** `aws-cdk-lib` 2.x · `@aws-cdk/aws-bedrock-alpha`, `cdk-nag`
 - **Test / lint** — Jest 30 (cdk, cli), Vitest (web), ESLint flat config (`cdk/eslint.config.mjs`, `cli/eslint.config.mjs`, `web/eslint.config.mjs`), Ruff (agent)
 - **Cedar** — `@cedar-policy/cedar-wasm` 4.12.0 (cdk) + `cedarpy==4.12.2` (agent); must bump together, with `contracts/cedar-parity/engines/versions.json`, which names the pair (`cdk/test/constructs/cedar-wasm-layer.test.ts` fails on any other pin)
 - **Tooling** — mise, Yarn workspaces, prek hooks, Starlight docs sync

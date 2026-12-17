@@ -4,6 +4,7 @@ title: "ADR-005: Feedback loop — PR reviews propagate to issues and ADRs"
 
 **Status:** proposed
 **Date:** 2026-05-19
+**Enforced by:** review only
 
 ## Context
 

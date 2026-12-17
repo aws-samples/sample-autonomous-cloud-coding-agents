@@ -716,7 +716,7 @@ function placed(tasks: readonly ScoreboardTask[], now = NOW): [current: number, 
 }
 
 describe('buildScoreboard', () => {
-  test('counts each number of a period over its own population', () => {
+  test('counts each number of a period over its own population (SB-01 to SB-13, SB-15 to SB-18)', () => {
     expect(buildScoreboard(WEEK, '7d', NOW)).toEqual({
       range: '7d',
       truncated: false,
@@ -757,7 +757,7 @@ describe('buildScoreboard', () => {
     });
   });
 
-  test('counts the trust flags and the queue over every finished task, whatever its work', () => {
+  test('counts the trust flags and the queue over every finished task, whatever its work (SB-05, SB-15, SB-17)', () => {
     const board = buildScoreboard([
       // A review that waited in line and started with blanket approval.
       finished('rv', 1, {
@@ -785,7 +785,7 @@ describe('buildScoreboard', () => {
     });
   });
 
-  test('adds up the spend of a period to the micro-dollar', () => {
+  test('adds up the spend of a period to the micro-dollar (SB-13)', () => {
     const costs = ['0.1', '0.2', '0.0000004', '0.0000004'];
     const tasks = costs.map((cost, index) => finished(`v${index}`, 1, { pr_url: pullRequest(index + 1), cost_usd: cost }));
 
@@ -793,7 +793,7 @@ describe('buildScoreboard', () => {
     expect(buildScoreboard(tasks, '7d', NOW).current.spend_usd).toBe(0.300001);
   });
 
-  test('keeps a denominator of zero where a period has no task of that population', () => {
+  test('keeps a denominator of zero where a period has no task of that population (SB-05, SB-07, SB-09, SB-10, SB-11, SB-16)', () => {
     const review = finished('rv1', 1, { ...runs(PR_REVIEW), pr_number: 9, pr_url: pullRequest(9), code_changed: false, cost_usd: '0.5' });
 
     expect(buildScoreboard([review], '7d', NOW).current).toEqual({
@@ -853,7 +853,7 @@ describe('buildScoreboard', () => {
     ])).toEqual([0, 0]);
   });
 
-  test('takes the median and the 90th percentile by nearest rank', () => {
+  test('takes the median and the 90th percentile by nearest rank (SB-01, SB-02)', () => {
     const leadTimes = [700, 100, 1000, 400, 300, 900, 200, 600, 500, 800];
     const tasks = leadTimes.map((seconds, index) => finished(`v${index}`, 1, {
       pr_url: pullRequest(index + 1),
@@ -867,7 +867,7 @@ describe('buildScoreboard', () => {
     });
   });
 
-  test('picks a value that occurred, the smallest with enough of the values at or below it', () => {
+  test('picks a value that occurred, the smallest with enough of the values at or below it (SB-01)', () => {
     const tasks = [60, 10, 50, 20, 40, 30].map((seconds, index) => finished(`v${index}`, 1, {
       pr_url: pullRequest(index + 1),
       created_at: before(1, seconds),
@@ -878,7 +878,7 @@ describe('buildScoreboard', () => {
     expect(buildScoreboard(tasks, '7d', NOW).current.time_to_verified_pr_s).toEqual({ p50: 30, p90: 60, count: 6 });
   });
 
-  test('measures the time to a verified pull request on verified pull requests with a creation time only', () => {
+  test('measures the time to a verified pull request on verified pull requests with a creation time only (SB-01, SB-02)', () => {
     const board = buildScoreboard([
       finished('v1', 1, { pr_url: pullRequest(1), created_at: before(1, 600), started_at: before(1, 590) }),
       finished('v2', 1, { pr_url: pullRequest(2), created_at: undefined }),
@@ -891,7 +891,7 @@ describe('buildScoreboard', () => {
     expect(board.current.verified).toEqual({ count: 2, total: 4 });
   });
 
-  describe('not reworked', () => {
+  describe('not reworked (SB-10)', () => {
     test('judges each period with the follow-ups that finished before its end', () => {
       const board = buildScoreboard([
         finished('p1', 10, { pr_url: pullRequest(20) }),
@@ -979,7 +979,7 @@ describe('buildScoreboard', () => {
     });
   });
 
-  test('lists the newest ten tasks behind a count, newest first', () => {
+  test('lists the newest ten tasks behind a count, newest first (SB-15, SB-17)', () => {
     const order = [5, 11, 2, 8, 0, 9, 3, 7, 1, 10, 6, 4];
     const stopped = order.map((hours) => finished(`g${hours}`, hours / 24, {
       status: TaskStatus.FAILED,
@@ -993,8 +993,8 @@ describe('buildScoreboard', () => {
     expect(blanket_approvals).toEqual(guardrail_stops);
   });
 
-  describe('pull-request outcomes', () => {
-    test('counts each new pull request of a period in the state it had at the period\'s end', () => {
+  describe('pull-request outcomes (SB-08, SB-09)', () => {
+    test('counts each new pull request of a period in the state it had at the period\'s end (SB-03, SB-04, SB-06, SB-08, SB-09)', () => {
       const board = buildScoreboard([
         // This week.
         finished('m1', 5, { pr_url: pullRequest(1), ...mergedAt(before(4)) }),
@@ -1064,7 +1064,7 @@ describe('buildScoreboard', () => {
       expect(board.current.pull_requests).toEqual({ ...NO_PULL_REQUESTS, [state]: 1 });
     });
 
-    test('a merge after the end of the earlier period counts in neither period, and in the current period of a range that holds its task', () => {
+    test('a merge after the end of the earlier period counts in neither period, and in the current period of a range that holds its task (SB-03, SB-08, SB-09)', () => {
       const tasks = [finished('p', 10, mergedAt(before(3)))];
       const week = buildScoreboard(tasks, '7d', NOW);
       const month = buildScoreboard(tasks, '30d', NOW);
@@ -1079,7 +1079,7 @@ describe('buildScoreboard', () => {
       });
     });
 
-    test('has no share, no time and no count of the open ones while no pull request has been read', () => {
+    test('has no share, no time and no count of the open ones while no pull request has been read (SB-03, SB-04, SB-06, SB-08, SB-09)', () => {
       const board = buildScoreboard([
         finished('n1', 1, { pr_url: pullRequest(1) }),
         finished('n2', 3, { pr_url: pullRequest(2), build_passed: false }),
@@ -1100,7 +1100,7 @@ describe('buildScoreboard', () => {
     /** The pull-request numbers of a period that has no followed pull request. */
     const NONE_FOLLOWED = { pull_requests: NO_PULL_REQUESTS, merged_clean: { count: 0, total: 0 }, time_to_merge_s: null, first_review_s: null };
 
-    test('leaves out the pull request of a task that did not end in one, whatever its record carries', () => {
+    test('leaves out the pull request of a task that did not end in one, whatever its record carries (SB-03, SB-04, SB-06, SB-08, SB-09)', () => {
       const board = buildScoreboard([FOUND_OPEN, mergedAt(before(8), { pr_first_review_at: before(9) })].flatMap((recorded, index) => [
         finished(`failed-${index}`, 10, { status: TaskStatus.FAILED, pr_url: pullRequest(1), ...recorded }),
         followUp(`follow-up-${index}`, 10, 2, recorded),
@@ -1114,7 +1114,7 @@ describe('buildScoreboard', () => {
       expect(board.open_over_7d).toEqual({ count: 0, task_ids: [] });
     });
 
-    test('leaves the pull request of an orchestration\'s task out of every pull-request number, and counts its task like any other', () => {
+    test('leaves the pull request of an orchestration\'s task out of every pull-request number, and counts its task like any other (SB-03, SB-04, SB-06, SB-07, SB-08, SB-09, SB-10, SB-18)', () => {
       const board = buildScoreboard([
         finished('open', 10, { ...inOrchestration('sub-issue-1'), pr_url: pullRequest(1), ...FOUND_OPEN }),
         finished('merged', 10, { ...inOrchestration('sub-issue-2'), pr_url: pullRequest(2), ...mergedAt(before(8), { pr_first_review_at: before(9) }) }),
@@ -1151,7 +1151,7 @@ describe('buildScoreboard', () => {
       expect(board.current.merged_clean).toEqual({ count: clean, total: 1 });
     });
 
-    test('a merged pull request whose number is not known counts by its change requests alone', () => {
+    test('a merged pull request whose number is not known counts by its change requests alone (SB-09)', () => {
       const unnumbered = 'https://github.com/Owner/Repo/tree/main';
       const board = buildScoreboard([
         finished('no-change-request', 5, { pr_url: unnumbered, ...mergedAt(before(2)) }),
@@ -1163,7 +1163,7 @@ describe('buildScoreboard', () => {
       expect(board.current.merged_clean).toEqual({ count: 1, total: 2 });
     });
 
-    test('measures the time to merge from the creation of the task, over the pull requests that are merged', () => {
+    test('measures the time to merge from the creation of the task, over the pull requests that are merged (SB-03)', () => {
       const board = buildScoreboard([
         // Both tasks took 600 seconds: merged 1,000 seconds and two days after they finished.
         finished('soon', 3, { pr_url: pullRequest(1), created_at: before(3, 600), ...mergedAt(before(3, -1000)) }),
@@ -1177,7 +1177,7 @@ describe('buildScoreboard', () => {
       expect(board.current.pull_requests).toEqual({ merged: 3, closed: 1, open: 1, unread: 0 });
     });
 
-    test('measures the first review from the end of the task, over the merged pull requests that had one', () => {
+    test('measures the first review from the end of the task, over the merged pull requests that had one (SB-04)', () => {
       const board = buildScoreboard([
         finished('reviewed', 5, { pr_url: pullRequest(1), ...mergedAt(before(2), { pr_first_review_at: before(5, -21600) }) }),
         // A review while the task was still running waited for nothing, and it is still a review.
@@ -1191,7 +1191,7 @@ describe('buildScoreboard', () => {
 
     // A number of the response, not of a period: in the 7-day range no task of the current period
     // is 7 days old, so the count rests on the tasks of both periods.
-    describe('open for more than 7 days', () => {
+    describe('open for more than 7 days (SB-06)', () => {
       test.each([
         ['7d', 10],
         ['30d', 31],
@@ -1264,7 +1264,7 @@ describe('buildScoreboard', () => {
     });
   });
 
-  describe('a read that was cut', () => {
+  describe('a read that was cut (SB-06)', () => {
     const tasks = [
       finished('day-1', 1, { pr_url: pullRequest(1) }),
       finished('day-4', 4, { pr_url: pullRequest(2) }),
@@ -1560,35 +1560,35 @@ describe('the metric lines and the scoreboard agree', () => {
     expect(ofWork(FACTORY_METRICS.humanTouchpoints, FACTORY_WORK.other)).toBeGreaterThan(0);
   });
 
-  test('tasks finished, by outcome', () => {
+  test('tasks finished, by outcome (SB-18)', () => {
     const byOutcome = Object.fromEntries(Object.keys(current.outcomes).map((outcome) => [outcome, finishedAs(outcome)]));
     expect(byOutcome).toEqual(current.outcomes);
   });
 
-  test('spend per verified pull request', () => {
+  test('spend per verified pull request (SB-13)', () => {
     expect(ofWork(FACTORY_METRICS.costUsd, FACTORY_WORK.coding) / finishedAs('verified_pr'))
       .toBeCloseTo(current.spend_usd / current.outcomes.verified_pr, 10);
   });
 
-  test('human touchpoints per verified pull request', () => {
+  test('human touchpoints per verified pull request (SB-12)', () => {
     const touchpointsInAll = Object.values(current.touchpoints).reduce((total, count) => total + count, 0);
     expect(ofWork(FACTORY_METRICS.humanTouchpoints, FACTORY_WORK.coding) / finishedAs('verified_pr'))
       .toBe(touchpointsInAll / current.outcomes.verified_pr);
   });
 
-  test('verified pull requests with no stop for a person, as the average of the metric', () => {
+  test('verified pull requests with no stop for a person, as the average of the metric (SB-11)', () => {
     const untouched = values(FACTORY_METRICS.untouchedVerifiedPrs);
     const average = untouched.reduce((total, value) => total + value, 0) / untouched.length;
     expect(average).toBe(current.untouched.count / current.untouched.total);
   });
 
-  test('time to verified pull request, over the same pull requests', () => {
+  test('time to verified pull request, over the same pull requests (SB-01)', () => {
     const leadTimes = values(FACTORY_METRICS.timeToVerifiedPr).sort((a, b) => a - b);
     expect(leadTimes).toHaveLength(current.time_to_verified_pr_s?.count ?? 0);
     expect(leadTimes[Math.ceil(leadTimes.length / 2) - 1]).toBe(current.time_to_verified_pr_s?.p50);
   });
 
-  test('guardrail stops and blanket approvals', () => {
+  test('guardrail stops and blanket approvals (SB-15, SB-17)', () => {
     const total = (metric: string): number => values(metric).reduce((all, value) => all + value, 0);
     expect(total(FACTORY_METRICS.guardrailStops)).toBe(current.guardrail_stops.count);
     expect(total(FACTORY_METRICS.blanketApprovals)).toBe(current.blanket_approvals.count);

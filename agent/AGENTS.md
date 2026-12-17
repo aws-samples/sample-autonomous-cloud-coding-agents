@@ -13,9 +13,11 @@ cd agent && uv run pytest -v # verbose single run
 cd agent && uv run pytest tests/test_progress_writer.py -v
 ```
 
-Root `mise run build` includes `//agent:quality` in parallel with `//cdk:build`. Its test step (`mise //agent:test`) writes a JUnit report to `agent/test-reports/junit.xml`, which git and the image build ignore; `build.yml` uploads it when the build job fails.
+Root `mise run build` includes `//agent:quality` in parallel with `//cdk:build`. Its test step (`mise //agent:test`) writes a JUnit report to `agent/test-reports/junit.xml`, which git and the image build ignore; `build.yml` uploads it with every run that was not cancelled.
 
 The lint step of `//agent:quality` (`lint:fix`) applies ruff's automatic fixes and then fails, listing each one (`Fixed 2 errors: …`). When its summary line says `0 remaining`, the files are already corrected: look at the change, keep it, and run the task again. The format step (`format`) likewise fails once it has rewritten a file (`1 file reformatted`): `git diff` shows the change; keep it and run the task again.
+
+The lint and the type check also read the two Python helper scripts in the repository's `scripts/` directory (`linear_epic.py`, `orchestration_debug.py`), with the same rules; `tests/test_helper_scripts.py` runs them.
 
 ## Testing
 
@@ -28,7 +30,7 @@ The lint step of `//agent:quality` (`lint:fix`) applies ruff's automatic fixes a
 |------|---------------|
 | `progress_writer.py` | `agent/tests/test_progress_writer.py` |
 | `hooks.py`, `policy.py` | `agent/tests/test_hooks.py`, `test_policy.py` |
-| `policies/*.cedar` (built-in rules) | `agent/tests/test_policy_builtin_rules.py` — a table of the calls each rule must catch (per pattern at least two that give each `*` different text: where a call can leave the `*` empty, the bare call and the call inside a longer command or path; file rules through `Write` and `Edit`, each evaluated for every task type, `Bash` calls in read-only tasks as well) and one call it must leave alone; a new rule or pattern needs its rows |
+| `policies/*.cedar` (built-in rules) | `agent/tests/test_policy_builtin_rules.py` — a table of the calls each rule must catch (per pattern at least two that give each `*` different text: where a call can leave the `*` empty, the bare call and the call inside a longer command or path; file rules through `Write` and `Edit`, each evaluated for every task type, `Bash` calls in read-only tasks as well) and one call it must leave alone; a new rule or pattern needs its rows; `push_to_protected_branch` repeats the patterns of `force_push_any` under `!`, and `test_protected_branch_rule_repeats_the_patterns_of_the_force_push_rule` fails when the two lists differ |
 | `pipeline.py`, `runner.py` | `agent/tests/test_pipeline.py`, etc. |
 | `microvm_lifecycle.py`, `microvm_checkpoint.py` | `test_microvm_lifecycle.py`, `test_microvm_checkpoint.py`; checkpoint transaction tests require `ABCA_DDB_LOCAL_ENDPOINT` in CI |
 
@@ -93,7 +95,7 @@ def test_a():
 
 **Unused arguments** — ruff `ARG` fails the lint on a parameter the body never reads (in `src/` and `scripts/`). Delete it and update the callers. If a caller you do not control fixes the signature (an SDK callback, a retry hook), prefix the name with `_`; on a method that overrides a base-class method, add `@typing.override`.
 
-**Complexity** — ruff `C901` fails the lint on a function with a cyclomatic complexity above 15 (`max-complexity` in `pyproject.toml`). Split the function: pull a branch out into a helper, return early, or replace an `if` chain with a table. Nine functions that were above the ceiling when it was set carry `# noqa: C901` with the value they had then (in some comments after a newer value): do not add branches to them, do not add the comment to new code, and do not raise the ceiling. `uv run ruff check --ignore-noqa --select C901` prints the current values.
+**Complexity** — ruff `C901` fails the lint on a function with a cyclomatic complexity above 15 (`max-complexity` in `pyproject.toml`). Split the function: pull a branch out into a helper, return early, or replace an `if` chain with a table. The functions that were above the ceiling when it was set carry `# noqa: C901` with a recorded value, the first number in the comment: `tests/test_ruff_complexity_records.py` fails when such a function exceeds it. Do not add branches to them, do not add the comment to new code, and do not raise the ceiling. `uv run ruff check --ignore-noqa --select C901` prints the current values.
 
 ## Boundaries
 

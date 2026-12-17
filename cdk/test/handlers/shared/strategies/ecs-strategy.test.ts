@@ -363,6 +363,7 @@ describe('EcsComputeStrategy', () => {
 
     test('logs error for unknown errors (best-effort)', async () => {
       mockSend.mockRejectedValueOnce(new Error('Network error'));
+      const stderr = jest.spyOn(process.stderr, 'write').mockReturnValue(true);
 
       const strategy = new EcsComputeStrategy();
       await expect(
@@ -373,6 +374,10 @@ describe('EcsComputeStrategy', () => {
           taskArn: TASK_ARN,
         }),
       ).resolves.toBeUndefined();
+      const lines = stderr.mock.calls.map(([line]) => JSON.parse(String(line)));
+      stderr.mockRestore();
+
+      expect(lines).toEqual([{ level: 'ERROR', message: 'Failed to stop ECS task', task_arn: TASK_ARN, error: 'Network error' }]);
     });
   });
 });

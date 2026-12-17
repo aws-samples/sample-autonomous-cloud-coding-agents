@@ -29,7 +29,7 @@ import * as net from 'net';
  * fails, and 127.0.0.2, which the guard does not allow and which cannot leave
  * the machine.
  */
-const refused = (host: string) => new RegExp(`cli tests must not open network connections, and this one tried to reach ${host}\\.`);
+const refused = (host: string) => new RegExp(`Unit tests must not open network connections, and this one tried to reach ${host}\\.`);
 const UNRESOLVED = 'outside.invalid';
 const UNLISTED = '127.0.0.2';
 

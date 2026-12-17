@@ -37,6 +37,7 @@ import {
   userBudgetScopeKey,
 } from './shared/budgets';
 import { logger } from './shared/logger';
+import { MAX_TASK_COST_USD } from './shared/scoreboard';
 import { makeDocClient } from './shared/ua';
 
 const BUDGET_TABLE_NAME = process.env.BUDGET_TABLE_NAME;
@@ -72,6 +73,15 @@ export function parseTaskCostEvent(record: DynamoDBRecord): TaskCostEvent | null
   const costUsd = numberAttribute(record, 'cost_usd');
   if (!status || !TERMINAL.has(status) || !taskId || !userId || costUsd === null || costUsd <= 0) {
     return null;
+  }
+  // A task without a per-task budget can exceed the scoreboard's plausibility bound.
+  // Include its reported spend in monthly alerts and admission decisions.
+  if (costUsd > MAX_TASK_COST_USD) {
+    logger.warn('Budget rollup: task cost exceeds the scoreboard bound', {
+      task_id: taskId,
+      cost_usd: costUsd,
+      max_task_cost_usd: MAX_TASK_COST_USD,
+    });
   }
 
   const teamIds = (image.team_ids?.L ?? [])

@@ -19,11 +19,18 @@
  */
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { computeSignature, createProxyHandler } from '../src/proxy.js';
 
 const SECRET = 'a'.repeat(64);
 const NOW = 1_800_000_000;
+// Shared with cdk/test/handlers/shared/jira-app-actor.test.ts and
+// agent/tests/test_jira_reactions.py: the two clients and this proxy must agree
+// on what is signed.
+const VECTOR = JSON.parse(
+  readFileSync(new URL('../../../contracts/jira-app-actor-vectors.json', import.meta.url), 'utf8'),
+);
 
 function route(strings, ...values) {
   return strings.reduce(
@@ -111,6 +118,51 @@ test('updates an allowlisted Jira comment as the app actor', async () => {
   assert.deepEqual(JSON.parse(calls[0][1].body), { body });
 });
 
+test('reads the transitions of an issue as the app actor and rejects a traversal issue key', async () => {
+  const paths = [];
+  const invoke = handler(async (path) => {
+    paths.push(path);
+    return jiraResponse(200, '{"transitions":[{"id":"31"}]}');
+  });
+  const read = (issueKey) => invoke(event({
+    version: 1,
+    operation: 'get_transitions',
+    cloud_id: 'cloud-1',
+    issue_key: issueKey,
+  }));
+
+  const result = await read('ENG-42');
+  assert.equal(result.statusCode, 200);
+  assert.equal(result.body, '{"transitions":[{"id":"31"}]}');
+  assert.deepEqual(paths, ['/rest/api/3/issue/ENG-42?fields=status&expand=transitions']);
+
+  const traversal = await read('../../evil-1');
+  assert.equal(traversal.statusCode, 400);
+  assert.match(traversal.body, /invalid_issue_key/);
+  assert.equal(paths.length, 1);
+});
+
+test('transitions an issue through Jira as the app actor', async () => {
+  const calls = [];
+  const invoke = handler(async (...args) => {
+    calls.push(args);
+    return jiraResponse(204, '');
+  });
+  const result = await invoke(event({
+    version: 1,
+    operation: 'transition',
+    cloud_id: 'cloud-1',
+    issue_key: 'ENG-42',
+    transition_id: '31',
+  }));
+
+  assert.equal(result.statusCode, 204);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], '/rest/api/3/issue/ENG-42/transitions');
+  assert.equal(calls[0][1].method, 'POST');
+  assert.deepEqual(JSON.parse(calls[0][1].body), { transition: { id: '31' } });
+});
+
 test('rejects invalid and stale signatures before Jira is called', async () => {
   let calls = 0;
   const invoke = handler(async () => {
@@ -127,6 +179,30 @@ test('rejects invalid and stale signatures before Jira is called', async () => {
   stale.headers['X-Bgagent-Timestamp'] = [String(NOW - 301)];
   assert.equal((await invoke(stale)).statusCode, 401);
   assert.equal(calls, 0);
+});
+
+test('serves a request stamped up to 300 seconds before or after its clock, and none beyond', async () => {
+  let calls = 0;
+  const invoke = handler(async () => {
+    calls += 1;
+    return jiraResponse(200, '{}');
+  });
+  const body = JSON.stringify({ version: 1, operation: 'get_transitions', cloud_id: 'cloud-1', issue_key: 'ENG-42' });
+  // Signed for its own timestamp, so that only the window can refuse it.
+  const stamped = (at) => rawEvent(body, {
+    headers: {
+      'X-Bgagent-Timestamp': [String(at)],
+      'X-Bgagent-Signature': [computeSignature(SECRET, String(at), body)],
+    },
+  });
+
+  assert.equal((await invoke(stamped(NOW - 300))).statusCode, 200);
+  assert.equal((await invoke(stamped(NOW + 300))).statusCode, 200);
+  assert.equal(calls, 2);
+
+  assert.equal((await invoke(stamped(NOW - 301))).statusCode, 401);
+  assert.equal((await invoke(stamped(NOW + 301))).statusCode, 401);
+  assert.equal(calls, 2);
 });
 
 test('rejects missing, malformed, unsafe, and correctly-shaped wrong signatures', async () => {
@@ -163,6 +239,34 @@ test('rejects missing, malformed, unsafe, and correctly-shaped wrong signatures'
     assert.equal((await invoke(event(payload, overrides))).statusCode, 401);
   }
   assert.equal(calls, 0);
+});
+
+test('serves the signed request of contracts/jira-app-actor-vectors.json, and no other body under its signature', async (t) => {
+  // No nowProvider: the proxy's own clock must count in the unit of X-Bgagent-Timestamp.
+  t.mock.method(Date, 'now', () => Number(VECTOR.timestamp) * 1000);
+  const paths = [];
+  const invoke = createProxyHandler({
+    requestJira: async (path) => {
+      paths.push(path);
+      return jiraResponse(200, '{}');
+    },
+    route,
+    secretProvider: () => VECTOR.secret,
+  });
+  const signed = (body) => ({
+    method: 'POST',
+    body,
+    headers: {
+      'X-Bgagent-Timestamp': [VECTOR.timestamp],
+      'X-Bgagent-Signature': [VECTOR.signature],
+    },
+  });
+
+  assert.equal((await invoke(signed(VECTOR.body))).statusCode, 200);
+  assert.deepEqual(paths, ['/rest/api/3/issue/KAN-1?fields=status&expand=transitions']);
+
+  assert.equal((await invoke(signed(VECTOR.body.replace('KAN-1', 'KAN-2')))).statusCode, 401);
+  assert.equal(paths.length, 1);
 });
 
 test('allows only the explicit operation set', async () => {
@@ -239,6 +343,27 @@ test('rejects unsafe or missing update-comment fields', async () => {
     const result = await invoke(event(payload));
     assert.equal(result.statusCode, 400);
     assert.match(result.body, /invalid_update_comment_request/);
+  }
+  assert.equal(calls, 0);
+});
+
+test('rejects unsafe or missing transition fields', async () => {
+  let calls = 0;
+  const invoke = handler(async () => {
+    calls += 1;
+    return jiraResponse(204, '');
+  });
+  const cases = [
+    { issue_key: '../../evil-1', transition_id: '31' },
+    { issue_key: 'ENG-42', transition_id: '../31' },
+    { issue_key: 'ENG-42' },
+    { issue_key: 'ENG-42', transition_id: '1'.repeat(129) },
+  ];
+
+  for (const fields of cases) {
+    const result = await invoke(event({ version: 1, operation: 'transition', cloud_id: 'cloud-1', ...fields }));
+    assert.equal(result.statusCode, 400);
+    assert.match(result.body, /invalid_transition_request/);
   }
   assert.equal(calls, 0);
 });

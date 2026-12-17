@@ -48,8 +48,7 @@ describe('ApprovalsPage', () => {
   it('says no with an optional reason', async () => {
     let body: unknown;
     server.use(http.post(`${TEST_API_BASE}/tasks/:taskId/deny`, async ({ request }) => {
-      body = await request.json();
-      return HttpResponse.json({ data: { task_id: MOCK_IDS.awaiting, request_id: 'r', status: 'DENIED', decided_at: '' } }, { status: 202 });
+      body = await request.clone().json();
     }));
     renderRoute('/approvals');
     fireEvent.click(await screen.findByRole('button', { name: 'Say no' }));
