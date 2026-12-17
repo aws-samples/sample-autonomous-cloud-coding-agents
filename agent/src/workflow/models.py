@@ -274,6 +274,12 @@ class Workflow(BaseModel):
         requires a repository or leaves it optional (``default/agent-v1``,
         ``knowledge/web-research-v1``). The repository is cloned for the agent to
         read; the pipeline skips the build and PR post-hooks and delivers the
-        agent's result as the artifact, and the push preflight skips the task.
+        agent's result through the workflow's ``deliver_artifact`` steps, and the
+        push preflight skips the task.
+
+        True as well for any other workflow that leaves the repository optional,
+        whose primary outcome is then a comment: it cannot declare the build and
+        pull-request steps (validation rule 3), and its task has no GitHub token
+        once the clone is done.
         """
-        return self.terminal_outcomes.primary == "artifact"
+        return self.terminal_outcomes.primary == "artifact" or not self.resolved_requires_repo

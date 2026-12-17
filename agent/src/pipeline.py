@@ -286,7 +286,7 @@ def _deliver_plan_artifact(
     to the target the step names (``s3`` when it names none), between the step's
     ``start`` and ``succeeded`` or ``failed`` milestones, as the workflow runner does
     for a task without a repository. A workflow without such a step delivers to ``s3``.
-    Returns the ``s3://`` URI. Raises on delivery
+    Returns the ``s3://`` URI, None when no step uploads. Raises on delivery
     failure — delivery is the terminal side effect, so a failure must surface as a
     FAILED task (caught by the pipeline's outer handler), not a silent success.
 
@@ -325,8 +325,8 @@ def _deliver_plan_artifact(
         artifact_uri = delivered.artifact_uri or artifact_uri
     if not steps:
         artifact_uri = deliver_artifact(DEFAULT_DELIVER_TARGET, deliver_ctx).artifact_uri
-    log("POST", f"artifact delivered: {artifact_uri}")
     if artifact_uri:
+        log("POST", f"artifact delivered: {artifact_uri}")
         progress.write_agent_milestone("artifact_delivered", artifact_uri)
     return artifact_uri
 

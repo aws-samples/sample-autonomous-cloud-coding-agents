@@ -25,6 +25,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+import repo
 import runner
 import shell
 from config import NEEDS_INPUT_MARKER
@@ -684,6 +685,53 @@ class TestTaskOfARepositoryOptionalWorkflowThatNamesARepository:
             "lint_passed": None,
         }
         assert {name: record[name] for name in expected} == expected
+
+    # Shown red: artifact rule on the outcome alone (seeded locally on 704d9d10, 2026-12-16)
+    def test_comment_workflow_delivers_its_comment_and_nothing_is_built_or_pushed(self):
+        # default/agent-v1 with a comment as its primary outcome, delivered by a
+        # comment step. No such workflow ships; the validator accepts one.
+        default = load_workflow("default/agent-v1")
+        outcomes = default.terminal_outcomes.model_copy(update={"primary": "comment"})
+        steps = [
+            step.model_copy(update={"target": "comment"})
+            if step.kind == "deliver_artifact"
+            else step
+            for step in default.steps
+        ]
+        answering = default.model_copy(
+            update={"id": "synthetic/answer-v1", "terminal_outcomes": outcomes, "steps": steps}
+        )
+
+        with (
+            patch("workflow.load_workflow", return_value=answering),
+            patch("pipeline._ProgressWriter") as progress_writer,
+        ):
+            run = _run_task(
+                _agent_succeeded(result_text=_ANSWER),
+                resolved_workflow=_workflow("synthetic/answer-v1"),
+            )
+            # The rule of the push preflight: the repository setup is stubbed here.
+            pushes = repo._task_pushes(run.config)
+
+        for post_hook in (
+            run.reconcile_agent_branch,
+            run.ensure_committed,
+            run.verify_build,
+            run.verify_lint,
+            run.ensure_pr,
+        ):
+            post_hook.assert_not_called()
+        assert pushes is False
+        written = progress_writer.return_value.write_agent_milestone.call_args_list
+        assert [call.args for call in written][-3:] == [
+            ("step:deliver:start",),
+            ("delivered_comment", _ANSWER),
+            ("step:deliver:succeeded",),
+        ]
+        self.s3.put_object.assert_not_called()
+        _task_id, status, record = run.write_terminal.call_args.args
+        assert status == "COMPLETED"
+        assert (record["pr_url"], record["artifact_uri"]) == (None, None)
 
     @pytest.mark.parametrize("workflow_id", _OPTIONAL)
     def test_prompt_names_the_clone_the_agent_is_started_in(self, workflow_id):
