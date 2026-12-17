@@ -2,6 +2,7 @@
 
 **Status:** proposed
 **Date:** 2026-11-26
+**Enforced by:** [`agent/tests/test_cedarpy_annotations_contract.py`](../../agent/tests/test_cedarpy_annotations_contract.py), [`agent/tests/test_policy_builtin_rules.py`](../../agent/tests/test_policy_builtin_rules.py)
 
 Per the [ADR lifecycle](./README.md#lifecycle), this decision remains proposed while its implementing PR is in review and becomes accepted when that PR merges.
 

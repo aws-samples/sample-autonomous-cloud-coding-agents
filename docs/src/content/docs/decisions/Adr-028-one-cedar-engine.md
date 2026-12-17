@@ -4,6 +4,7 @@ title: "ADR-028: One Cedar engine, in the agent"
 
 **Status:** proposed
 **Date:** 2026-11-26
+**Enforced by:** [`agent/tests/test_cedarpy_annotations_contract.py`](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/blob/main/agent/tests/test_cedarpy_annotations_contract.py), [`agent/tests/test_policy_builtin_rules.py`](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/blob/main/agent/tests/test_policy_builtin_rules.py)
 
 Per the [ADR lifecycle](/sample-autonomous-cloud-coding-agents/decisions/readme#lifecycle), this decision remains proposed while its implementing PR is in review and becomes accepted when that PR merges.
 

@@ -4,6 +4,7 @@ title: "ADR-029: OS-level sandbox (Strands Box) deferred"
 
 **Status:** proposed
 **Date:** 2026-11-26
+**Enforced by:** review only
 
 Per the [ADR lifecycle](/sample-autonomous-cloud-coding-agents/decisions/readme#lifecycle), this decision remains proposed while the PR that adds this record is in review and becomes accepted when that PR merges.
 
@@ -32,7 +33,9 @@ Revisit when all of these hold:
 - It starts on every [backend](/sample-autonomous-cloud-coding-agents/architecture/compute#compute-options) we keep.
 - A release has a stated support window for security fixes.
 
-When the four conditions above hold, whoever reopens this decision shall first probe start-up on those backends, with no product code.
+Normative requirement (EARS, per [ADR-020](/sample-autonomous-cloud-coding-agents/decisions/adr-020-ears-requirements-syntax)):
+
+- **ADR-029-R01** When the four conditions above hold, whoever reopens this decision shall first probe start-up on those backends, with no product code. [verified-by: review]
 
 ## Consequences
 

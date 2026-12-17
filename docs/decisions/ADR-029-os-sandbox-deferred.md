@@ -2,6 +2,7 @@
 
 **Status:** proposed
 **Date:** 2026-11-26
+**Enforced by:** review only
 
 Per the [ADR lifecycle](./README.md#lifecycle), this decision remains proposed while the PR that adds this record is in review and becomes accepted when that PR merges.
 
@@ -30,7 +31,9 @@ Revisit when all of these hold:
 - It starts on every [backend](../design/COMPUTE.md#compute-options) we keep.
 - A release has a stated support window for security fixes.
 
-When the four conditions above hold, whoever reopens this decision shall first probe start-up on those backends, with no product code.
+Normative requirement (EARS, per [ADR-020](./ADR-020-ears-requirements-syntax.md)):
+
+- **ADR-029-R01** When the four conditions above hold, whoever reopens this decision shall first probe start-up on those backends, with no product code. [verified-by: review]
 
 ## Consequences
 
