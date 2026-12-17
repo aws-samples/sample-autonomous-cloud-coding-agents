@@ -31,14 +31,6 @@ const secretCache = cachedSecrets({
   fetchFailed: 'Failed to fetch GitHub webhook secret',
 });
 
-/**
- * Fetch a GitHub webhook secret from Secrets Manager with caching.
- * @param secretId - the Secrets Manager secret ID or ARN.
- * @param forceRefresh - bypass cache and re-fetch.
- * @returns the secret string, or null if not found.
- */
-export const getGitHubWebhookSecret = secretCache.get;
-
 export const invalidateGitHubWebhookSecretCache = secretCache.invalidate;
 
 /**

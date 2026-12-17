@@ -54,11 +54,6 @@ export const MAX_WEBHOOK_EVENT_AGE_MS = 60 * 60 * 1000;
 const CLOCK_SKEW_ALLOWANCE_MINUTES = 5;
 export const CLOCK_SKEW_ALLOWANCE_MS = CLOCK_SKEW_ALLOWANCE_MINUTES * 60 * 1000;
 
-/**
- * Fetch a secret from Secrets Manager with in-memory caching.
- */
-export const getJiraSecret = secretCache.get;
-
 export const invalidateJiraSecretCache = secretCache.invalidate;
 
 /**

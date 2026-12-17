@@ -37,7 +37,6 @@ jest.mock('@aws-sdk/lib-dynamodb', () => ({
 import {
   _resetActiveWorkspaceCountCache,
   countActiveLinearWorkspaces,
-  getLinearSecret,
   invalidateLinearSecretCache,
   isWebhookTimestampFresh,
   MAX_WEBHOOK_TIMESTAMP_AGE_MS,
@@ -88,54 +87,6 @@ describe('verifyLinearSignature', () => {
     const body = '{"action":"create"}';
     const forged = crypto.createHmac('sha256', '   ').update(body).digest('hex');
     expect(verifyLinearSignature('   ', forged, body)).toBe(false);
-  });
-});
-
-describe('getLinearSecret', () => {
-  beforeEach(() => {
-    smSend.mockReset();
-    invalidateLinearSecretCache(SECRET_ID);
-  });
-
-  test('returns the secret and caches it', async () => {
-    smSend.mockResolvedValueOnce({ SecretString: SECRET_VALUE });
-    await expect(getLinearSecret(SECRET_ID)).resolves.toBe(SECRET_VALUE);
-    // Second call served from cache — no second SM call.
-    await expect(getLinearSecret(SECRET_ID)).resolves.toBe(SECRET_VALUE);
-    expect(smSend).toHaveBeenCalledTimes(1);
-  });
-
-  test('returns null when SecretString is missing', async () => {
-    smSend.mockResolvedValueOnce({});
-    await expect(getLinearSecret(SECRET_ID)).resolves.toBeNull();
-  });
-
-  test('returns null when SecretString is the empty string', async () => {
-    smSend.mockResolvedValueOnce({ SecretString: '' });
-    await expect(getLinearSecret(SECRET_ID)).resolves.toBeNull();
-  });
-
-  test('returns null when SecretString is whitespace-only', async () => {
-    smSend.mockResolvedValueOnce({ SecretString: '   ' });
-    await expect(getLinearSecret(SECRET_ID)).resolves.toBeNull();
-  });
-
-  test('returns null on ResourceNotFoundException', async () => {
-    smSend.mockRejectedValueOnce(Object.assign(new Error('nope'), { name: 'ResourceNotFoundException' }));
-    await expect(getLinearSecret(SECRET_ID)).resolves.toBeNull();
-  });
-
-  test('rethrows other Secrets Manager errors', async () => {
-    smSend.mockRejectedValueOnce(Object.assign(new Error('throttled'), { name: 'ThrottlingException' }));
-    await expect(getLinearSecret(SECRET_ID)).rejects.toThrow('throttled');
-  });
-
-  test('forceRefresh bypasses the cache', async () => {
-    smSend.mockResolvedValueOnce({ SecretString: 'old' });
-    smSend.mockResolvedValueOnce({ SecretString: 'new' });
-    await expect(getLinearSecret(SECRET_ID)).resolves.toBe('old');
-    await expect(getLinearSecret(SECRET_ID, true)).resolves.toBe('new');
-    expect(smSend).toHaveBeenCalledTimes(2);
   });
 });
 

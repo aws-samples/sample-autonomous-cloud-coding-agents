@@ -26,7 +26,6 @@ jest.mock('@aws-sdk/client-secrets-manager', () => ({
 }));
 
 import {
-  getGitHubWebhookSecret,
   invalidateGitHubWebhookSecretCache,
   verifyGitHubRequest,
   verifyGitHubSignature,
@@ -88,64 +87,6 @@ describe('verifyGitHubSignature', () => {
     const body = '{"hello":"world"}';
     const ws = 'sha256=' + crypto.createHmac('sha256', '   ').update(body).digest('hex');
     expect(verifyGitHubSignature('   ', ws, body)).toBe(false);
-  });
-});
-
-describe('getGitHubWebhookSecret', () => {
-  beforeEach(() => {
-    smSend.mockReset();
-    invalidateGitHubWebhookSecretCache(SECRET_ID);
-  });
-
-  test('returns the secret string and caches it', async () => {
-    smSend.mockResolvedValueOnce({ SecretString: SECRET_VALUE });
-    const v1 = await getGitHubWebhookSecret(SECRET_ID);
-    const v2 = await getGitHubWebhookSecret(SECRET_ID);
-    expect(v1).toBe(SECRET_VALUE);
-    expect(v2).toBe(SECRET_VALUE);
-    expect(smSend).toHaveBeenCalledTimes(1);
-  });
-
-  test('forceRefresh bypasses the cache', async () => {
-    smSend
-      .mockResolvedValueOnce({ SecretString: SECRET_VALUE })
-      .mockResolvedValueOnce({ SecretString: 'rotated' });
-    await getGitHubWebhookSecret(SECRET_ID);
-    const v2 = await getGitHubWebhookSecret(SECRET_ID, true);
-    expect(v2).toBe('rotated');
-    expect(smSend).toHaveBeenCalledTimes(2);
-  });
-
-  test('returns null and drops cache entry when SecretString is missing', async () => {
-    smSend.mockResolvedValueOnce({});
-    expect(await getGitHubWebhookSecret(SECRET_ID)).toBeNull();
-    smSend.mockResolvedValueOnce({ SecretString: SECRET_VALUE });
-    expect(await getGitHubWebhookSecret(SECRET_ID)).toBe(SECRET_VALUE);
-    expect(smSend).toHaveBeenCalledTimes(2);
-  });
-
-  // Empty-secret fails closed at the fetch layer, not just the verify layer.
-  // An operator who wrote `""` out of band must not have it cached and used.
-  test('returns null when SecretString is the empty string', async () => {
-    smSend.mockResolvedValueOnce({ SecretString: '' });
-    expect(await getGitHubWebhookSecret(SECRET_ID)).toBeNull();
-  });
-
-  test('returns null when SecretString is whitespace-only', async () => {
-    smSend.mockResolvedValueOnce({ SecretString: '   \n\t  ' });
-    expect(await getGitHubWebhookSecret(SECRET_ID)).toBeNull();
-  });
-
-  test('returns null on ResourceNotFoundException', async () => {
-    const err = new Error('not found') as Error & { name: string };
-    err.name = 'ResourceNotFoundException';
-    smSend.mockRejectedValueOnce(err);
-    expect(await getGitHubWebhookSecret(SECRET_ID)).toBeNull();
-  });
-
-  test('rethrows on transient SM errors so callers can fail-closed', async () => {
-    smSend.mockRejectedValueOnce(new Error('throttled'));
-    await expect(getGitHubWebhookSecret(SECRET_ID)).rejects.toThrow('throttled');
   });
 });
 

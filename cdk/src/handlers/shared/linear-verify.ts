@@ -124,14 +124,6 @@ export function _resetActiveWorkspaceCountCache(): void {
   activeWorkspaceCountCache = undefined;
 }
 
-/**
- * Fetch a secret from Secrets Manager with in-memory caching.
- * @param secretId - the full Secrets Manager secret ID or ARN.
- * @param forceRefresh - bypass the cache and re-fetch from Secrets Manager.
- * @returns the secret string, or null if not found.
- */
-export const getLinearSecret = secretCache.get;
-
 export const invalidateLinearSecretCache = secretCache.invalidate;
 
 /**

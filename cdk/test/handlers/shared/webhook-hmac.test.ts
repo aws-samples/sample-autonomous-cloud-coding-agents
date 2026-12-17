@@ -133,4 +133,21 @@ describe('cachedSecrets', () => {
     await expect(secrets.get(SECRET_ID)).rejects.toBe(throttled);
     expect(smSend).toHaveBeenCalledTimes(4);
   });
+
+  // Refused at the read as well as at the comparison (hmacSha256Equals): an unusable value is never cached.
+  // Shown red: the usable-secret check of cachedSecrets removed (seeded locally on 5d81b278, 2026-12-16)
+  test.each<[string, () => Promise<unknown>]>([
+    ['has no SecretString', () => Promise.resolve({})],
+    ['has an empty value', () => Promise.resolve({ SecretString: '' })],
+    ['has a whitespace-only value', () => Promise.resolve({ SecretString: '   \n\t  ' })],
+    ['does not exist', () => Promise.reject(Object.assign(new Error('not found'), { name: 'ResourceNotFoundException' }))],
+  ])('answers null and caches nothing for a secret that %s', async (_finding, read) => {
+    smSend.mockImplementationOnce(read).mockResolvedValueOnce({ SecretString: 'read-again' });
+    const secrets = cachedSecrets(TEXTS);
+
+    await expect(secrets.get(SECRET_ID)).resolves.toBeNull();
+
+    await expect(secrets.get(SECRET_ID)).resolves.toBe('read-again');
+    expect(smSend).toHaveBeenCalledTimes(2);
+  });
 });
