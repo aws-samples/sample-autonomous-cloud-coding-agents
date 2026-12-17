@@ -38,6 +38,13 @@ body:
     validations:
       required: true
   - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: How a reviewer can tell that the feature is done. One verifiable statement per line, for example a command and its result or a behavior to observe.
+    validations:
+      required: true
+  - type: textarea
     id: solution
     attributes:
       label: Proposed solution

@@ -234,7 +234,7 @@ The wizard works in this order:
 8. Prepares the account, writes `abca.deployment.json` (or `abca.deployment.<stack>.json`), and deploys with `mise //cdk:deploy -- -c stackName=<name> -c deploymentProfile=<file> --all`. If preparation fails, nothing is written.
    - While deploying, it shows a progress bar and one line per component (Networking, Task API, Agent runtime, each enabled feature), with a check mark as each finishes. Raw CDK output goes to `~/.bgagent/logs/<stack>/setup-deploy.log`.
    - Your confirmation replaces CDK's own IAM approval prompt; the change summary says how many IAM roles and policies are included.
-   - On success it configures the CLI from the stack outputs and prints next steps, in the same command form you launched setup with. A new installation lists storing a GitHub token, creating a user, signing in and onboarding a repository. Any Slack, Linear or Jira feature added by this run lists its own setup command. If the CLI was previously signed in to another stack's user pool, the cached tokens are removed; run `bgagent login` again. On failure it names the failed component and CloudFormation's reason, and keeps your selection so you can rerun.
+   - On success it configures the CLI from the stack outputs and prints next steps, in the same command form you launched setup with. A new installation lists storing a GitHub token, creating a user, signing in and onboarding a repository. Any Slack, Linear or Jira feature added by this run lists its own setup command. The list of a new installation ends with `bgagent platform doctor`. After an update, setup runs the checks of that command itself and lists the ones that fail; its exit status does not change. If the CLI was previously signed in to another stack's user pool, the cached tokens are removed; run `bgagent login` again. On failure it names the failed component and CloudFormation's reason, and keeps your selection so you can rerun.
 
 `--no-deploy` writes the profile without a diff. If it removes a stateful feature from an existing stack, it asks for the same data-loss confirmation, because the next `mise //cdk:deploy` applies the removal with no wizard in the loop.
 
@@ -443,7 +443,7 @@ Three workflows check the code of every pull request and merge-queue entry:
 | Workflow | What it runs | Required to merge |
 |----------|--------------|-------------------|
 | `build` | `mise run build`; [Pull request](../../CONTRIBUTING.md#5-pull-request) in CONTRIBUTING.md lists what it covers. Its CDK synthesis runs without credentials, and the output is not deployed | Yes |
-| `security-pr` | The secret, static-analysis (Semgrep), dependency and workflow scans, and a build of the agent image when a file that defines it changed | Yes |
+| `security-pr` | The secret, static-analysis (Semgrep) and workflow scans, the dependency scan when the change touches a lockfile or an `osv-scanner.toml`, and a build and Trivy scan of the agent image when a file that defines it changed | Yes |
 | `emulator` | The integration tests: ABCA's real handler, CLI and agent code against the AWS Emulator in a container, with no AWS account. [scripts/aws-emulator/README.md](../../scripts/aws-emulator/README.md) says where a green run can be trusted | No |
 
 These checks do not show that a deployment works: only a deployment exercises IAM permissions, CloudFormation and the AgentCore runtime.

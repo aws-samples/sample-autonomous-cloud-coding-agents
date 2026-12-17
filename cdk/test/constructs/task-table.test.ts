@@ -31,6 +31,7 @@ describe('TaskTable', () => {
     template = Template.fromStack(stack);
   });
 
+  // Shown red: partition key of task-table.ts renamed to id (seeded locally on 681770d5, 2026-12-11)
   test('creates a DynamoDB table with task_id as partition key', () => {
     template.hasResourceProperties('AWS::DynamoDB::Table', {
       KeySchema: [

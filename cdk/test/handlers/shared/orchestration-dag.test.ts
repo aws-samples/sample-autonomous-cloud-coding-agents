@@ -58,7 +58,7 @@ describe('validateDag — valid graphs', () => {
 
   test('layers are sorted for deterministic output', () => {
     const result = validateDag([node('z'), node('a'), node('m')]);
-    if (result.ok) expect(result.layers[0]).toEqual(['a', 'm', 'z']);
+    expect(result).toEqual({ ok: true, layers: [['a', 'm', 'z']] });
   });
 
   test('tolerates a duplicated edge to the same predecessor', () => {
@@ -124,15 +124,12 @@ describe('validateDag — rejected graphs', () => {
   test('duplicate-id check precedes dangling/cycle checks', () => {
     // Duplicate A plus a dangling edge — duplicate wins (checked first).
     const result = validateDag([node('A'), node('A', 'GHOST')]);
-    if (!result.ok) expect(result.reason).toBe('duplicate_id');
+    expect(result).toMatchObject({ ok: false, reason: 'duplicate_id' });
   });
 
   test('rejection carries a user-facing message', () => {
     const result = validateDag([node('A', 'B'), node('B', 'A')]);
-    if (!result.ok) {
-      expect(result.message).toMatch(/cycle/i);
-      expect(result.message.length).toBeGreaterThan(0);
-    }
+    expect(result).toMatchObject({ ok: false, message: expect.stringMatching(/cycle/i) });
   });
 });
 
