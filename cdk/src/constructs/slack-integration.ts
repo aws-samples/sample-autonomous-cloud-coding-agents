@@ -18,7 +18,7 @@
  */
 
 import * as path from 'path';
-import { ArnFormat, Aspects, Duration, RemovalPolicy, Stack } from 'aws-cdk-lib';
+import { Aspects, Duration, RemovalPolicy } from 'aws-cdk-lib';
 import * as apigw from 'aws-cdk-lib/aws-apigateway';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
@@ -28,7 +28,7 @@ import * as lambda from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import { NagSuppressions } from 'cdk-nag';
 import { Construct } from 'constructs';
-import { integrationTable } from './integration-parts';
+import { integrationTable, secretArnPattern } from './integration-parts';
 import { ComponentUaAspect } from './solution-ua-aspect';
 import { grantTaskCreation, taskCreationEnvironment } from './task-creation';
 
@@ -181,12 +181,7 @@ export class SlackIntegration extends Construct {
     };
 
     // Secrets Manager ARN prefix for Slack secrets (bgagent/slack/*)
-    const slackSecretArnPrefix = Stack.of(this).formatArn({
-      service: 'secretsmanager',
-      resource: 'secret',
-      resourceName: 'bgagent/slack/*',
-      arnFormat: ArnFormat.COLON_RESOURCE_NAME,
-    });
+    const slackSecretArnPrefix = secretArnPattern(this, 'bgagent/slack/*');
 
     // IAM policy for reading Slack secrets from Secrets Manager
     const readSlackSecretsPolicy = new iam.PolicyStatement({

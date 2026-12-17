@@ -20,7 +20,7 @@
 import { createHash } from 'node:crypto';
 import * as path from 'path';
 import * as bedrock from '@aws-cdk/aws-bedrock-alpha';
-import { ArnFormat, AspectPriority, Aspects, Stack, StackProps, NestedStack, RemovalPolicy, CfnOutput, CfnResource, Duration, Fn, Lazy } from 'aws-cdk-lib';
+import { AspectPriority, Aspects, Stack, StackProps, NestedStack, RemovalPolicy, CfnOutput, CfnResource, Duration, Fn, Lazy } from 'aws-cdk-lib';
 import { CfnGuardrail, CfnGuardrailVersion } from 'aws-cdk-lib/aws-bedrock';
 import * as agentcore from 'aws-cdk-lib/aws-bedrockagentcore';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
@@ -2033,14 +2033,7 @@ export class AgentStack extends Stack {
       // ``bgagent/slack/*`` prefix so the FanOutConsumer can read
       // workspace tokens. Same scope SlackIntegration uses for its
       // own writers. Omitted with Slack so no bot-token grant remains.
-      ...(features.slack && {
-        slackSecretArnPattern: Stack.of(this).formatArn({
-          service: 'secretsmanager',
-          resource: 'secret',
-          resourceName: 'bgagent/slack/*',
-          arnFormat: ArnFormat.COLON_RESOURCE_NAME,
-        }),
-      }),
+      ...(features.slack && { slackSecretArnPattern: secretArnPattern(this, 'bgagent/slack/*') }),
       // The Linear and Jira dispatchers post the final-status comment of a terminal task.
       trackers,
       linearAgentSessionsEnabled,
