@@ -311,6 +311,23 @@ describe('buildRepoShowLines', () => {
     expect(new Set(keys).size).toBe(keys.length);
   });
 
+  // Shown red: the stored value was copied as the document client returned it (seeded locally on 84cef3a6, 2026-12-16)
+  test('shows the entries of a setting stored as a string set as those of a list', () => {
+    const rule = 'forbid(principal, action, resource);';
+    const ref = 'registry://mcp_server/acme/a@^1.0.0';
+    // The document client reads a string set as a Set.
+    const display = formatRepoConfigForDisplay(
+      { repo: 'acme/foo', status: 'active', cedar_policies: new Set([rule]) as never, mcp_servers: new Set([ref]) as never },
+      PLATFORM,
+    );
+    const lines = buildRepoShowLines(display);
+
+    // `repo show --output json` prints the display.
+    expect(JSON.parse(JSON.stringify(display)).blueprint_overrides).toEqual({ cedar_policies: [rule], mcp_servers: [ref] });
+    expect(lines.find((l) => l.key === 'cedar_policies')?.text).toBe('1 policy/policies (per-blueprint override)');
+    expect(lines.find((l) => l.key === 'mcp_servers')?.text).toBe(`${ref} (per-blueprint override)`);
+  });
+
   test.each([
     ['an onboard that set and unset settings', { set: ['max_turns', 'cedar_policies'], unset: ['model_id'] }, '(repo onboard: set max_turns, cedar_policies; unset model_id)'],
     ['an onboard that only unset a setting', { set: [], unset: ['model_id'] }, '(repo onboard: unset model_id)'],
@@ -333,6 +350,15 @@ describe('buildRepoShowLines', () => {
 
     expect(buildRepoShowLines(display).map((l) => l.key)).not.toContain('last_cli_change');
     expect(JSON.parse(JSON.stringify(display))).not.toHaveProperty('last_cli_change');
+  });
+
+  // Shown red: formatCliChange read set and unset without a check (seeded locally on 84cef3a6, 2026-12-16)
+  test('shows a last change made with the CLI whose map has another shape as the row holds it', () => {
+    // A hand edit, or a later CLI: the row is read without a check of this map.
+    const stored = { by: CALLER, at: '2026-11-28T10:00:00.000Z' };
+    const display = formatRepoConfigForDisplay({ repo: 'acme/foo', status: 'active', last_cli_change: stored as never }, PLATFORM);
+
+    expect(buildRepoShowLines(display).find((l) => l.key === 'last_cli_change')?.text).toBe(JSON.stringify(stored));
   });
 
   test('warns when platform stack output is missing', () => {

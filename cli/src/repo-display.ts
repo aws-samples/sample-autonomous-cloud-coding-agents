@@ -147,7 +147,9 @@ export function formatRepoConfigForDisplay(
 
   const blueprintOverrides: Record<string, unknown> = {};
   for (const key of [...Object.keys(REPO_SETTINGS), 'egress_allowlist'] as (keyof RepoConfigRow)[]) {
-    const value = config[key];
+    // The document client reads a string set as a Set, which JSON prints as {}: its entries are shown as those of a list.
+    const stored: unknown = config[key];
+    const value = stored instanceof Set ? [...stored] : stored;
     if (value !== undefined && value !== null && !(Array.isArray(value) && value.length === 0)) {
       // `repo show` (text and JSON) must never echo a raw secret ARN — redact
       // here so the JSON branch, which serializes blueprint_overrides wholesale,
@@ -199,6 +201,8 @@ function formatSourcedValue(value: string, source: FieldSource): string {
 
 /** When, by whom and with which command the CLI last changed the row, and the settings that command set and unset. */
 function formatCliChange(change: RepoCliChange): string {
+  // A map of another shape (a hand edit, a later CLI) is printed as the row holds it.
+  if (!Array.isArray(change.set) || !Array.isArray(change.unset)) return JSON.stringify(change);
   const settings = [
     ...(change.set.length > 0 ? [`set ${change.set.join(', ')}`] : []),
     ...(change.unset.length > 0 ? [`unset ${change.unset.join(', ')}`] : []),
