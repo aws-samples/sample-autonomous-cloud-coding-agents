@@ -135,7 +135,8 @@ describe('cachedSecrets', () => {
   });
 
   // Refused at the read as well as at the comparison (hmacSha256Equals): an unusable value is never cached.
-  // Shown red: the usable-secret check of cachedSecrets removed (seeded locally on 5d81b278, 2026-12-16)
+  // Shown red: the usable-secret check of cachedSecrets removed, for the three rows of a value that was read (seeded locally on 5d81b278, 2026-12-16)
+  // Shown red: the ResourceNotFoundException test of its catch removed, for the row of a secret that does not exist (seeded locally on edecf274, 2026-12-17)
   test.each<[string, () => Promise<unknown>]>([
     ['has no SecretString', () => Promise.resolve({})],
     ['has an empty value', () => Promise.resolve({ SecretString: '' })],
