@@ -1,6 +1,6 @@
 # Agent Runtime
 
-The agent runtime container for ABCA. Each agent instance clones a GitHub repo, works on a task using Claude, and delivers a result — a new pull request (`new_task`), updates to an existing PR (`pr_iteration`), or structured review comments on a PR (`pr_review`). Runs as a Docker container with two modes:
+The agent runtime container for ABCA. Each agent instance clones a GitHub repo, works on a task using Claude, and delivers a result — a new pull request (`new_task`), updates to an existing PR (`pr_iteration`), a review on a PR (`pr_review`), or an update to a stacked PR (`restack`). Runs as a Docker container with two modes:
 
 - **Local mode** — batch execution via `run.sh` with AgentCore-matching constraints (2 vCPU, 8 GB RAM)
 - **AgentCore mode** — FastAPI server on port 8080 with `/invocations` and `/ping` endpoints, deployable to AWS Bedrock AgentCore Runtime
@@ -360,7 +360,7 @@ bgagent submit --repo owner/repo --issue 42
 # Iterate on a PR (address review feedback)
 bgagent submit --repo owner/repo --pr 42
 
-# Review a PR (read-only — posts structured review comments)
+# Review a PR (read-only — posts a single COMMENT review)
 bgagent submit --repo owner/repo --review-pr 55
 
 # Submit and wait for completion
@@ -391,17 +391,17 @@ The `run.sh` script prints these commands when it starts.
 
 ## What It Does
 
-The agent pipeline (shared by both modes). Behavior varies by task type (`new_task`, `pr_iteration`, `pr_review`):
+Both modes use the same pipeline. The coding workflows are `new_task`, `pr_iteration`, `pr_review` and `restack`.
 
 1. **Config validation** — checks required parameters
 2. **Context hydration** — fetches the GitHub issue (title, body, comments) if an issue number is provided; for `pr_iteration` and `pr_review`, fetches PR context (diff, description, review comments)
 3. **Prompt assembly** — combines the system prompt (behavioral contract, selected by task type from `prompts/`) with the issue/PR context and task description
 4. **Deterministic pre-hooks** — clones repo, creates or checks out branch, configures git auth, runs `mise trust`, `mise install`, `mise run build`, and `mise run lint`
-5. **Agent execution** — invokes the Claude Agent SDK via the `ClaudeSDKClient` class (connect/query/receive_response pattern) in unattended mode. The agent:
-   - Understands the codebase
-   - **`new_task`**: Makes changes, runs tests and linters, commits and pushes after each unit of work, creates a pull request
-   - **`pr_iteration`**: Reads review feedback, addresses it with focused changes, commits and pushes, posts a summary comment on the PR
-   - **`pr_review`**: Analyzes changes read-only (no `Write` or `Edit` tools available), composes structured review findings, posts a batch review via the GitHub Reviews API
+5. **Agent execution** — invokes the Claude Agent SDK via the `ClaudeSDKClient` class (connect/query/receive_response pattern) in unattended mode. The prompt describes the intended outcome for each coding workflow.
+   - **`new_task`** delivers changes in a pull request against the supplied base or asks for clarification.
+   - **`pr_iteration`** answers questions without a commit or updates the existing branch and replies to review threads.
+   - **`pr_review`** posts findings in one `COMMENT` review and adds a summary without changing the code.
+   - **`restack`** incorporates updated predecessor changes into the existing PR branch.
 6. **Deterministic post-hooks** — verifies `mise run build` and `mise run lint`, ensures a PR exists (creates one if the agent did not). For `pr_review`, build status is informational only and the commit/push steps are skipped.
 7. **Status resolution** — `_resolve_overall_task_status()` maps the agent outcome (success/end_turn/error/unknown) and build gate into a final task status. `agent_status=unknown` (SDK stream ended without a ResultMessage) always fails — success is never inferred from PR or build alone. If a post-hook raises after the agent ran, `_chain_prior_agent_error()` preserves the agent-layer error so it is not masked by the later exception.
 8. **Metrics** — returns duration, disk usage, turn count, cost, and PR URL
@@ -493,9 +493,10 @@ agent/
 │   └── prompts/         System prompt templates, keyed by resolved workflow id (#248)
 │       ├── __init__.py  Prompt registry — get_system_prompt(workflow_id) maps each workflow id to its template; warns + falls back for an unregistered id
 │       ├── base.py      Shared base template for coding workflows (environment, rules, git/branch/PR placeholders)
-│       ├── new_task.py  Workflow fragment for coding/new-task-v1 (create branch, implement, open PR)
-│       ├── pr_iteration.py  Workflow fragment for coding/pr-iteration-v1 (read feedback, address, push)
-│       ├── pr_review.py     Workflow fragment for coding/pr-review-v1 (read-only analysis, structured review comments)
+│       ├── new_task.py  Workflow fragment for coding/new-task-v1 (deliver changes against the supplied base)
+│       ├── pr_iteration.py  Workflow fragment for coding/pr-iteration-v1 (answer questions or update the existing PR)
+│       ├── pr_review.py     Workflow fragment for coding/pr-review-v1 (read-only analysis, one COMMENT review)
+│       ├── restack.py       Workflow fragment for coding/restack-v1 (reconcile a changed predecessor)
 │       ├── default_agent.py Repo-less prompt for default/agent-v1 (no git/branch/PR; deliverable is the final message)
 │       └── web_research.py  Repo-less research prompt for knowledge/web-research-v1 (WebFetch sourcing, structured cited answer)
 ├── scripts/diagnostics/ Optional ops diagnostics (not bundled in the production image)

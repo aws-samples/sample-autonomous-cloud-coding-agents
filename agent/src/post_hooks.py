@@ -609,8 +609,7 @@ def _gh_pr_field(repo_dir: str, branch: str, repo_url: str, field: str) -> str |
 def _reconcile_pr_base(repo_dir: str, branch: str, config: TaskConfig, expected_base: str) -> None:
     """Deterministically retarget an existing PR onto ``expected_base``.
 
-    The PR is created by the AGENT (its own ``gh pr create`` in the prompt
-    workflow), so the ``--base`` it chose is a model judgment call, not the
+    The PR is created by the AGENT so the base it chooses is a model judgment call, not the
     orchestrator's. Observed on a stacked-chain stress test: a stacked child
     that branched off its predecessor's branch STILL opened its PR against
     ``main`` — the agent reasoned "this was based off the predecessor branch,

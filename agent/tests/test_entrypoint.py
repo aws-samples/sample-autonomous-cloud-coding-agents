@@ -465,6 +465,7 @@ class TestBuildConfigWorkflow:
 
 class TestBuildSystemPromptWorkflow:
     def test_selects_new_task_prompt(self):
+        # Given a new task stacked on a predecessor branch
         config = TaskConfig(
             repo_url="owner/repo",
             task_id="test-123",
@@ -476,13 +477,21 @@ class TestBuildSystemPromptWorkflow:
         setup = RepoSetup(
             repo_dir="/workspace/test-123",
             branch="bgagent/test-123/fix",
-            default_branch="main",
+            default_branch="feature/base",
             notes=["All OK"],
         )
+
+        # When the prompt is built for this checkout
         prompt = _build_system_prompt(config, setup, None, "")
-        assert "Create a Pull Request" in prompt
+
+        # Then the prompt names the source and base branches for the pull request
+        assert (
+            "Deliver the requested changes as a pull request from `bgagent/test-123/fix` "
+            "to `feature/base`."
+        ) in prompt
 
     def test_selects_pr_iteration_prompt(self):
+        # Given a request to update PR 42
         config = TaskConfig(
             repo_url="owner/repo",
             task_id="test-123",
@@ -498,12 +507,21 @@ class TestBuildSystemPromptWorkflow:
             default_branch="main",
             notes=["All OK"],
         )
+
+        # When the prompt is built for this checkout
         prompt = _build_system_prompt(config, setup, None, "")
-        assert "Post a summary comment on the PR" in prompt
-        assert "Reply to each review comment thread" in prompt
-        assert "42" in prompt
+
+        # Then the prompt distinguishes answering a question from updating the existing PR
+        assert "Respond to the feedback on PR #42." in prompt
+        assert (
+            "For a question, post the answer as a PR comment and give the same answer in "
+            "your final message, without changing code or making a commit."
+        ) in prompt
+        assert "Push updates to the existing branch `feature/fix`." in prompt
+        assert "Reply directly to each review thread using its top-level comment ID." in prompt
 
     def test_selects_pr_review_prompt(self):
+        # Given a request to review PR 55
         config = TaskConfig(
             repo_url="owner/repo",
             task_id="test-123",
@@ -519,10 +537,19 @@ class TestBuildSystemPromptWorkflow:
             default_branch="main",
             notes=["All OK"],
         )
+
+        # When the prompt is built for this checkout
         prompt = _build_system_prompt(config, setup, None, "")
-        assert "READ-ONLY" in prompt
-        assert "must NOT modify" in prompt
-        assert "55" in prompt
+
+        # Then the prompt requests a read-only review of the specified PR
+        assert (
+            "Review PR #55 on `owner/repo` for correctness, security, performance, "
+            "test coverage and repository conventions."
+        ) in prompt
+        assert "Do not modify files or push changes." in prompt
+        assert "Write and Edit are not available." in prompt
+        assert "Submit all findings in one `COMMENT` review." in prompt
+        assert "Do not approve or request changes." in prompt
 
 
 # ---------------------------------------------------------------------------
