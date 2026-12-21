@@ -6,6 +6,7 @@ import uuid
 from datetime import UTC
 
 from models import AttachmentConfig, TaskConfig
+from repo_key import unimplemented_repo_key_reason
 from shared_constants import SHARED_CONSTANTS
 from shell import log
 
@@ -618,6 +619,9 @@ def build_config(
     if workflow_requires_repo:
         if not resolved_repo_url:
             errors.append("repo_url is required (e.g., 'owner/repo')")
+        elif reason := unimplemented_repo_key_reason(resolved_repo_url):
+            # ADR-030 §9: fail before clone or any other repository side effect.
+            errors.append(reason)
         if not resolved_github_token:
             errors.append("github_token is required")
     if not resolved_aws_region:

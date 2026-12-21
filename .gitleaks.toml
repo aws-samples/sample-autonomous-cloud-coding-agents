@@ -27,6 +27,20 @@ paths = [
 stopwords = ["test-signing-secret-abc123", "8f742231b10e8888abcd99yyyzzz85a5"]
 
 [[allowlists]]
+# ADR-030 repo-key corpus: memory_actor_id values are truncated SHA-256 hex
+# digests of fixture keys. One digest happens to contain a 12-digit run that
+# the aws-account-id rule matches; it is not an account ID. Pinned by
+# stopword (that digit run) so any other 12-digit run in this file still fails.
+condition = "AND"
+targetRules = ["aws-account-id"]
+paths = [
+    "^contracts/repo-keys\\.json$",
+]
+# The rule reports only the 12 digits, so the stopword is that run, taken
+# from memory_actor_id "github_eff59980a9b4f80e079533728210d94c".
+stopwords = ["079533728210"]
+
+[[allowlists]]
 # Test idempotency-key fixture in orchestration tests (not a real credential).
 # Suppressed by stopword rather than a .gitleaksignore commit-SHA fingerprint:
 # the finding lives in history and SHA fingerprints break whenever history is
