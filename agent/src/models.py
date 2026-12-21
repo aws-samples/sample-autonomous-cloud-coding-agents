@@ -385,6 +385,8 @@ class TaskResult(BaseModel):
     status: str
     agent_status: str = "unknown"
     pr_url: str | None = None
+    # The PR's number as the provider reports it; stored next to pr_url (ADR-030 §6).
+    pr_number: int | None = None
     # Tri-state: True/False once the post-run gate runs; None when it did not
     # (repo-less workflow has no build/lint; a crash before post-hooks). The
     # None case is persisted as "absent" by write_terminal's `is not None` guard,

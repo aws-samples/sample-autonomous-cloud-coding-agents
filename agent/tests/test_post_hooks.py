@@ -1167,3 +1167,29 @@ class TestVerifyCommandThatCannotStart:
         assert outcome.passed is False
         assert outcome.infra_failed is True
         assert outcome.inert is False
+
+
+class TestPrNumberOf:
+    """ADR-030 §6: the PR number comes from the provider, not from the URL."""
+
+    def test_pr_iteration_task_uses_its_own_number_without_a_call(self, monkeypatch):
+        sub = _SubprocessRunRecorder()
+        monkeypatch.setattr(post_hooks.subprocess, "run", sub)
+        assert post_hooks.pr_number_of(_config(pr_number="42"), _setup()) == 42
+        assert sub.calls == []
+
+    def test_new_pr_number_is_read_from_gh(self, monkeypatch):
+        sub = _SubprocessRunRecorder(responder=lambda cmd: _cp(stdout="17\n"))
+        monkeypatch.setattr(post_hooks.subprocess, "run", sub)
+        assert post_hooks.pr_number_of(_config(), _setup()) == 17
+        assert "number" in sub.calls[0]
+
+    def test_unreadable_number_is_none(self, monkeypatch):
+        sub = _SubprocessRunRecorder(responder=lambda cmd: _cp(returncode=1, stderr="boom"))
+        monkeypatch.setattr(post_hooks.subprocess, "run", sub)
+        assert post_hooks.pr_number_of(_config(), _setup()) is None
+
+    def test_non_numeric_output_is_none(self, monkeypatch):
+        sub = _SubprocessRunRecorder(responder=lambda cmd: _cp(stdout="null\n"))
+        monkeypatch.setattr(post_hooks.subprocess, "run", sub)
+        assert post_hooks.pr_number_of(_config(), _setup()) is None

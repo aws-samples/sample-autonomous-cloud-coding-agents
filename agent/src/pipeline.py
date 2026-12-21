@@ -40,6 +40,7 @@ from post_hooks import (
     _extract_agent_notes,
     ensure_committed,
     ensure_pr,
+    pr_number_of,
     reconcile_agent_branch,
     verify_build,
     verify_lint,
@@ -1899,6 +1900,8 @@ def run_task(  # noqa: C901 -- 45, down from 53 when the ceiling of 15 was set; 
                 status=overall_status,
                 **_agent_result_fields(agent_result, config.max_turns),
                 pr_url=pr_url,
+                # A repo-less workflow never has a pr_url, so setup is real here.
+                pr_number=pr_number_of(config, setup) if pr_url else None,
                 # None, not True, for a build whose command could not run: the
                 # gate did not run, and write_terminal then stores no verdict.
                 build_passed=None if build_inert else build_passed,

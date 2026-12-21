@@ -57,6 +57,20 @@ describe('prNumberFromTask', () => {
   ])('returns null for %s', (_what, task) => {
     expect(prNumberFromTask(task)).toBeNull();
   });
+
+  // ADR-030 §6: /pull/<n> is GitHub's URL shape, so only GitHub rows fall back to it.
+  test.each([
+    ['a bare GitHub key', { repo: 'acme/web', pr_url: 'https://github.com/acme/web/pull/5' }, 5],
+    ['a GitHub Enterprise Server key', { repo: 'github:ghe.example.com/acme/web', pr_url: 'https://ghe.example.com/acme/web/pull/6' }, 6],
+    ['a non-GitHub key with a stored pr_number', { repo: 'gitlab:gitlab.com/g/p', pr_number: 3, pr_url: 'https://gitlab.com/g/p/-/merge_requests/3' }, 3],
+  ])('returns the number for %s', (_what, task, expected) => {
+    expect(prNumberFromTask(task)).toBe(expected);
+  });
+
+  test('never reads a number out of a non-GitHub URL', () => {
+    expect(prNumberFromTask({ repo: 'gitlab:gitlab.com/g/p', pr_url: 'https://gitlab.com/g/p/pull/4' })).toBeNull();
+    expect(prNumberFromTask({ repo: 'gitlab:gitlab.com/g/p', pr_url: 'https://gitlab.com/g/p/-/merge_requests/4' })).toBeNull();
+  });
 });
 
 describe('readTaskPrNumber', () => {
