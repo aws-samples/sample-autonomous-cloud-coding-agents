@@ -275,3 +275,26 @@ describe('buildRepoShowLines', () => {
     expect(runtime?.text).toBe('(platform default — RuntimeArn stack output not found)');
   });
 });
+
+describe('git provider (ADR-030 §1)', () => {
+  test('a bare owner/repo key shows github, derived from the key', () => {
+    const display = formatRepoConfigForDisplay({ repo: 'acme/web', status: 'active' }, PLATFORM);
+    expect(display.git_provider).toBe('github');
+    expect(buildRepoShowLines(display)[0]).toEqual({ key: 'git_provider', text: 'github (from the repo key)' });
+  });
+
+  test('a prefixed key shows the provider it names', () => {
+    const display = formatRepoConfigForDisplay({ repo: 'gitlab:gitlab.com/group/project', status: 'active' }, PLATFORM);
+    expect(display.git_provider).toBe('gitlab');
+  });
+
+  test('a key that names no provider shows unknown rather than a guess', () => {
+    const display = formatRepoConfigForDisplay({ repo: 'not-a-key', status: 'active' }, PLATFORM);
+    expect(display.git_provider).toBe('unknown');
+  });
+
+  test('the JSON output carries the field', () => {
+    const display = formatRepoConfigForDisplay({ repo: 'acme/web', status: 'active' }, PLATFORM);
+    expect(JSON.parse(JSON.stringify(display)).git_provider).toBe('github');
+  });
+});
