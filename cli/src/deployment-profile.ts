@@ -190,14 +190,18 @@ export function writeDeploymentProfile(
   return file;
 }
 
+export function isRepoRoot(dir: string): boolean {
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- literal segments under a directory the operator chose
+  return fs.existsSync(path.join(dir, 'cdk', 'cdk.json')) && fs.existsSync(path.join(dir, 'mise.toml'));
+}
+
 /** The ABCA checkout `bgagent setup` deploys from: the nearest ancestor with `cdk/cdk.json`. */
 export function findRepoRoot(start: string): string {
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- start is the operator's cwd or --repo-root; this walk only probes for marker files
   const origin = path.resolve(start);
   let dir = origin;
   for (;;) {
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- literal segments under a directory the operator chose
-    if (fs.existsSync(path.join(dir, 'cdk', 'cdk.json')) && fs.existsSync(path.join(dir, 'mise.toml'))) return dir;
+    if (isRepoRoot(dir)) return dir;
     const parent = path.dirname(dir);
     if (parent === dir) {
       throw new CliError(
