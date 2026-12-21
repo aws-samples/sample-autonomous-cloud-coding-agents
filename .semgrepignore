@@ -1,0 +1,38 @@
+# What the Semgrep scans leave out. The security:sast tasks of mise.toml read
+# this file, for the registry packs and for the masking rules of .semgrep/.
+#
+# This file replaces Semgrep's built-in patterns; it is not added to them. So it
+# repeats them, as of semgrep 1.185.0. Of the tracked files only test code
+# matches, under test/ and tests/. cdk/test/scripts/semgrep-ignore.test.ts fails
+# when another tracked file matches, and when none does.
+#
+# Test code stays out, as under Semgrep's default: it has not been triaged
+# against these rules. To scan it, remove the two patterns, handle what the
+# rules then report and change that test. agent/tests_emulator matches neither
+# pattern and is scanned.
+
+.git
+.svn
+.hg
+_darcs
+CVS
+
+build/
+vendor/
+dist/
+*.min.js
+.env/
+.tox/
+
+node_modules/
+.npm/
+.yarn/
+.venv/
+_opam/
+_build/
+_cargo/
+
+test/
+tests/
+testsuite/
+*_test.go

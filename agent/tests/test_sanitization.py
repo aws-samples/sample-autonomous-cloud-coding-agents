@@ -4,8 +4,12 @@ patterns removes, the limit on those passes and their running time.
 The tests of each pattern are in test_prompts.py (TestSanitizeMemoryContent).
 cdk/test/handlers/shared/sanitization.test.ts holds the same cases for the
 TypeScript implementation. It has one size more in the time tests and not the
-case of TestLetterOnlyPythonFolds.
+case of TestLetterOnlyPythonFolds. Both files run the vectors of
+contracts/sanitization-vectors.json.
 """
+
+import json
+from pathlib import Path
 
 import pytest
 
@@ -267,3 +271,18 @@ class TestLetterOnlyPythonFolds:
         long_s_script = "\N{LATIN SMALL LETTER LONG S}cript"
         text = f"<script>a<{long_s_script}>b</{long_s_script}>c"
         assert sanitize_external_content(text) == "ac"
+
+
+# Shared with cdk/test/handlers/shared/sanitization.test.ts: the TypeScript sanitizer
+# has to give the same text.
+_VECTORS = json.loads(
+    (Path(__file__).resolve().parents[2] / "contracts" / "sanitization-vectors.json").read_text(
+        encoding="utf-8"
+    )
+)["vectors"]
+
+
+class TestSharedVectors:
+    @pytest.mark.parametrize("vector", _VECTORS, ids=lambda vector: vector["note"])
+    def test_gives_the_text_of_the_shared_vectors(self, vector):
+        assert sanitize_external_content(vector["input"]) == vector["expected"]

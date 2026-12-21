@@ -73,7 +73,7 @@ function estimateTokens(text: string): number {
 }
 
 /** Compute SHA-256 hash of text content (UTF-8 encoded; must match agent/src/memory.py). */
-function hashContent(text: string): string {
+export function hashContent(text: string): string {
   return createHash('sha256').update(text).digest('hex');
 }
 

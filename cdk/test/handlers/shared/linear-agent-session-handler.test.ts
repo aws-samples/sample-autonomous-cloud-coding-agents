@@ -306,7 +306,7 @@ describe('handleAgentSessionEvent — created', () => {
     expect(createTaskCoreMock).toHaveBeenCalledTimes(1);
   });
 
-  describe('session context (promptContext) is screened on its own', () => {
+  describe('session context (promptContext) is screened on its own (ADR-026-R03, ADR-026-R04)', () => {
     test('clean context joins the description and counts no screening failure', async () => {
       const metrics = await screeningFailedMetricsOf(() => handleAgentSessionEvent(created()));
       expect(screenWithGuardrailMock).toHaveBeenCalledWith(expect.stringContaining('<issue identifier="ENG-7">'), expect.any(String));
