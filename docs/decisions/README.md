@@ -33,6 +33,7 @@ One row per record, in number order. A new record adds its row: the docs script 
 | [ADR-023](./ADR-023-cloudformation-stack-boundaries.md) | Optional network stack and deployment budgets | accepted | [`cdk/test/stacks/network.test.ts`](../../cdk/test/stacks/network.test.ts), [`cdk/test/synthesis/deployment.test.ts`](../../cdk/test/synthesis/deployment.test.ts) |
 | [ADR-024](./ADR-024-deployment-profiles.md) | Deployment profiles and regional capability validation | accepted | [`cdk/test/synthesis/deployment.test.ts`](../../cdk/test/synthesis/deployment.test.ts), [`cli/test/deployment-profile-vectors.test.ts`](../../cli/test/deployment-profile-vectors.test.ts) |
 | [ADR-026](./ADR-026-content-screening-failure-posture.md) | Content-screening failure posture for webhook enrichment | accepted | [`cdk/test/handlers/jira-webhook-processor.test.ts`](../../cdk/test/handlers/jira-webhook-processor.test.ts), [`cdk/test/handlers/linear-webhook-processor.test.ts`](../../cdk/test/handlers/linear-webhook-processor.test.ts) |
+| [ADR-030](./ADR-030-git-provider-abstraction.md) | Git provider abstraction (GitLab first, GitHub as reference) | proposed | review only |
 
 ## When to write an ADR
 
