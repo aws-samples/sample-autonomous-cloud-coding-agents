@@ -90,6 +90,7 @@ import {
   transitionTask,
 } from '../../src/handlers/shared/orchestrator';
 import { RegistryResolutionError } from '../../src/handlers/shared/registry/types';
+import * as workflows from '../../src/handlers/shared/workflows';
 
 const baseTask = {
   task_id: 'TASK001',
@@ -896,6 +897,30 @@ describe('pollTaskStatus', () => {
 });
 
 describe('loadBlueprintConfig', () => {
+  // ADR-030 §9: inadmissible keys fail before the RepoTable lookup.
+  test.each([
+    ['gitlab:gitlab.com/group/project', "provider prefix 'gitlab'"],
+    ['github:ghe.example.com/acme/app', "provider prefix 'github'"],
+    ['azure:dev.azure.com/org/project/repo', "unknown provider 'azure'"],
+    ['github:GitHub.com/acme/app', 'not canonical'],
+  ])('rejects repo key %s before loading repo config', async (repo, message) => {
+    mockLoadRepoConfig.mockClear();
+    await expect(loadBlueprintConfig({ ...baseTask, repo } as any)).rejects.toThrow(message);
+    expect(mockLoadRepoConfig).not.toHaveBeenCalled();
+  });
+
+  test('rejects a workflow pinned to a different provider than the repo key', async () => {
+    const spy = jest.spyOn(workflows, 'workflowProviderMismatch')
+      .mockReturnValueOnce("workflow 'coding/new-task-v1' requires provider 'gitlab', but repo 'org/repo' is on 'github'");
+    mockLoadRepoConfig.mockClear();
+    await expect(loadBlueprintConfig({
+      ...baseTask, resolved_workflow: { id: 'coding/new-task-v1', version: '1.0.0' },
+    } as any)).rejects.toThrow("requires provider 'gitlab'");
+    expect(spy).toHaveBeenCalledWith('coding/new-task-v1', baseTask.repo);
+    expect(mockLoadRepoConfig).not.toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
   test('returns platform defaults when no repo config exists', async () => {
     mockLoadRepoConfig.mockResolvedValueOnce(null);
     const config = await loadBlueprintConfig(baseTask as any);

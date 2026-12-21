@@ -30,9 +30,8 @@ agent_config:
   allowed_tools: [Bash, Read, Write, Edit, Glob, Grep, WebFetch]
   cedar_policy_modules: [builtin/hard_deny, builtin/soft_deny]
 repo_config:
-  # github is the only implemented provider today; named explicitly so adding a
-  # second provider stays non-breaking (WORKFLOWS.md §"VCS provider abstraction").
-  provider: github
+  # No provider: the repo key decides it (ADR-030 §1), so the same file serves
+  # every implemented provider. Setting one would constrain the repo to it.
   # Load the repo's CLAUDE.md / .claude/rules / .mcp.json and layer agent_config
   # underneath it (repo-specific guidance wins).
   discover: true

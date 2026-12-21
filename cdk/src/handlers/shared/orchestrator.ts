@@ -35,10 +35,12 @@ import { makeRegistryClient } from './registry/factory';
 import { parseRef } from './registry/ref';
 import { RegistryResolutionError, type ResolvedAsset } from './registry/types';
 import { loadRepoConfig, type BlueprintConfig, type ComputeType } from './repo-config';
+import { inadmissibleRepoKeyReason } from './repo-key';
 import { resolveUrlAttachments } from './resolve-url-attachments';
 import { APPROVAL_GATE_CAP_MAX, APPROVAL_GATE_CAP_MIN, type AgentAttachmentPayload, type AttachmentRecord, type TaskRecord } from './types';
 import { makeClient, makeDocClient } from './ua';
 import { computeTtlEpoch, DEFAULT_MAX_TURNS } from './validation';
+import { workflowProviderMismatch } from './workflows';
 
 const ddb = makeDocClient();
 
@@ -382,6 +384,16 @@ export async function loadBlueprintConfig(task: TaskRecord): Promise<BlueprintCo
   // Correlation envelope on this shared function's logs too, matching the
   // orchestrate handler's child logger. `repo` omitted for repo-less workflows.
   const { log } = envelopeFor(task);
+
+  // ADR-030 §9: a key that names no implemented, admitted provider fails here,
+  // before any RepoTable lookup, preflight, hydration or compute start.
+  if (task.repo) {
+    const inadmissible = inadmissibleRepoKeyReason(task.repo);
+    if (inadmissible) throw new Error(inadmissible);
+    // A workflow that sets repo_config.provider only runs on that provider's repos.
+    const mismatch = task.resolved_workflow && workflowProviderMismatch(task.resolved_workflow.id, task.repo);
+    if (mismatch) throw new Error(mismatch);
+  }
 
   // Repo-less workflows (those with no target repository) have no per-repo
   // Blueprint — use platform defaults directly rather than a RepoTable lookup

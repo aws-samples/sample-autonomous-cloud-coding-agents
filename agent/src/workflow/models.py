@@ -107,16 +107,17 @@ class AgentConfig(BaseModel):
 class RepoConfig(BaseModel):
     """How the workflow relates to a source-control repository.
 
-    ``provider`` is a VCS abstraction (``github`` is the only implemented
-    backend today); ``discover``/``ignore`` gate config discovered from the
+    ``provider`` is normally omitted: the repo key decides the provider
+    (ADR-030 §1). When set, it constrains the workflow to repos of that
+    provider. ``discover``/``ignore`` gate config discovered from the
     cloned repo (``CLAUDE.md``, ``.claude/``, ``.mcp.json``).
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    # No default here: "absent" is meaningful (cross-field rule 7 requires
-    # provider to be absent when requires_repo:false). The runner applies the
-    # github default only when a repo is actually in play.
+    # No default here: "absent" is meaningful. It means "the repo key's
+    # provider" (ADR-030 §1), and cross-field rule 7 requires it when
+    # requires_repo:false.
     provider: VcsProvider | None = None
     discover: bool = True
     ignore: list[RepoIgnore] = Field(default_factory=list)
