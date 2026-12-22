@@ -104,6 +104,10 @@ const OWNED_PYTHON_NAMES: ReadonlyMap<string, string> = new Map([
   // the construct configures, so neither half may be re-declared as a literal.
   ['LIFECYCLE_HANDLER_BUDGET_S', 'lifecycle_handler_budget_seconds'],
   ['LIFECYCLE_HOOK_TIMEOUT_S', 'lifecycle_hook_timeout_seconds'],
+  // ADR-030 §1: the provider vocabulary and the implemented subset are read by
+  // all three providerOfRepoKey copies; a local list would let them disagree.
+  ['GIT_PROVIDER_VOCABULARY', 'vocabulary'],
+  ['IMPLEMENTED_GIT_PROVIDERS', 'implemented'],
 ]);
 
 /**

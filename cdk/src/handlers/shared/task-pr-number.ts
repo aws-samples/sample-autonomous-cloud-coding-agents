@@ -19,14 +19,19 @@
 
 import { GetCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { type LookupResult, LOOKUP_ABSENT, lookupFailed, lookupFound } from './lookup-result';
+import { providerOfRepoKey } from './repo-key';
 
 /**
  * A task's PR number: the numeric ``pr_number`` (preferred), else the number in
  * ``pr_url`` (``.../pull/N``). Orchestration child tasks commonly persist only
  * ``pr_url``. Null when neither yields a positive integer: the task ran but
  * never opened a PR.
+ *
+ * The URL fallback is GitHub's URL shape, so it applies only to a GitHub repo
+ * key, or to a row with no repo (legacy). Every other provider's task stores
+ * ``pr_number`` when its PR or MR is created (ADR-030 §6).
  */
-export function prNumberFromTask(task: { pr_number?: unknown; pr_url?: unknown }): number | null {
+export function prNumberFromTask(task: { pr_number?: unknown; pr_url?: unknown; repo?: unknown }): number | null {
   if (
     typeof task.pr_number === 'number'
     && Number.isInteger(task.pr_number)
@@ -34,7 +39,7 @@ export function prNumberFromTask(task: { pr_number?: unknown; pr_url?: unknown }
   ) {
     return task.pr_number;
   }
-  if (typeof task.pr_url === 'string') {
+  if (typeof task.pr_url === 'string' && isGitHubOrUnknownRepo(task.repo)) {
     const match = task.pr_url.match(/\/pull\/(\d+)\b/);
     if (match) {
       const parsed = Number(match[1]);
@@ -60,6 +65,13 @@ export function prNumberFromTask(task: { pr_number?: unknown; pr_url?: unknown }
  * obligation** — a caller that neither logs the failure nor branches on
  * ``isLookupFailure`` re-creates the silent drop this extraction removed.
  */
+/** True for a GitHub repo key, or for a row that carries no repo key at all. */
+function isGitHubOrUnknownRepo(repo: unknown): boolean {
+  if (typeof repo !== 'string') return true;
+  const result = providerOfRepoKey(repo);
+  return !result.ok || result.provider === 'github';
+}
+
 export async function readTaskPrNumber(
   ddb: DynamoDBDocumentClient,
   tableName: string,

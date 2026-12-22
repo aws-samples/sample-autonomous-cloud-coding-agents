@@ -218,6 +218,21 @@ def write_running(task_id: str) -> None:
         log("WARN", f"[task_state] write_running failed (best-effort): {type(e).__name__}: {e}")
 
 
+def _add_pr_fields(result: dict, update_parts: list[str], expr_values: dict[str, object]) -> None:
+    """Add the PR's URL and number to a terminal update (ADR-030 §6).
+
+    The number travels next to the URL so readers never parse it out of a
+    provider-specific URL shape.
+    """
+    if result.get("pr_url"):
+        update_parts.append("pr_url = :pr")
+        expr_values[":pr"] = result["pr_url"]
+    pr_number = result.get("pr_number")
+    if isinstance(pr_number, int) and not isinstance(pr_number, bool) and pr_number > 0:
+        update_parts.append("pr_number = :prn")
+        expr_values[":prn"] = pr_number
+
+
 def write_terminal(task_id: str, status: str, result: dict | None = None) -> None:  # noqa: C901 -- 24 when the ceiling of 15 was set; must not grow
     """Transition a task to a terminal state (COMPLETED or FAILED).
 
@@ -255,9 +270,7 @@ def write_terminal(task_id: str, status: str, result: dict | None = None) -> Non
         ]
 
         if result:
-            if result.get("pr_url"):
-                update_parts.append("pr_url = :pr")
-                expr_values[":pr"] = result["pr_url"]
+            _add_pr_fields(result, update_parts, expr_values)
             if result.get("error"):
                 update_parts.append("error_message = :err")
                 expr_values[":err"] = str(result["error"])[:1000]

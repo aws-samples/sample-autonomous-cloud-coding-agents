@@ -400,6 +400,28 @@ class TestWriteTerminalTraceS3Uri:
         values = calls[0]["ExpressionAttributeValues"]
         assert ":ts3" not in values
 
+    @pytest.mark.parametrize(
+        ("pr_number", "written"),
+        [(7, True), (0, False), (None, False), (True, False), ("7", False)],
+    )
+    def test_pr_number_written_next_to_pr_url(self, monkeypatch, pr_number, written):
+        """ADR-030 §6: a positive int pr_number is stored; anything else is not."""
+        calls: list[dict] = []
+
+        class _FakeTable:
+            def update_item(self, **kwargs):
+                calls.append(kwargs)
+
+        monkeypatch.setattr(task_state, "_get_table", lambda: _FakeTable())
+        task_state.write_terminal(
+            "t-prn",
+            "COMPLETED",
+            {"pr_url": "https://github.com/o/r/pull/7", "pr_number": pr_number},
+        )
+        assert ("pr_number = :prn" in calls[0]["UpdateExpression"]) is written
+        if written:
+            assert calls[0]["ExpressionAttributeValues"][":prn"] == 7
+
     def test_trace_s3_uri_none_omitted(self, monkeypatch):
         calls: list[dict] = []
 

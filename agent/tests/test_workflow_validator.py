@@ -302,9 +302,20 @@ class TestIndividualRules:
         w["steps"].insert(3, {"kind": "verify_lint", "on_failure": "continue"})
         assert "rule-12" not in validate_workflow(w)
 
-    def test_rule14_non_github_provider(self):
+    def test_rule14_accepts_a_vocabulary_provider(self):
+        # ADR-030 §1: implemented-ness is checked at admission, not in the file.
         w = _base()
         w["repo_config"]["provider"] = "gitlab"
+        assert "rule-14" not in validate_workflow(w)
+
+    def test_rule14_accepts_an_omitted_provider(self):
+        w = _base()
+        del w["repo_config"]["provider"]
+        assert validate_workflow(w) == []
+
+    def test_rule14_rejects_a_provider_outside_the_vocabulary(self):
+        w = _base()
+        w["repo_config"]["provider"] = "azure_devops"
         assert "rule-14" in validate_workflow(w)
 
 

@@ -22,6 +22,14 @@ from pipeline import (
 from post_hooks import VerifyOutcome
 from registry.loader import RegistryAssetLoadError
 
+
+@pytest.fixture(autouse=True)
+def _no_gh_for_the_pr_number(monkeypatch):
+    """``pr_number_of`` asks ``gh`` for the PR number once a PR exists. These tests
+    fake ``ensure_pr`` but not GitHub, so keep that call off the real CLI."""
+    monkeypatch.setattr("pipeline.pr_number_of", lambda *_args, **_kwargs: None)
+
+
 # Minimal Linear channel metadata for the early-ACK ordering tests.
 _LINEAR_META = {"issue_id": "ABCA-1", "workspace_id": "ws-1"}
 

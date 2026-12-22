@@ -606,6 +606,20 @@ def _gh_pr_field(repo_dir: str, branch: str, repo_url: str, field: str) -> str |
     return value
 
 
+def pr_number_of(config: TaskConfig, setup: RepoSetup) -> int | None:
+    """The number of the branch's pull request, as the provider reports it (ADR-030 §6).
+
+    Stored on the task record next to ``pr_url`` so follow-up tasks never have to
+    recover it from the URL, whose shape differs per provider. A PR-iteration task
+    already names its PR, so that number is returned without a call. ``None`` when
+    the provider does not answer; the URL then stays the record, as before.
+    """
+    if config.pr_number.isdigit():
+        return int(config.pr_number)
+    raw = _gh_pr_field(setup.repo_dir, setup.branch, config.repo_url, "number")
+    return int(raw) if raw is not None and raw.isdigit() else None
+
+
 def _reconcile_pr_base(repo_dir: str, branch: str, config: TaskConfig, expected_base: str) -> None:
     """Deterministically retarget an existing PR onto ``expected_base``.
 

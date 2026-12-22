@@ -101,6 +101,7 @@ def _run_task(
         ) as run.verify_build,
         patch("pipeline.verify_lint", return_value=VerifyOutcome(passed=True)) as run.verify_lint,
         patch("pipeline.ensure_pr", return_value=_PR_URL) as run.ensure_pr,
+        patch("pipeline.pr_number_of", return_value=1) as run.pr_number_of,
         patch("pipeline._extract_agent_notes", return_value=agent_notes),
         patch(
             "pipeline.agent_memory.write_task_episode", return_value=True
@@ -523,3 +524,12 @@ class TestWhatATaskLeavesInTheEnvironment:
         _run_task(**tracker.fields)
 
         assert changed() == set()
+
+
+def test_the_pr_number_reaches_the_terminal_write():
+    """ADR-030 §6: the number the provider reports is stored next to the PR URL."""
+    run = _run_task()
+    run.pr_number_of.assert_called_once()
+    written = run.write_terminal.call_args.args[2]
+    assert written["pr_url"] == _PR_URL
+    assert written["pr_number"] == 1

@@ -95,5 +95,18 @@
       "actor": "app",
       "prompt": "consent"
     }
+  },
+  "git_providers": {
+    "_comment": "ADR-030 §1. vocabulary = ADR-014 VcsProvider ids a repo key may name; implemented = providers a task can run against (subset of vocabulary). CDK imports this file; the agent reads it through shared_constants.py; the CLI mirrors it in src/repo-key.ts (checked by cli/test/repo-key.test.ts).",
+    "vocabulary": [
+      "github",
+      "gitlab",
+      "bitbucket",
+      "codecommit",
+      "generic_git"
+    ],
+    "implemented": [
+      "github"
+    ]
   }
 }
