@@ -26,6 +26,7 @@ import {
 import type { GithubTokenSecretSource } from './github-token';
 import { geoPrefixOf } from './model-id';
 import { redactSecretArn } from './operator-context';
+import { providerOfRepoKey } from './repo-key';
 import { RepoConfigRow } from './repo-lookup';
 
 export type FieldSource = 'blueprint' | 'platform';
@@ -82,6 +83,11 @@ export type GithubTokenSource = Exclude<GithubTokenSecretSource, 'explicit'>;
 /** Enriched RepoConfig for operator display (repo show / JSON output). */
 export interface RepoConfigDisplay {
   readonly repo: string;
+  /**
+   * The git provider, derived from the repo key (ADR-030 §1): a bare `owner/repo`
+   * is `github`. Never stored on the row, so it cannot disagree with the key.
+   */
+  readonly git_provider: string;
   readonly status: RepoConfigRow['status'];
   readonly onboarded_at?: string;
   readonly updated_at?: string;
@@ -159,8 +165,10 @@ export function formatRepoConfigForDisplay(
   }
 
   const compute = resolveRepositoryCompute(platform.deployment, config.compute_type);
+  const providerResult = providerOfRepoKey(config.repo);
   return {
     repo: config.repo,
+    git_provider: providerResult.ok ? providerResult.provider : 'unknown',
     status: config.status,
     onboarded_at: config.onboarded_at,
     updated_at: config.updated_at,
@@ -199,6 +207,7 @@ function formatSourcedValue(value: string, source: FieldSource): string {
 /** Text lines for ``repo show`` — omits unset optional customization fields. */
 export function buildRepoShowLines(display: RepoConfigDisplay): RepoShowLine[] {
   const lines: RepoShowLine[] = [
+    { key: 'git_provider', text: `${display.git_provider} (from the repo key)` },
     { key: 'status', text: display.status },
     { key: 'onboarded_at', text: display.onboarded_at ?? '-' },
     { key: 'updated_at', text: display.updated_at ?? '-' },
