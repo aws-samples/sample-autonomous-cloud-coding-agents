@@ -3059,7 +3059,7 @@ class TestDeliveryGateReadsThePushedBranch:
     def _git(cwd, *args):
         subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
 
-    def _clone_with_unpushed_commit(self, tmp_path) -> RepoSetup:
+    def _clone_with_unpushed_commit(self, tmp_path, *, agent_commit: bool = True) -> RepoSetup:
         origin = tmp_path / "origin.git"
         repo = tmp_path / "repo"
         self._git(tmp_path, "init", "-q", "--bare", str(origin))
@@ -3073,8 +3073,9 @@ class TestDeliveryGateReadsThePushedBranch:
         self._git(repo, "push", "-q", "origin", "main")
         # The task branch, with the agent's commit on it. Not pushed.
         self._git(repo, "checkout", "-qb", self.BRANCH)
-        (repo / "f.txt").write_text("base\nagent change\n")
-        self._git(repo, "commit", "-qam", "agent work")
+        if agent_commit:
+            (repo / "f.txt").write_text("base\nagent change\n")
+            self._git(repo, "commit", "-qam", "agent work")
         return RepoSetup(repo_dir=str(repo), branch=self.BRANCH, default_branch="main")
 
     def test_commit_that_was_never_pushed_is_reported_as_lost(self, tmp_path):
@@ -3082,6 +3083,40 @@ class TestDeliveryGateReadsThePushedBranch:
 
         # ensure_pr returned None: the push failed, and so did `gh pr create`.
         run = _run_pipeline(_agent_succeeded(), pr_url=None, setup=setup)
+
+        assert run.result["status"] == "error"
+        assert "deliverable=lost" in run.result["error"]
+
+    def _clean_clone(self, tmp_path) -> RepoSetup:
+        # No commit at all: one made and reset away is still in the reflog, and
+        # counts as work left in the clone.
+        return self._clone_with_unpushed_commit(tmp_path, agent_commit=False)
+
+    def test_a_stop_at_a_denied_call_completes_as_no_change_made(self, tmp_path):
+        agent = _agent_succeeded(
+            denied_approvals=[{"what": "Bash `rm x`", "reason": "keep it", "tool_use_id": "t1"}],
+            last_tool_use_id="t1",
+        )
+
+        run = _run_pipeline(agent, pr_url=None, setup=self._clean_clone(tmp_path))
+
+        assert run.result["status"] == "success"
+        assert run.result["no_change_reason"].startswith(
+            "No change made: Bash `rm x` was denied (keep it)"
+        )
+
+    def test_an_orchestration_child_that_stopped_at_a_denied_call_fails(self, tmp_path):
+        agent = _agent_succeeded(
+            denied_approvals=[{"what": "Bash `rm x`", "reason": "keep it", "tool_use_id": "t1"}],
+            last_tool_use_id="t1",
+        )
+
+        run = _run_pipeline(
+            agent,
+            pr_url=None,
+            setup=self._clean_clone(tmp_path),
+            channel_metadata={"orchestration_id": "orch_1", "orchestration_sub_issue_id": "s1"},
+        )
 
         assert run.result["status"] == "error"
         assert "deliverable=lost" in run.result["error"]

@@ -222,6 +222,23 @@ describe('classifyError', () => {
   // --- Network errors ---
 
   describe('network errors', () => {
+    test.each([
+      'Temporary model API error after 3 retries: API Error: The system encountered an unexpected error during processing. Try your request again.',
+      'API Error: The system encountered an unexpected error during processing. Try your request again.',
+      'API Error: 529 {"type":"error","error":{"type":"overloaded_error"}}',
+      'ModelStreamErrorException: stream interrupted',
+    ])('classifies a temporary model API error as transient: %s', (message) => {
+      const result = classifyError(message);
+      expect(result!.category).toBe(ErrorCategory.NETWORK);
+      expect(result!.title).toBe('Temporary model error');
+      expect(result!.retryable).toBe(true);
+      expect(result!.errorClass).toBe(ErrorClass.TRANSIENT);
+    });
+
+    test('a model access denial is not a temporary model error', () => {
+      expect(classifyError('Bedrock model access denied')?.title).not.toBe('Temporary model error');
+    });
+
     test('classifies GitHub unreachable', () => {
       const result = classifyError(
         'Pre-flight check failed: GITHUB_UNREACHABLE — connect ETIMEDOUT 140.82.121.6:443',

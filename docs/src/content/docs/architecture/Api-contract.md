@@ -244,6 +244,7 @@ Returns full details of a task. Users can only access their own tasks.
     "pr_url": null,
     "error_message": null,
     "error_classification": null,
+    "no_change_reason": null,
     "max_turns": 100,
     "max_budget_usd": null,
     "cost_usd": null,
@@ -289,6 +290,8 @@ Example for a failed task:
   }
 }
 ```
+
+`no_change_reason` says why a `COMPLETED` coding task opened no pull request: a person denied, or a Cedar hard-deny rule blocked, the call the agent stopped at, and the clone held no other work. It reads "No change made: ", then the refused call and the reason, then the agent's own first sentence. It is `null` for every other task and on records written before the field existed.
 
 **Errors:** `401 UNAUTHORIZED`, `403 FORBIDDEN`, `404 TASK_NOT_FOUND`.
 

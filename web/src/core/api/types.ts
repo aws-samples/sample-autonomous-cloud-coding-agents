@@ -223,6 +223,8 @@ export interface TaskDetail {
   readonly pr_url: string | null;
   readonly error_message: string | null;
   readonly error_classification: ErrorClassification | null;
+  /** Why a completed coding task changed nothing ("No change made: …"); null for every other task. */
+  readonly no_change_reason: string | null;
   readonly prompt_version: string | null;
   readonly channel_source: ChannelSource;
   readonly created_at: string;

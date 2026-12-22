@@ -92,7 +92,7 @@ function workingLivenessSuffix(
  *  - ``answered`` — terminal success, NO commit (a question) → 💬 + the answer.
  *  - ``failed``   — terminal failure.
  */
-export type IterationState = 'on_it' | 'working' | 'updated' | 'answered' | 'failed';
+export type IterationState = 'on_it' | 'working' | 'updated' | 'answered' | 'no_change' | 'failed';
 
 export interface MaturingReplyInput {
   readonly state: IterationState;
@@ -124,6 +124,11 @@ export interface MaturingReplyInput {
    * by the caller (payload-derived).
    */
   readonly deployUrl?: string | null;
+  /**
+   * Why the run changed nothing on purpose (no_change state): a person denied
+   * what it needed or a platform control blocked it (``TaskRecord.no_change_reason``).
+   */
+  readonly noChangeReason?: string | null;
   /** Sanitized failure reason (failed state). */
   readonly failureReason?: string;
   /**
@@ -215,6 +220,15 @@ export function renderMaturingReply(input: MaturingReplyInput): string {
         ? `💬 ${truncate(answer, MAX_ANSWER_CHARS)}`
         : '💬 No code change was needed — nothing to update on this PR.';
       return meta ? `${head}\n${meta}` : head;
+    }
+    case 'no_change': {
+      // Same words as the top-level comment (renderLinearFinalStatusComment): the
+      // header says "No change made", the reason names who or what stopped it.
+      const head = prRef ? `➖ No change made — ${prRef}.` : '➖ No change made.';
+      const reason = (input.noChangeReason ?? '').trim().replace(/^No change made:\s*/, '');
+      const lines = [meta ? `${head}\n${meta}` : head];
+      if (reason) lines.push(truncate(reason, MAX_ANSWER_CHARS));
+      return lines.join('\n\n');
     }
     case 'failed': {
       const reason = (input.failureReason ?? '').trim();
@@ -323,13 +337,13 @@ export function preservePreviewSuffix(newBody: string, currentBody: string | nul
 
 /**
  * Lead markers of a TERMINAL maturing-reply render — the states that mean "this
- * iteration is finished": ✅ updated, 💬 answered, ❌ failed. Progress states
+ * iteration is finished": ✅ updated, 💬 answered, ➖ no change, ❌ failed. Progress states
  * (👀 on_it, 🔄 working) are deliberately absent.
  *
  * Kept beside {@link renderMaturingReply} so the two stay in step: if a terminal
  * state's lead marker changes there, it must change here.
  */
-const TERMINAL_REPLY_MARKERS: readonly string[] = ['✅', '💬', '❌'];
+const TERMINAL_REPLY_MARKERS: readonly string[] = ['✅', '💬', '➖', '❌'];
 
 /**
  * Does this reply body already show a terminal outcome?
