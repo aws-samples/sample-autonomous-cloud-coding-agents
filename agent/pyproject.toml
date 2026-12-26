@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Background coding agent — runs tasks in isolated cloud environments and produces pull requests"
 requires-python = ">=3.13"
 dependencies = [
-    "boto3==1.44.0", #https://pypi.org/project/boto3/ (botocore 1.44.0 makes "standard" the default retry mode; src/aws_session.py names "legacy", the mode every client ran with before)
+    "boto3==1.45.5", #https://pypi.org/project/boto3/ (botocore 1.44.0 makes "standard" the default retry mode; src/aws_session.py names "legacy", the mode every client ran with before)
     # Vestigial from the parked AgentCore Identity flow (Phase 2.0a).
     # Phase 2.0b reads per-workspace Linear OAuth tokens directly from
     # Secrets Manager because AgentCore Identity's USER_FEDERATION
@@ -15,7 +15,7 @@ dependencies = [
     # try/except (ImportError, AttributeError), so removing this dep
     # would degrade gracefully — but for now we keep the dep to
     # preserve the clean code path.
-    "bedrock-agentcore==1.26.0", #https://pypi.org/project/bedrock-agentcore/
+    "bedrock-agentcore==1.30.0", #https://pypi.org/project/bedrock-agentcore/
     # Held at 0.2.179, one release below the newest that is past the 7-day
     # cooldown. 0.2.180 bundles claude CLI 2.1.321, whose changelog says: "Changed
     # mods Claude writes to turn on without asking in auto and bypass modes".
@@ -24,12 +24,12 @@ dependencies = [
     # turns such a mod on, and a task gives it nobody to ask. Move on once it is
     # shown that a mod written in a session cannot act outside those hooks, or
     # that the CLI can be told not to load one.
-    "claude-agent-sdk==0.2.179", #https://github.com/anthropics/claude-agent-sdk-python/releases/tag/v0.2.179 (bundles claude CLI 2.1.319; kept in lockstep with the npm CLI pin in the Dockerfile, #215. Claude 5.5 models need CLI >= 2.1.280, #953)
+    "claude-agent-sdk==0.2.200", #https://github.com/anthropics/claude-agent-sdk-python/releases/tag/v0.2.179 (bundles claude CLI 2.1.319; kept in lockstep with the npm CLI pin in the Dockerfile, #215. Claude 5.5 models need CLI >= 2.1.280, #953)
     "requests==2.34.2", #https://pypi.org/project/requests/
-    "fastapi==0.162.4", #https://pypi.org/project/fastapi/
-    "uvicorn==0.54.0", #https://pypi.org/project/uvicorn/
+    "fastapi==0.168.3", #https://pypi.org/project/fastapi/
+    "uvicorn==0.58.0", #https://pypi.org/project/uvicorn/
     "aws-opentelemetry-distro==0.24.0", #https://pypi.org/project/aws-opentelemetry-distro/ (0.22.0 clears GHSA-xcq7-p3pf-p88h and GHSA-f5m9-jfrj-jjj7; since 0.23.0 it pins opentelemetry-api 1.45.2, which clears GHSA-mf5v-w3w3-f6cg)
-    "mcp==2.3.0", #https://pypi.org/project/mcp/ (GHSA-84m7-p3x7-pcfv is fixed since 1.30.0; 2.x replaces httpx with httpx2, which src/gateway_tools.py imports)
+    "mcp==2.4.0", #https://pypi.org/project/mcp/ (GHSA-84m7-p3x7-pcfv is fixed since 1.30.0; 2.x replaces httpx with httpx2, which src/gateway_tools.py imports)
     # CEDAR ENGINE PARITY — DO NOT BUMP IN ISOLATION.
     # cedarpy (Python, agent runtime) and @cedar-policy/cedar-wasm (TypeScript,
     # CDK Lambdas) are two language bindings over the same Cedar Rust core.
@@ -89,10 +89,10 @@ exclude_dirs = ["tests", ".venv"]
 [dependency-groups]
 dev = [
     "bandit==1.9.4",  # security:bandit task — exact pin: the scan runs this version, on the project's Python
-    "ruff==0.17.4",  # lint and format tasks — exact pin: the rules and the formatting change only with a reviewed bump
-    "ty==0.0.100",  # typecheck task — exact pin: each ty release changes what it reports (0.0.100 found 39 errors that 0.0.56 did not), so that changes only with a reviewed bump
+    "ruff==0.17.8",  # lint and format tasks — exact pin: the rules and the formatting change only with a reviewed bump
+    "ty==1.5.0",  # typecheck task — exact pin: each ty release changes what it reports (0.0.100 found 39 errors that 0.0.56 did not), so that changes only with a reviewed bump
     "pytest==9.2.0",  # test task — exact pin: strict mode and filterwarnings = error turn a new pytest's deprecations into failures, so it moves only with a reviewed bump
-    "hypothesis==6.170.27",  # property tests (generated inputs) — exact pin, as for pytest: a release can change which examples a test draws
+    "hypothesis==6.177.1",  # property tests (generated inputs) — exact pin, as for pytest: a release can change which examples a test draws
     "pygments==2.21.0",
     "pytest-cov==7.1.0",
     "pytest-timeout==2.4.0",  # per-test wall-clock cap: a single hung test (network/subprocess/Bedrock without its own timeout) must fail LOUDLY with a traceback, not silently burn the whole build-verify budget (ABCA-684/686: one hang stalled the baseline build past its 3600s ceiling)
