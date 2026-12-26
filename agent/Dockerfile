@@ -25,12 +25,12 @@ ARG GH_SHA256_ARM64=2aa49071b5cc4665ae6f3af7d513f874fa9a648daf0aa4107f0630444ffb
 #
 # To bump: `docker buildx imagetools inspect <image>:<tag>` and copy the Digest.
 # Keep the tag alongside the digest; it documents what the digest is meant to be.
-FROM --platform=$TARGETPLATFORM jdxcode/mise:2026.11.6@sha256:d4de1845114f6d73e90e15f7642885f74f3ca93074491038a2b9c43e4b897f21 AS mise
+FROM --platform=$TARGETPLATFORM jdxcode/mise:2026.12.12@sha256:3119e488a7f5f3b7eee6d31dda8ce7f78709bdc3c84c17619ee8c9dbcc59cd3e AS mise
 # uv, as a stage: a `COPY --from=<registry image>` takes the image for the platform the
 # build targets, which without `--platform` is the host's and on an x86-64 host is not this
 # image's (#1112). As a FROM line Dependabot bumps it; agent-image-pins.test.ts requires its
 # tag to equal the `uv` version of mise.toml and agent/mise.toml, so bump the three together.
-FROM --platform=$TARGETPLATFORM ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 AS uv
+FROM --platform=$TARGETPLATFORM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 # Node.js 24 LTS (https://nodejs.org/en/about/previous-releases): the official build, which the
 # final stage copies into /usr/local. A bump stays on the 24 line and takes a release that is
 # at least 7 days old, tag and digest as described above.
