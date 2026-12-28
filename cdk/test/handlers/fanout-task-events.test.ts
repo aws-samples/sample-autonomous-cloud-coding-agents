@@ -1313,6 +1313,18 @@ describe('fanout-task-events: GitHub dispatcher (Chunk J)', () => {
     expect(renderArg.prUrl).toBe('https://github.com/owner/repo/pull/42');
   });
 
+  test('the comment of a completed task that changed nothing gets the reason', async () => {
+    const reason = 'No change made: Bash `rm x` was denied (keep it).';
+    mockDdbSend
+      .mockResolvedValueOnce({ Item: { ...TASK_RECORD_BASE, status: 'COMPLETED', no_change_reason: reason } })
+      .mockResolvedValueOnce({});
+    mockUpsertTaskComment.mockResolvedValueOnce({ commentId: 1, created: true });
+
+    await handler({ Records: [mkEvent('task_completed', 't-gh')] });
+
+    expect(mockRenderCommentBody.mock.calls[0][0].noChangeReason).toBe(reason);
+  });
+
   test('the pr_url of the task record wins over the milestone text', async () => {
     mockDdbSend
       .mockResolvedValueOnce({ Item: { ...TASK_RECORD_BASE, pr_url: 'https://github.com/owner/repo/pull/42' } })
@@ -2070,6 +2082,33 @@ describe('fanout-task-events: Linear dispatcher', () => {
       expect(mockPostIssueComment).not.toHaveBeenCalled();
     });
 
+    // A comment-triggered task that changed nothing on purpose: a person denied
+    // what it needed, or a platform control blocked it. Its reply must say so,
+    // like the top-level comment does, not claim "✅ Updated".
+    const REASON = 'No change made: the approval to run `git push` was denied.';
+
+    test('a new task answering a clarifying question that changed nothing → ➖ No change made with the reason', async () => {
+      // The clarify-resume task: coding/new-task-v1, no PR, code_changed absent.
+      const { pr_url: _omit, ...noPr } = STANDALONE;
+      mockGet({ ...noPr, no_change_reason: REASON });
+      await handler({ Records: [mkEvent('task_completed', 't-lin')] });
+      const [, , , body] = mockUpsertThreadedReply.mock.calls[0];
+      expect(body).toMatch(/^➖ No change made\./);
+      expect(body).toContain('the approval to run `git push` was denied.');
+      expect(body).not.toMatch(/Updated/);
+      expect(mockPostIssueComment).not.toHaveBeenCalled();
+      expect(mockSwapCommentReaction).toHaveBeenCalledWith(expect.anything(), 'human-cmt-7', 'question');
+    });
+
+    test('a PR iteration that changed nothing → ➖ No change made on the PR, with the reason', async () => {
+      mockGet({ ...STANDALONE, code_changed: false, answer_text: 'I stopped.', no_change_reason: REASON });
+      await handler({ Records: [mkEvent('task_completed', 't-lin')] });
+      const [, , , body] = mockUpsertThreadedReply.mock.calls[0];
+      expect(body).toMatch(/^➖ No change made — \[PR #13\]\(https:\/\/github\.com\/owner\/repo\/pull\/13\)\./);
+      expect(body).toContain('the approval to run `git push` was denied.');
+      expect(body).not.toMatch(/^💬/);
+    });
+
     test('task_failed (agent crash) → ❌ reply with classified reason + CloudWatch task id', async () => {
       mockGet({ ...STANDALONE, error_message: 'agent_status="error_max_turns"' });
       await handler({ Records: [mkEvent('task_failed', 't-lin')] });
@@ -2268,6 +2307,37 @@ describe('fanout-task-events: Linear dispatcher', () => {
 // ---------------------------------------------------------------------------
 
 describe('renderLinearFinalStatusComment', () => {
+  describe('a task that changed nothing on purpose', () => {
+    const base = {
+      eventType: 'task_completed',
+      prUrl: null,
+      costUsd: 0.12,
+      turns: 4,
+      maxTurns: 100,
+      durationS: 42,
+      taskId: 't-nc',
+      errorTitle: null,
+    };
+    const reason = 'No change made: the platform policy blocked Write `.git/config` (write_git_internals). I left it alone.';
+
+    test('says No change made, with who or what stopped it, instead of ✅', () => {
+      const body = renderLinearFinalStatusComment({ ...base, noChangeReason: reason });
+      expect(body.split('\n')[0]).toBe('➖ **No change made**');
+      expect(body).not.toContain('✅');
+      expect(body).toContain('the platform policy blocked Write `.git/config` (write_git_internals). I left it alone.');
+      expect(body).not.toContain('No change made: the platform');
+      expect(body).toContain('cost: $0.12 • turns: 4 / 100');
+    });
+
+    test('a pull request or a failure keeps its usual header', () => {
+      expect(renderLinearFinalStatusComment({ ...base, prUrl: 'https://github.com/o/r/pull/1', noChangeReason: reason }))
+        .toMatch(/^✅ \*\*Task completed\*\*/);
+      expect(renderLinearFinalStatusComment({ ...base, eventType: 'task_failed', noChangeReason: reason }))
+        .toMatch(/^❌/);
+      expect(renderLinearFinalStatusComment({ ...base, noChangeReason: '  ' })).toMatch(/^✅/);
+    });
+  });
+
   // The dispatcher tests above exercise the renderer indirectly through
   // the full handler stack. These tests call the exported renderer
   // directly to cover edge cases the integration fixtures don't:

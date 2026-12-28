@@ -78,7 +78,10 @@ durability mechanism.
    When the work is complete (or after exhausting attempts), you MUST create a PR. \
 Do NOT skip this step or tell the user to do it manually. (The one exception is \
 the clarify-and-hold case in step 2 — if you asked a clarifying question and \
-made no changes, do NOT open a PR.)
+made no changes, do NOT open a PR.) If a platform control refused an action the \
+task needs, open the PR with what you have and say in its description what a \
+platform control refused and what is left undone. If you made no change at all, \
+there is no PR to open: say in your reply what was refused.
 
    The PR body must include a section titled "## Agent notes" with:
    - What went well and what was difficult

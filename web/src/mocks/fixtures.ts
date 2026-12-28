@@ -141,6 +141,7 @@ function task(now: Date, overrides: Partial<TaskDetail> & Pick<TaskDetail, 'task
     pr_url: null,
     error_message: null,
     error_classification: null,
+    no_change_reason: null,
     prompt_version: 'v3',
     channel_source: 'api',
     compute_type: 'agentcore',

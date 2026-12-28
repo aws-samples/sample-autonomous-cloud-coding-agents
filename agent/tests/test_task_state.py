@@ -615,6 +615,25 @@ class TestWriteTerminalIterationOutcome:
         assert values[":ans"] == "It is in src/login.py"
         assert values[":hsha"] == "a" * 40
 
+    def test_the_reason_a_run_changed_nothing_is_written_screened(self, monkeypatch):
+        calls: list[dict] = []
+
+        class _FakeTable:
+            def update_item(self, **kwargs):
+                calls.append(kwargs)
+
+        monkeypatch.setattr(task_state, "_get_table", lambda: _FakeTable())
+        secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+        task_state.write_terminal(
+            "t-denied",
+            "COMPLETED",
+            {"no_change_reason": f"No change made: the platform policy blocked `echo {secret}`."},
+        )
+        assert "no_change_reason = :ncr" in calls[0]["UpdateExpression"]
+        written = calls[0]["ExpressionAttributeValues"][":ncr"]
+        assert written.startswith("No change made: the platform policy blocked")
+        assert secret not in written
+
 
 class TestWriteTraceUriConditional:
     """L4 item 1a — ``write_trace_uri_conditional`` persists

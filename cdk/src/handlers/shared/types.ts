@@ -241,6 +241,13 @@ export interface TaskRecord {
   /** A6/#299: the agent's answer, surfaced on a no-change iteration reply. */
   readonly answer_text?: string;
   /**
+   * Why a coding task completed without changing anything on purpose: a person
+   * denied what it needed, or a platform control blocked it ("No change made: …").
+   * Shown by the Linear final status and the GitHub comment, and returned as
+   * ``TaskDetail.no_change_reason``; absent for every other run.
+   */
+  readonly no_change_reason?: string;
+  /**
    * The branch HEAD sha this iteration pushed. The screenshot webhook matches a
    * deploy's commit sha → the iteration task that pushed it, so the preview
    * thumbnail lands on the right reply when iterations overlap on one PR. Absent
@@ -511,6 +518,10 @@ export interface TaskDetail {
   readonly pr_url: string | null;
   readonly error_message: string | null;
   readonly error_classification: ErrorClassification | null;
+  /** Why a completed coding task changed nothing ("No change made: …"): a person
+   *  denied, or a platform control blocked, the call the agent stopped at. Null
+   *  for every other task. */
+  readonly no_change_reason: string | null;
   /** Provenance of the task's submission — ``api`` for CLI/Cognito
    *  submissions, ``webhook`` for HMAC-signed inbound webhooks. Present
    *  on every task record at creation time (``create-task-core.ts``)
@@ -1120,6 +1131,7 @@ export function toTaskDetail(
     pr_url: record.pr_url ?? null,
     error_message: record.error_message ?? null,
     error_classification: classifyError(record.error_message),
+    no_change_reason: record.no_change_reason ?? null,
     channel_source: record.channel_source,
     created_at: record.created_at,
     updated_at: record.updated_at,
